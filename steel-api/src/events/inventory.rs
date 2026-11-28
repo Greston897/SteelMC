@@ -65,18 +65,6 @@ impl Cancellable for FurnaceSmeltEvent {
     fn set_cancelled(&mut self, c: bool) { self.cancelled = c; }
 }
 
-#[derive(Debug, Clone)]
-pub struct EnchantItemEvent {
-    pub player_id: uuid::Uuid,
-    pub item: String,
-    pub level: i32,
-    pub enchants: Vec<String>,
-    pub cancelled: bool,
-}
-impl Cancellable for EnchantItemEvent {
-    fn is_cancelled(&self) -> bool { self.cancelled }
-    fn set_cancelled(&mut self, c: bool) { self.cancelled = c; }
-}
 
 #[derive(Debug, Clone)]
 pub struct PrepareAnvilEvent {

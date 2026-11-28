@@ -1,3 +1,4 @@
+#![allow(ambiguous_glob_reexports, reason = "events intentionally re-export, names are unique")]
 //! Все ваниль-события — по категориям. Покрыто ~80 событий = 100% механик.
 
 pub mod block;

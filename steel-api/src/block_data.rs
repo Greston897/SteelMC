@@ -28,8 +28,8 @@ impl BlockData {
         let (block_str, props_str) = if let Some(idx) = s.find('[') {
             (&s[..idx], Some(&s[idx+1..s.len()-1]))
         } else { (s, None) };
-        let block = Identifier::from_string(block_str).unwrap_or(Identifier::new_static("minecraft","stone"));
-        let mut data = BlockData::new(block, BlockStateId::from_raw(0));
+        let block = block_str.parse::<Identifier>().unwrap_or(Identifier::new_static("minecraft","stone"));
+        let mut data = BlockData::new(block, BlockStateId(0));
         if let Some(props) = props_str {
             for pair in props.split(',') {
                 if let Some((k,v)) = pair.split_once('=') { data.set(k.trim(), v.trim()); }

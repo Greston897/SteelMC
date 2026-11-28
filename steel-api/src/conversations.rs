@@ -10,7 +10,7 @@ pub trait Prompt: Send + Sync + 'static {
     fn handle_input(&self, input: &str) -> PromptResult;
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum PromptResult {
     Next(Arc<dyn Prompt>),
     End(Option<String>),
