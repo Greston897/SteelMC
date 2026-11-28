@@ -30,6 +30,13 @@ use crate::world_creator::WorldManager;
 use crate::messaging::Messenger;
 use crate::ban::BanManager;
 use crate::services::ServicesManager;
+use crate::help::HelpMap;
+use crate::map::MapManager;
+use crate::loot::LootManager;
+use crate::advancement::AdvancementManager;
+use crate::datapack::DataPackManager;
+use crate::structure::StructureManager;
+
 
 /// Ошибка плагина.
 #[derive(Debug, Error)]
@@ -154,6 +161,12 @@ pub struct PluginContext {
     messenger: Arc<Messenger>,
     bans: Arc<BanManager>,
     services: Arc<ServicesManager>,
+    help: Arc<HelpMap>,
+    maps: Arc<MapManager>,
+    loot: Arc<LootManager>,
+    advancements: Arc<AdvancementManager>,
+    datapacks: Arc<DataPackManager>,
+    structures: Arc<StructureManager>,
 }
 
 impl PluginContext {
@@ -185,6 +198,12 @@ impl PluginContext {
             messenger: Arc::new(Messenger::new()),
             bans: Arc::new(BanManager::new()),
             services: Arc::new(ServicesManager::new()),
+            help: Arc::new(HelpMap::new()),
+            maps: Arc::new(MapManager::new()),
+            loot: Arc::new(LootManager::new()),
+            advancements: Arc::new(AdvancementManager::new()),
+            datapacks: Arc::new(DataPackManager::new()),
+            structures: Arc::new(StructureManager::new()),
         }
     }
 
@@ -217,6 +236,12 @@ impl PluginContext {
             messenger: Arc::new(Messenger::new()),
             bans: Arc::new(BanManager::new()),
             services: Arc::new(ServicesManager::new()),
+            help: Arc::new(HelpMap::new()),
+            maps: Arc::new(MapManager::new()),
+            loot: Arc::new(LootManager::new()),
+            advancements: Arc::new(AdvancementManager::new()),
+            datapacks: Arc::new(DataPackManager::new()),
+            structures: Arc::new(StructureManager::new()),
         }
     }
 
@@ -244,6 +269,13 @@ impl PluginContext {
     pub fn messenger(&self) -> &Arc<Messenger> { &self.messenger }
     pub fn bans(&self) -> &Arc<BanManager> { &self.bans }
     pub fn services(&self) -> &Arc<ServicesManager> { &self.services }
+    pub fn help(&self) -> &Arc<HelpMap> { &self.help }
+    pub fn maps(&self) -> &Arc<MapManager> { &self.maps }
+    pub fn loot(&self) -> &Arc<LootManager> { &self.loot }
+    pub fn advancements(&self) -> &Arc<AdvancementManager> { &self.advancements }
+    pub fn datapacks(&self) -> &Arc<DataPackManager> { &self.datapacks }
+    pub fn structures(&self) -> &Arc<StructureManager> { &self.structures }
+
 
     /// Заменить существующую ванильную команду — например, `/give` на свой обработчик.
     /// Пример из Essentials: `ctx.commands().register_override(literal("give").executes(|src, ctx| ...))`

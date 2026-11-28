@@ -1,0 +1,19 @@
+[plugin]
+name = "my_plugin"
+version = "1.0.0"
+main = "my_plugin::MyPlugin"
+api-version = "26.3"
+description = "Template plugin"
+author = "You"
+load = "POSTWORLD"
+depend = []
+softdepend = ["Vault", "PlaceholderAPI"]
+
+[commands.hello]
+description = "Say hello"
+usage = "/hello"
+permission = "my_plugin.hello"
+
+[permissions."my_plugin.hello"]
+description = "Allows /hello"
+default = "true"

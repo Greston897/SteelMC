@@ -59,6 +59,19 @@
 
 use steel_protocol as _;
 
+pub mod advancement;
+pub mod block_data;
+pub mod conversations;
+pub mod damage;
+pub mod datapack;
+pub mod enchantment;
+pub mod help;
+pub mod inventory_meta;
+pub mod loot;
+pub mod map;
+pub mod potion;
+pub mod profile;
+pub mod structure;
 pub mod attribute;
 pub mod ban;
 pub mod block;

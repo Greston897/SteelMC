@@ -1,6 +1,19 @@
 //! Удобный импорт всего нужного — одна строка и ты покрыл 95% плагинов.
 //! `use steel_api::prelude::*;`
 
+pub use crate::advancement::{Advancement, AdvancementManager, AdvancementProgress};
+pub use crate::block_data::{BlockData, BlockDataExt};
+pub use crate::conversations::{Conversation, ConversationFactory, Prompt};
+pub use crate::damage::{DamageSource, DamageType};
+pub use crate::datapack::{DataPack, DataPackManager};
+pub use crate::enchantment::{Enchantment, EnchantmentRegistry};
+pub use crate::help::{HelpMap, HelpTopic};
+pub use crate::inventory_meta::ItemMeta;
+pub use crate::loot::{LootContext, LootTable, LootManager};
+pub use crate::map::{MapView, MapManager, MapCanvas};
+pub use crate::potion::{PotionEffect, PotionEffectType, PotionData};
+pub use crate::profile::{PlayerProfile, PlayerTextures};
+pub use crate::structure::{Structure, StructureManager};
 pub use crate::attribute::{Attributable, Attribute, AttributeModifier, AttributeInstance};
 pub use crate::block::{Block, BlockBehaviorHook, BlockHooks};
 pub use crate::bossbar::{BossBar, BossBarColor, BossBarOverlay};

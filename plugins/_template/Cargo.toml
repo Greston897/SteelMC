@@ -1,0 +1,19 @@
+[package]
+name = "my_plugin"
+version = "1.0.0"
+edition = "2021"
+description = "Template plugin for SteelMC — copy this folder to plugins/my_plugin"
+authors = ["You"]
+
+[lib]
+# Статика — вшивается в сервер при cargo build -p steel
+# Для динамики поменяй на ["cdylib"] -> libmy_plugin.so
+crate-type = ["cdylib"]
+name = "my_plugin"
+
+[dependencies]
+steel-api = { path = "../../steel-api" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+log = "0.4"
+uuid = { version = "1.0", features = ["v4"] }
