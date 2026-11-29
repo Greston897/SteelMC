@@ -1,3 +1,4 @@
+use super::mspt_profiler::MsptCategory;
 use super::tick_overload::TickOverloadGuard;
 use super::world_tick_workers::{WorldTickWorkerError, WorldTickWorkers};
 use super::{
@@ -261,11 +262,39 @@ impl Server {
             }
 
             let tick_start = Instant::now();
+            let prof_enabled = self.mspt_profiler.is_enabled();
+
+            let t0 = prof_enabled.then(Instant::now);
             self.packet_processor.close_for_tick().await;
+            if let Some(start) = t0 {
+                self.mspt_profiler.record_span(
+                    MsptCategory::Server,
+                    "server",
+                    "server.packet_drain",
+                    start.elapsed(),
+                    1,
+                    "steel-core/src/server/packet_processor.rs (PacketProcessor::close_for_tick)",
+                    "Slow inbound packets are blocking tick start; inspect packet:* entries.",
+                );
+            }
+
+            let t0 = prof_enabled.then(Instant::now);
             self.start_player_disconnect_saves(&mut player_disconnect_saves);
+            if let Some(start) = t0 {
+                self.mspt_profiler.record_span(
+                    MsptCategory::Server,
+                    "server",
+                    "server.disconnect_saves",
+                    start.elapsed(),
+                    1,
+                    "steel-core/src/server/player_lifecycle.rs",
+                    "Keep disconnect save spawning non-blocking.",
+                );
+            }
 
             let (tick_count, runs_normally) = self.advance_server_tick();
 
+            let t0 = prof_enabled.then(Instant::now);
             self.tick_pending_command_executions(&mut pending_command_executions);
             for function in self.function_packs.tick_functions(runs_normally) {
                 // Avoid `format!` overhead in hot tick: pre-allocate exact capacity.
@@ -281,6 +310,19 @@ impl Server {
             }
             self.tick_scheduled_commands();
             self.tick_command_requests(&mut pending_command_executions);
+            if let Some(start) = t0 {
+                self.mspt_profiler.record_span(
+                    MsptCategory::Server,
+                    "server",
+                    "server.commands_and_functions",
+                    start.elapsed(),
+                    1,
+                    "steel-core/src/server/run_loop.rs (command & datapack tick)",
+                    "Check heavy datapack tick functions or command selector scans.",
+                );
+            }
+
+            let t0 = prof_enabled.then(Instant::now);
             if let Err(error) = self
                 .tick_worlds_game(&world_tick_workers, tick_count, runs_normally)
                 .await
@@ -289,12 +331,38 @@ impl Server {
                 cancel_token.cancel();
                 break;
             }
+            if let Some(start) = t0 {
+                self.mspt_profiler.record_span(
+                    MsptCategory::Server,
+                    "server",
+                    "server.worlds_tick_total",
+                    start.elapsed(),
+                    1,
+                    "steel-core/src/server/run_loop.rs (Server::tick_worlds_game)",
+                    "Aggregate across all dimensions; inspect world.*/chunk.*/entity:* breakdown.",
+                );
+            }
+
             player_info_ticks += 1;
             if player_info_ticks > SEND_PLAYER_INFO_INTERVAL {
                 let _span = tracing::trace_span!("broadcast_latency").entered();
+                let t0 = prof_enabled.then(Instant::now);
                 self.broadcast_player_latency_updates();
+                if let Some(start) = t0 {
+                    self.mspt_profiler.record_span(
+                        MsptCategory::Server,
+                        "server",
+                        "server.latency_broadcast",
+                        start.elapsed(),
+                        1,
+                        "steel-core/src/server/broadcasting.rs",
+                        "Batch player latency updates.",
+                    );
+                }
                 player_info_ticks = 0;
             }
+
+            let t0 = prof_enabled.then(Instant::now);
             self.tick_jobs(tick_count, runs_normally);
             self.process_player_joins();
 
@@ -311,9 +379,21 @@ impl Server {
                 &mut next_command_data_autosave,
                 &mut command_data_autosaves,
             );
+            if let Some(start) = t0 {
+                self.mspt_profiler.record_span(
+                    MsptCategory::Server,
+                    "server",
+                    "server.jobs_joins_switches_autosave",
+                    start.elapsed(),
+                    1,
+                    "steel-core/src/server/run_loop.rs (post-world tick)",
+                    "Check player join/world-change lock contention or autosave spikes.",
+                );
+            }
 
             let tick_duration_nanos = tick_start.elapsed().as_nanos() as u64;
             let tick_duration = Duration::from_nanos(tick_duration_nanos);
+            self.mspt_profiler.record_tick_total(tick_duration);
             // Track overload state without skipping ticks; subsystems defer
             // non-critical work when the server is overloaded.
             // Lightest + critical always runs (player packets, movement, saves
@@ -764,6 +844,7 @@ impl Server {
     /// `install` also executes part of it, so the pool cannot starve itself.
     fn tick_chunk_sending(&self) {
         let tick_start = Instant::now();
+        let prof_enabled = self.mspt_profiler.is_enabled();
         let encoding_pool = self.chunk_encoding_pool.as_ref();
         for world in self.worlds.values() {
             let player_count = world.players.len();
@@ -774,6 +855,7 @@ impl Server {
             // Prepare each player's batch first; steady-state players with no
             // pending chunks return `None` without touching Rayon or allocating
             // a 64-entry encode cache.
+            let prep_start = prof_enabled.then(Instant::now);
             let mut prepared = Vec::with_capacity(player_count);
             world.players.iter_players(|_uuid, player| {
                 if let Some(batch) = Self::prepare_chunks_for_player(player, world) {
@@ -781,10 +863,23 @@ impl Server {
                 }
                 true
             });
+            if let Some(start) = prep_start {
+                self.mspt_profiler.record_world_span(
+                    MsptCategory::ChunkSend,
+                    world.profiler_world_tag(),
+                    "chunk_send.prepare_batches",
+                    start.elapsed(),
+                    player_count as u64,
+                    "steel-core/src/player/chunk_sender.rs (ChunkSender::prepare_batch)",
+                    "Keep steady-state pending chunk check lock-free or O(1).",
+                );
+            }
             if prepared.is_empty() {
                 continue;
             }
 
+            let enc_start = prof_enabled.then(Instant::now);
+            let batch_count = prepared.len() as u64;
             if prepared.len() == 1 || encoding_pool.current_num_threads() <= 1 {
                 // MSPT/RAM имба: пре-резерв 64 чанка — до 90% хитрейта encode_batch, 0 realloc на вид дистансе 10
                 let mut encode_cache =
@@ -822,6 +917,17 @@ impl Server {
                         }
                     });
                 });
+            }
+            if let Some(start) = enc_start {
+                self.mspt_profiler.record_world_span(
+                    MsptCategory::ChunkSend,
+                    world.profiler_world_tag(),
+                    "chunk_send.encode_and_commit",
+                    start.elapsed(),
+                    batch_count,
+                    "steel-core/src/player/chunk_sender.rs (ChunkSender::encode_batch)",
+                    "Optimize chunk serialization, palette encoding, or compression level.",
+                );
             }
         }
 
@@ -906,6 +1012,8 @@ impl Server {
         tick_count: u64,
         runs_normally: bool,
     ) -> Result<(), WorldTickWorkerError> {
+        let prof_enabled = self.mspt_profiler.is_enabled();
+        let t0 = prof_enabled.then(Instant::now);
         if runs_normally {
             self.worlds.advance_domain_game_times();
             // Vanilla advances `ServerScoreboard` stopwatches once per tick,
@@ -923,6 +1031,17 @@ impl Server {
             }
         }
         self.damage_history.expire();
+        if let Some(start) = t0 {
+            self.mspt_profiler.record_span(
+                MsptCategory::Server,
+                "server",
+                "server.waypoints_raids_scoreboards",
+                start.elapsed(),
+                1,
+                "steel-core/src/server/run_loop.rs (tick_worlds_game)",
+                "Short-circuit waypoints, raids, and damage history when empty.",
+            );
+        }
         let all_timings = workers.tick_all(tick_count, runs_normally).await?;
         for (i, timings) in all_timings.iter().enumerate() {
             if timings.elapsed < SLOW_CHUNK_TICK_THRESHOLD {

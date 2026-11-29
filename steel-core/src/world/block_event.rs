@@ -3,8 +3,9 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use steel_protocol::packet_traits::EncodedPacket;
 use steel_protocol::packets::game::CBlockEvent;
 use steel_protocol::utils::ConnectionProtocol;
@@ -17,6 +18,7 @@ use super::World;
 use crate::behavior::BLOCK_BEHAVIORS;
 use crate::entity::Entity as _;
 use crate::player::connection::NetworkConnection as _;
+use crate::server::mspt_profiler::{BatchAccum, MsptCategory};
 
 #[derive(Clone, Copy, Debug)]
 struct BlockEventData {
@@ -102,6 +104,10 @@ impl World {
         if !self.has_block_events.load(Ordering::Acquire) {
             return;
         }
+        let profiler = self.mspt_profiler();
+        let mut batch: Option<FxHashMap<&'static str, BatchAccum>> = profiler
+            .as_ref()
+            .map(|_| FxHashMap::with_capacity_and_hasher(8, FxBuildHasher));
         let mut deferred = Vec::new();
 
         loop {
@@ -126,9 +132,25 @@ impl World {
                 continue;
             }
 
+            let ev_start = batch.as_ref().map(|_| Instant::now());
             if self.do_block_event(event) {
                 self.broadcast_block_event(event);
             }
+            if let (Some(map), Some(start)) = (batch.as_mut(), ev_start) {
+                let block_name: &'static str = &event.block.key.path;
+                map.entry(block_name).or_default().add(start.elapsed());
+            }
+        }
+
+        if let (Some(prof), Some(map)) = (profiler.as_deref(), batch.as_ref()) {
+            prof.record_batch(
+                MsptCategory::BlockEvent,
+                self.profiler_world_tag(),
+                "block_event:",
+                "steel-core/src/world/block_event.rs (World::do_block_event)",
+                "Optimize block event trigger_event and packet encoding for piston/note/chest events.",
+                map,
+            );
         }
 
         if deferred.is_empty() {

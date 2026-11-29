@@ -35,6 +35,7 @@ mod list;
 mod locate;
 mod loot;
 mod msg;
+mod msptcheck;
 mod operator;
 mod particle;
 mod perms;
@@ -145,6 +146,7 @@ pub(crate) fn create_registered_dispatcher(
     builder.register(locate::registration())?;
     builder.register(loot::registration())?;
     builder.register(msg::registration())?;
+    builder.register(msptcheck::registration())?;
     builder.register(operator::op_registration())?;
     builder.register(particle::registration())?;
     builder.register(perms::registration())?;
@@ -283,6 +285,7 @@ mod tests {
                 "loot",
                 "me",
                 "msg",
+                "msptcheck",
                 "op",
                 "pardon",
                 "pardon-ip",

@@ -8,6 +8,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use std::time::Instant;
 
 use glam::DVec3;
 use rustc_hash::FxHashSet;
@@ -31,6 +32,7 @@ use crate::entity::{
     ServerEntityMovementSyncUpdate, SharedEntity, WeakEntity,
 };
 use crate::player::Player;
+use crate::server::mspt_profiler::{MsptCategory, MsptProfiler};
 
 const BLOCKS_PER_CHUNK: f64 = 16.0;
 
@@ -325,11 +327,48 @@ impl EntityTracker {
     /// Sends tracker-owned movement changes for all tracked entities.
     ///
     /// Mirrors vanilla `ChunkMap.tick` driving `ServerEntity.sendChanges`.
+    pub fn send_changes<
+        Movement,
+        SelfMovement,
+        EntityData,
+        Attributes,
+        MobEffects,
+        Equipment,
+        Passengers,
+        EntityLink,
+    >(
+        &self,
+        get_players_in_chunk: impl Fn(ChunkPos) -> Vec<i32>,
+        get_player: impl Fn(i32) -> Option<Arc<Player>>,
+        senders: EntityChangeSenders<
+            Movement,
+            SelfMovement,
+            EntityData,
+            Attributes,
+            MobEffects,
+            Equipment,
+            Passengers,
+            EntityLink,
+        >,
+    ) where
+        Movement: FnMut(i32, EntityMovementSyncPacket),
+        SelfMovement: FnMut(i32, EntityMovementSyncPacket),
+        EntityData: FnMut(i32, Vec<DataValue>),
+        Attributes: FnMut(i32, Vec<AttributeSnapshot>),
+        MobEffects: FnMut(i32, MobEffectSyncPacket),
+        Equipment: FnMut(i32, CSetEquipment),
+        Passengers: FnMut(i32, CSetPassengers),
+        EntityLink: FnMut(i32, CSetEntityLink),
+    {
+        self.send_changes_profiled(get_players_in_chunk, get_player, senders, None);
+    }
+
+    /// Sends tracker-owned changes while optionally reporting phase timings to `MsptProfiler`.
     #[expect(
         clippy::too_many_lines,
         reason = "entity tracker fanout mirrors vanilla sendChanges ordering"
     )]
-    pub fn send_changes<
+    pub(crate) fn send_changes_profiled<
         Movement,
         SelfMovement,
         EntityData,
@@ -352,6 +391,7 @@ impl EntityTracker {
             Passengers,
             EntityLink,
         >,
+        profiler: Option<(&MsptProfiler, &Arc<str>)>,
     ) where
         Movement: FnMut(i32, EntityMovementSyncPacket),
         SelfMovement: FnMut(i32, EntityMovementSyncPacket),
@@ -366,6 +406,8 @@ impl EntityTracker {
             return;
         }
 
+        let scan_start = profiler.map(|_| Instant::now());
+        let mut scanned_entities = 0u64;
         // MSPT/RAM имба: каждый Vec с capacity 8/16 — без realloc на каждом тике синхронизации
         let mut dead_entities = Vec::with_capacity(8);
         let mut entities_to_refresh = Vec::with_capacity(8);
@@ -379,6 +421,7 @@ impl EntityTracker {
         let mut entity_links_to_broadcast = Vec::with_capacity(4);
 
         self.entities.iter_sync(|entity_id, tracked| {
+            scanned_entities += 1;
             let entity_id = *entity_id;
             let Some(entity) = tracked.entity.upgrade() else {
                 dead_entities.push(entity_id);
@@ -521,6 +564,17 @@ impl EntityTracker {
 
             true
         });
+        if let (Some((prof, world_tag)), Some(start)) = (profiler, scan_start) {
+            prof.record_world_span(
+                MsptCategory::Tracker,
+                world_tag,
+                "tracker.scan_and_collect",
+                start.elapsed(),
+                scanned_entities.max(1),
+                "steel-core/src/entity/tracker/mod.rs (EntityTracker::send_changes_profiled)",
+                "Skip clean/unseen entities without locking server_entity or packing dirty data.",
+            );
+        }
 
         for entity_id in dead_entities {
             self.remove_dead_entity(entity_id);
@@ -530,36 +584,108 @@ impl EntityTracker {
             (senders.passengers)(player_id, packet);
         }
 
-        for entity_id in entities_to_refresh {
-            self.refresh_entity_players(entity_id, &get_players_in_chunk, &get_player);
+        if !entities_to_refresh.is_empty() {
+            let t0 = profiler.map(|_| Instant::now());
+            let count = entities_to_refresh.len() as u64;
+            for entity_id in entities_to_refresh {
+                self.refresh_entity_players(entity_id, &get_players_in_chunk, &get_player);
+            }
+            if let (Some((prof, world_tag)), Some(start)) = (profiler, t0) {
+                prof.record_world_span(
+                    MsptCategory::Tracker,
+                    world_tag,
+                    "tracker.visibility_refresh",
+                    start.elapsed(),
+                    count,
+                    "steel-core/src/entity/tracker/mod.rs (refresh_entity_players)",
+                    "Cache chunk player lists to avoid repeated visibility recomputation.",
+                );
+            }
         }
 
-        for (entity_id, packet) in packets_to_broadcast {
-            (senders.movement)(entity_id, packet);
+        if !packets_to_broadcast.is_empty() || !self_movement_packets.is_empty() {
+            let t0 = profiler.map(|_| Instant::now());
+            let count = (packets_to_broadcast.len() + self_movement_packets.len()) as u64;
+            for (entity_id, packet) in packets_to_broadcast {
+                (senders.movement)(entity_id, packet);
+            }
+            for (player_id, packet) in self_movement_packets {
+                (senders.self_movement)(player_id, packet);
+            }
+            if let (Some((prof, world_tag)), Some(start)) = (profiler, t0) {
+                prof.record_world_span(
+                    MsptCategory::Tracker,
+                    world_tag,
+                    "tracker.broadcast_movement",
+                    start.elapsed(),
+                    count,
+                    "steel-core/src/world/broadcasts.rs (broadcast_movement_sync_to_entity_trackers)",
+                    "Avoid encoding movement packets for entities with zero tracking players.",
+                );
+            }
         }
 
-        for (player_id, packet) in self_movement_packets {
-            (senders.self_movement)(player_id, packet);
+        if !entity_data_to_broadcast.is_empty() {
+            let t0 = profiler.map(|_| Instant::now());
+            let count = entity_data_to_broadcast.len() as u64;
+            for (entity_id, dirty_entity_data) in entity_data_to_broadcast {
+                (senders.entity_data)(entity_id, dirty_entity_data);
+            }
+            if let (Some((prof, world_tag)), Some(start)) = (profiler, t0) {
+                prof.record_world_span(
+                    MsptCategory::Tracker,
+                    world_tag,
+                    "tracker.broadcast_entity_data",
+                    start.elapsed(),
+                    count,
+                    "steel-core/src/world/mod.rs (entity_data sender)",
+                    "Avoid mutating entity metadata dirty flags every tick when values did not change.",
+                );
+            }
         }
 
-        for (entity_id, dirty_entity_data) in entity_data_to_broadcast {
-            (senders.entity_data)(entity_id, dirty_entity_data);
+        if !equipment_to_broadcast.is_empty() || !attributes_to_broadcast.is_empty() {
+            let t0 = profiler.map(|_| Instant::now());
+            let count = (equipment_to_broadcast.len() + attributes_to_broadcast.len()) as u64;
+            for (entity_id, dirty_equipment) in equipment_to_broadcast {
+                (senders.equipment)(entity_id, CSetEquipment::new(entity_id, dirty_equipment));
+            }
+            for (entity_id, dirty_attributes) in attributes_to_broadcast {
+                (senders.attributes)(entity_id, dirty_attributes);
+            }
+            if let (Some((prof, world_tag)), Some(start)) = (profiler, t0) {
+                prof.record_world_span(
+                    MsptCategory::Tracker,
+                    world_tag,
+                    "tracker.broadcast_equipment_and_attrs",
+                    start.elapsed(),
+                    count,
+                    "steel-core/src/world/mod.rs (equipment/attributes sender)",
+                    "Avoid marking attributes or equipment dirty when unchanged.",
+                );
+            }
         }
 
-        for (entity_id, dirty_equipment) in equipment_to_broadcast {
-            (senders.equipment)(entity_id, CSetEquipment::new(entity_id, dirty_equipment));
-        }
-
-        for (entity_id, dirty_attributes) in attributes_to_broadcast {
-            (senders.attributes)(entity_id, dirty_attributes);
-        }
-
-        for (player_id, packet) in mob_effect_packets_to_send {
-            (senders.mob_effects)(player_id, packet);
-        }
-
-        for (entity_id, packet) in entity_links_to_broadcast {
-            (senders.entity_link)(entity_id, packet);
+        if !mob_effect_packets_to_send.is_empty() || !entity_links_to_broadcast.is_empty() {
+            let t0 = profiler.map(|_| Instant::now());
+            let count = (mob_effect_packets_to_send.len() + entity_links_to_broadcast.len()) as u64;
+            for (player_id, packet) in mob_effect_packets_to_send {
+                (senders.mob_effects)(player_id, packet);
+            }
+            for (entity_id, packet) in entity_links_to_broadcast {
+                (senders.entity_link)(entity_id, packet);
+            }
+            if let (Some((prof, world_tag)), Some(start)) = (profiler, t0) {
+                prof.record_world_span(
+                    MsptCategory::Tracker,
+                    world_tag,
+                    "tracker.broadcast_effects_and_links",
+                    start.elapsed(),
+                    count,
+                    "steel-core/src/world/mod.rs (mob_effects/entity_link sender)",
+                    "Keep effect and leash sync sparse.",
+                );
+            }
         }
     }
 

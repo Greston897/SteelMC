@@ -5,6 +5,7 @@ pub(crate) mod broadcasting;
 pub mod datapacks;
 /// Tick-polled server jobs.
 pub mod jobs;
+pub mod mspt_profiler;
 mod packet_processor;
 mod pregen;
 pub mod rcon;
@@ -288,6 +289,7 @@ pub async fn test_server_with_worlds_and_config(
         player_admission_changed: Notify::new(),
         server_tick_changed: Notify::new(),
         tick_rate_manager: SyncRwLock::new(TickRateManager::new()),
+        mspt_profiler: Arc::new(mspt_profiler::MsptProfiler::new()),
         is_overloaded: AtomicBool::new(false),
         overload_tick_count: AtomicU32::new(0),
         tps_bar_enabled: AtomicBool::new(false),
@@ -552,6 +554,8 @@ pub struct Server {
     server_tick_changed: Notify,
     /// The tick rate manager for the server.
     pub tick_rate_manager: SyncRwLock<TickRateManager>,
+    /// Continuous low-overhead MSPT profiler backing `/msptcheck`.
+    pub mspt_profiler: Arc<mspt_profiler::MsptProfiler>,
     /// Whether the server is currently overloaded (non-critical work should be deferred).
     /// Set each tick by the run loop; subsystems read this lock-free.
     pub is_overloaded: AtomicBool,
@@ -674,6 +678,28 @@ impl Server {
     #[must_use]
     pub fn player_by_uuid(&self, uuid: Uuid) -> Option<Arc<Player>> {
         self.online_players.get_by_uuid(&uuid)
+    }
+
+    /// Captures live runtime context (players, overload state, per-world
+    /// chunk/entity counts) for `/msptcheck` diagnostic exports.
+    #[must_use]
+    pub fn mspt_server_context(&self) -> mspt_profiler::MsptServerContext {
+        let mut worlds = Vec::with_capacity(self.worlds.len());
+        for world in self.worlds.values() {
+            worlds.push((
+                world.key.to_string(),
+                world.chunk_map.loaded_chunk_count(),
+                world.entity_manager().ticking_entity_count(),
+                world.players.len(),
+            ));
+        }
+        worlds.sort_by(|a, b| a.0.cmp(&b.0));
+        mspt_profiler::MsptServerContext {
+            online_players: self.online_players.len(),
+            is_overloaded: self.is_overloaded.load(Ordering::Relaxed),
+            overload_ticks: self.overload_tick_count.load(Ordering::Relaxed),
+            worlds,
+        }
     }
 
     /// Reloads the data-driven server state that can change at runtime.
@@ -1105,6 +1131,7 @@ impl Server {
             server_tick_changed: Notify::new(),
             registry_cache,
             tick_rate_manager: SyncRwLock::new(TickRateManager::new()),
+            mspt_profiler: Arc::new(mspt_profiler::MsptProfiler::new()),
             is_overloaded: AtomicBool::new(false),
             overload_tick_count: AtomicU32::new(0),
             tps_bar_enabled: AtomicBool::new(false),

@@ -15,6 +15,7 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
+    time::Instant,
 };
 
 use glam::DVec3;
@@ -33,6 +34,7 @@ use super::{
     Entity, NullEntityCallback, RemovalReason, SharedEntity, snapshot_old_pos_and_rot_for_tick,
     tick_vehicle_passengers_if,
 };
+use crate::server::mspt_profiler::{BatchAccum, MsptCategory, MsptProfiler};
 
 // Vanilla treats four blocks as the largest ordinary entity search extent.
 const ENTITY_SPATIAL_CELL_SIZE: f64 = 4.0;
@@ -1945,12 +1947,17 @@ impl WorldEntityManager {
         self.state.read().live_by_id.len()
     }
 
+    #[must_use]
+    /// Returns the lock-free cached count of entities currently in the ticking set.
+    pub fn ticking_entity_count(&self) -> usize {
+        self.ticking_entity_count.load(Ordering::Acquire)
+    }
+
     /// Ticks live entities currently in the ticking visibility set.
     ///
     /// When `is_overloaded` is true the tick prioritizes lightest + critical
     /// first (players, combat) and round-robin defers idle AI to keep MSPT
     /// low without desync – every entity still ticks at least every 2 ticks.
-    #[expect(clippy::cast_lossless, reason = "u64 to i64")]
     pub fn tick_entities(
         &self,
         tick_count: i32,
@@ -1958,9 +1965,28 @@ impl WorldEntityManager {
         is_overloaded: bool,
         overload_ticks: u32,
     ) -> FxHashSet<ChunkPos> {
+        self.tick_entities_profiled(
+            tick_count,
+            runs_normally,
+            is_overloaded,
+            overload_ticks,
+            None,
+        )
+    }
+
+    /// Ticks live entities while optionally recording per-entity-type MSPT samples.
+    pub(crate) fn tick_entities_profiled(
+        &self,
+        tick_count: i32,
+        runs_normally: bool,
+        is_overloaded: bool,
+        overload_ticks: u32,
+        profiler: Option<(&MsptProfiler, &Arc<str>)>,
+    ) -> FxHashSet<ChunkPos> {
         if !self.has_ticking_entities() {
             return FxHashSet::default();
         }
+        let snapshot_start = profiler.map(|_| Instant::now());
         // Single state read snapshots ticking entities and manager-owned chunks directly,
         // avoiding a second lock and intermediate hash map allocation on the hot path.
         let tick_candidates: Vec<(SharedEntity, Option<ChunkPos>)> = {
@@ -1983,8 +2009,23 @@ impl WorldEntityManager {
             }
             candidates
         };
+        if let (Some((prof, world_tag)), Some(start)) = (profiler, snapshot_start) {
+            prof.record_world_span(
+                MsptCategory::Entity,
+                world_tag,
+                "entity_mgr.snapshot_candidates",
+                start.elapsed(),
+                tick_candidates.len() as u64,
+                "steel-core/src/entity/manager/mod.rs (WorldEntityManager::tick_entities_profiled)",
+                "Reuse candidate buffer or avoid Arc::clone per ticking entity if snapshot dominates.",
+            );
+        }
 
         let mut dirty_chunks = FxHashSet::with_capacity_and_hasher(8, FxBuildHasher);
+        let mut tick_batch: Option<FxHashMap<&'static str, BatchAccum>> =
+            profiler.map(|_| FxHashMap::with_capacity_and_hasher(32, FxBuildHasher));
+        let mut despawn_batch: Option<FxHashMap<&'static str, BatchAccum>> =
+            profiler.map(|_| FxHashMap::with_capacity_and_hasher(32, FxBuildHasher));
 
         for (entity, entity_chunk) in tick_candidates {
             if entity.is_removed() {
@@ -1995,7 +2036,12 @@ impl WorldEntityManager {
                 continue;
             }
 
+            let despawn_start = despawn_batch.as_ref().map(|_| Instant::now());
             entity.check_despawn();
+            if let (Some(map), Some(start)) = (despawn_batch.as_mut(), despawn_start) {
+                let type_name: &'static str = &entity.entity_type().key.path;
+                map.entry(type_name).or_default().add(start.elapsed());
+            }
             if entity.is_removed() {
                 if let Some(chunk) = entity_chunk {
                     dirty_chunks.insert(chunk);
@@ -2007,54 +2053,95 @@ impl WorldEntityManager {
                 continue;
             }
 
-            // Overload handling: lightest + most important first — честная tier-логика.
-            // Critical (players, vehicle with player) — всегда тикает (десинк сохранения).
-            // Deferred (item/xp/cloud + passive) — деферится сразу при любом overload.
-            // Important (hostile/villager) — только после 3 тиков подряд.
-            // Подключено к ядру через overload_ticks (hysteresis), бюджет — без десинка,
-            // каждый тикает хотя бы каждый 2-й тик.
-            if is_overloaded {
-                let is_player = entity.entity_type() == &vanilla_entities::PLAYER;
-                if !is_player {
-                    // Оптимизация без хуйни: прямые указательные сравнения вместо 3× path.contains (аллокации/сравнение строк на каждом тике).
-                    // Подключено к ядру идеал: ITEM / EXPERIENCE_ORB / AREA_EFFECT_CLOUD — самые лёгкие Deferred, деферятся сразу.
-                    let entity_type = entity.entity_type();
-                    let is_heavy_idle = entity_type == &vanilla_entities::ITEM
-                        || entity_type == &vanilla_entities::EXPERIENCE_ORB
-                        || entity_type == &vanilla_entities::AREA_EFFECT_CLOUD;
-                    let mob_cat = entity.entity_type().mob_category;
-                    // Tier mapping: MISC with heavy_idle or CREATURE/AMBIENT => Deferred (сразу), MONSTER => Important (после 3)
-                    let is_deferred_tier = is_heavy_idle
-                        || matches!(
-                            mob_cat,
-                            MobCategory::Creature
-                                | MobCategory::Ambient
-                                | MobCategory::WaterAmbient
-                                | MobCategory::WaterCreature
-                                | MobCategory::Axolotls
-                                | MobCategory::UndergroundWaterCreature
-                                | MobCategory::Misc
-                        );
-                    let should_defer = if is_deferred_tier {
-                        true
-                    } else {
-                        // Important — только после 3 подряд
-                        overload_ticks > 3
-                    };
-                    if should_defer {
-                        let defer_bit = i64::from(is_heavy_idle);
-                        if (i64::from(entity.id()) + tick_count as i64 + defer_bit) % 2 == 0 {
-                            continue;
-                        }
-                    }
-                }
+            if is_overloaded
+                && Self::should_defer_entity_under_overload(
+                    entity.as_ref(),
+                    tick_count,
+                    overload_ticks,
+                )
+            {
+                continue;
             }
 
             // Vanilla deliberately has no same-tick de-duplication here. A relationship change
             // may make an entity tick once as a passenger and once from its later root-list slot.
+            let entity_start = tick_batch.as_ref().map(|_| Instant::now());
             self.tick_non_passenger(&entity, entity_chunk, &mut dirty_chunks);
+            if let (Some(map), Some(start)) = (tick_batch.as_mut(), entity_start) {
+                let type_name: &'static str = &entity.entity_type().key.path;
+                map.entry(type_name).or_default().add(start.elapsed());
+            }
+        }
+
+        if let Some((prof, world_tag)) = profiler {
+            if let Some(map) = tick_batch.as_ref() {
+                prof.record_batch(
+                    MsptCategory::Entity,
+                    world_tag,
+                    "entity:",
+                    "steel-core/src/entity/ (Entity::tick / Mob::ai_step / LivingEntity::tick)",
+                    "Inspect this entity type's AI goals, pathfinding, collision queries, and block lookups.",
+                    map,
+                );
+            }
+            if let Some(map) = despawn_batch.as_ref() {
+                prof.record_batch(
+                    MsptCategory::Entity,
+                    world_tag,
+                    "entity_despawn:",
+                    "steel-core/src/entity/mob/ (Mob::check_despawn)",
+                    "Optimize nearest-player distance lookup during mob despawn checks.",
+                    map,
+                );
+            }
         }
         dirty_chunks
+    }
+
+    fn should_defer_entity_under_overload(
+        entity: &dyn Entity,
+        tick_count: i32,
+        overload_ticks: u32,
+    ) -> bool {
+        // Overload handling: lightest + most important first — честная tier-логика.
+        // Critical (players, vehicle with player) — всегда тикает (десинк сохранения).
+        // Deferred (item/xp/cloud + passive) — деферится сразу при любом overload.
+        // Important (hostile/villager) — только после 3 тиков подряд.
+        // Подключено к ядру через overload_ticks (hysteresis), бюджет — без десинка,
+        // каждый тикает хотя бы каждый 2-й тик.
+        let entity_type = entity.entity_type();
+        if entity_type == &vanilla_entities::PLAYER {
+            return false;
+        }
+        // Оптимизация без хуйни: прямые указательные сравнения вместо 3× path.contains (аллокации/сравнение строк на каждом тике).
+        // Подключено к ядру идеал: ITEM / EXPERIENCE_ORB / AREA_EFFECT_CLOUD — самые лёгкие Deferred, деферятся сразу.
+        let is_heavy_idle = entity_type == &vanilla_entities::ITEM
+            || entity_type == &vanilla_entities::EXPERIENCE_ORB
+            || entity_type == &vanilla_entities::AREA_EFFECT_CLOUD;
+        let mob_cat = entity_type.mob_category;
+        // Tier mapping: MISC with heavy_idle or CREATURE/AMBIENT => Deferred (сразу), MONSTER => Important (после 3)
+        let is_deferred_tier = is_heavy_idle
+            || matches!(
+                mob_cat,
+                MobCategory::Creature
+                    | MobCategory::Ambient
+                    | MobCategory::WaterAmbient
+                    | MobCategory::WaterCreature
+                    | MobCategory::Axolotls
+                    | MobCategory::UndergroundWaterCreature
+                    | MobCategory::Misc
+            );
+        let should_defer = if is_deferred_tier {
+            true
+        } else {
+            // Important — только после 3 подряд
+            overload_ticks > 3
+        };
+        if !should_defer {
+            return false;
+        }
+        let defer_bit = i64::from(is_heavy_idle);
+        (i64::from(entity.id()) + i64::from(tick_count) + defer_bit) % 2 == 0
     }
 
     fn live_manager_owned_entity_chunk(&self, entity_id: i32) -> Option<ChunkPos> {

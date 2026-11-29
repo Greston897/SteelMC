@@ -6,6 +6,7 @@ use std::{
     hash::Hash,
     mem,
     sync::Arc,
+    time::Instant,
 };
 
 use crate::{
@@ -23,6 +24,7 @@ use tokio::sync::Notify;
 use tokio::task::yield_now;
 
 use super::Server;
+use super::mspt_profiler::MsptCategory;
 
 // Per-session count limits bound tick-drain work; byte limits bound retained decoded payloads.
 //
@@ -136,7 +138,22 @@ impl PacketProcessor {
                 continue;
             }
 
-            pending.packet.handle(player, server);
+            if server.mspt_profiler.is_enabled() {
+                let packet_name = pending.packet.profiler_name();
+                let start = Instant::now();
+                pending.packet.handle(player, server);
+                server.mspt_profiler.record_span(
+                    MsptCategory::Packet,
+                    "server",
+                    packet_name,
+                    start.elapsed(),
+                    1,
+                    "steel-core/src/player/connection/java.rs (ScheduledPlayPacket::handle)",
+                    "Optimize hot inbound packet handler or reduce lock contention during packet drain.",
+                );
+            } else {
+                pending.packet.handle(player, server);
+            }
         }
     }
 

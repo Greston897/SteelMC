@@ -71,6 +71,7 @@ use crate::chunk::{
 };
 use crate::chunk_saver::ChunkStorage;
 use crate::player::connection::NetworkConnection;
+use crate::server::mspt_profiler::{MsptCategory, MsptProfiler};
 use crate::world::World;
 use crate::world::tick_scheduler::{BlockTick, FluidTick, ScheduledTickRunBatch};
 use crate::worldgen::{ChunkGeneratorType, WorldGenContext};
@@ -978,12 +979,22 @@ impl ChunkMap {
         }
     }
 
+    /// Returns the number of currently tracked chunk holders in this map.
+    #[must_use]
+    pub fn loaded_chunk_count(&self) -> usize {
+        self.chunks.len()
+    }
+
     /// Processes chunk updates, ticks chunks, and executes ready scheduled ticks.
     ///
     /// # Arguments
     /// * `world` - The world reference (needed for executing scheduled tick callbacks)
     /// Game tick: scheduled ticks, the unified chunk-source phase, random ticks,
     /// broadcasts, and unload handoff. Generation and persistence work remain async.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "chunk map game tick orchestrates vanilla phases and records per-phase MSPT metrics"
+    )]
     #[instrument(level = "trace", skip(self, world), name = "chunk_map_game_tick")]
     pub fn tick_game(
         self: &Arc<Self>,
@@ -994,6 +1005,8 @@ impl ChunkMap {
     ) -> ChunkMapGameTickTimings {
         let _source_phase_guard = self.source_phase_guard.lock();
         let mut timings = ChunkMapGameTickTimings::default();
+        let profiler = world.mspt_profiler();
+        let world_tag = world.profiler_world_tag();
 
         if tick_count.is_multiple_of(100) {
             tracing::debug!(
@@ -1020,13 +1033,67 @@ impl ChunkMap {
                 // Block and fluid collection share the same post-`tick_time`
                 // timestamp even though block callbacks run between the phases.
                 let current_tick = world.game_time();
+                let sb_collect_start = profiler.as_ref().map(|_| Instant::now());
                 let ready_block_ticks =
                     Self::collect_scheduled_block_ticks(world, &tickable_chunks, current_tick);
+                let block_tick_count = ready_block_ticks.len() as u64;
+                if let (Some(prof), Some(t0)) = (profiler.as_deref(), sb_collect_start) {
+                    prof.record_world_span(
+                        MsptCategory::Chunk,
+                        world_tag,
+                        "chunk.collect_scheduled_blocks",
+                        t0.elapsed(),
+                        1,
+                        "steel-core/src/world/tick_scheduler/scheduler.rs",
+                        "Optimize sparse scheduled-block head scan when many chunks are ticking.",
+                    );
+                }
+                let sb_exec_start = profiler.as_ref().map(|_| Instant::now());
                 Self::execute_scheduled_block_ticks(world, ready_block_ticks);
+                if let (Some(prof), Some(t0)) = (profiler.as_deref(), sb_exec_start)
+                    && block_tick_count > 0
+                {
+                    prof.record_world_span(
+                        MsptCategory::Chunk,
+                        world_tag,
+                        "chunk.exec_scheduled_blocks_total",
+                        t0.elapsed(),
+                        block_tick_count,
+                        "steel-core/src/chunk/chunk_map/scheduled_ticks.rs",
+                        "Inspect scheduled_block:<block> entries for redstone/gravity hotspots.",
+                    );
+                }
 
+                let sf_collect_start = profiler.as_ref().map(|_| Instant::now());
                 let ready_fluid_ticks =
                     Self::collect_scheduled_fluid_ticks(world, &tickable_chunks, current_tick);
+                let fluid_tick_count = ready_fluid_ticks.len() as u64;
+                if let (Some(prof), Some(t0)) = (profiler.as_deref(), sf_collect_start) {
+                    prof.record_world_span(
+                        MsptCategory::Chunk,
+                        world_tag,
+                        "chunk.collect_scheduled_fluids",
+                        t0.elapsed(),
+                        1,
+                        "steel-core/src/world/tick_scheduler/scheduler.rs",
+                        "Optimize sparse scheduled-fluid head scan.",
+                    );
+                }
+                let sf_exec_start = profiler.as_ref().map(|_| Instant::now());
                 Self::execute_scheduled_fluid_ticks(world, ready_fluid_ticks);
+                if let (Some(prof), Some(t0)) = (profiler.as_deref(), sf_exec_start)
+                    && fluid_tick_count > 0
+                {
+                    prof.record_world_span(
+                        MsptCategory::Chunk,
+                        world_tag,
+                        "chunk.exec_scheduled_fluids_total",
+                        t0.elapsed(),
+                        fluid_tick_count,
+                        "steel-core/src/chunk/chunk_map/scheduled_ticks.rs",
+                        "Inspect scheduled_fluid:<fluid> entries for flowing water/lava hotspots.",
+                    );
+                }
                 timings.tick_chunks += start.elapsed();
             }
             timings.lookup_cache.merge(lookup_cache_scope.finish());
@@ -1035,9 +1102,24 @@ impl ChunkMap {
         // Vanilla purges stale tickets only during normal level ticks, then
         // propagates simulation and loading levels together in ServerChunkCache::tick.
         if runs_normally {
+            let tt_start = profiler.as_ref().map(|_| Instant::now());
             self.tick_timed_tickets();
+            if let (Some(prof), Some(t0)) = (profiler.as_deref(), tt_start) {
+                prof.record_world_span(
+                    MsptCategory::Chunk,
+                    world_tag,
+                    "chunk.timed_tickets",
+                    t0.elapsed(),
+                    1,
+                    "steel-core/src/chunk/chunk_ticket_storage.rs",
+                    "Skip timed ticket lock/scan when no timed tickets exist.",
+                );
+            }
         }
         timings.scheduling = self.run_chunk_source_updates();
+        if let Some(prof) = profiler.as_deref() {
+            Self::record_scheduling_timings(prof, world_tag, &timings.scheduling);
+        }
 
         {
             let lookup_cache_scope = GameplayChunkLookupCacheScope::enter(self);
@@ -1065,6 +1147,10 @@ impl ChunkMap {
                 );
                 let mut weather_state = self.weather_rng.load(Ordering::Relaxed);
                 let can_have_weather = world.can_have_weather();
+                let mut precip_dur = Duration::ZERO;
+                let mut precip_calls = 0u64;
+                let mut random_dur = Duration::ZERO;
+                let mut random_chunk_calls = 0u64;
                 for &index in &tickable_chunks.random_chunk_indices {
                     // Vanilla random chunk ticks use the entity-ticking range but only
                     // require the same confirmed block-ticking chunk used by scheduled ticks.
@@ -1074,19 +1160,29 @@ impl ChunkMap {
                         // vanilla's 1/48 chance (`Level.random.nextInt(48) == 0`),
                         // independently of `random_tick_speed` and section block bits.
                         if can_have_weather && Self::next_weather_roll(&mut weather_state) {
+                            let p_start = profiler.as_ref().map(|_| Instant::now());
                             let (x, _, z) = random_positions.next_local();
                             let pos = tickable_chunk.pos;
                             world.tick_precipitation_column(
                                 pos.0.x * 16 + x as i32,
                                 pos.0.y * 16 + z as i32,
                             );
+                            if let Some(t0) = p_start {
+                                precip_dur += t0.elapsed();
+                                precip_calls += 1;
+                            }
                         }
                         if !tickable_chunk.randomly_ticking_sections.is_empty() {
+                            let r_start = profiler.as_ref().map(|_| Instant::now());
                             chunk.tick_random_blocks(
                                 world,
                                 random_tick_speed,
                                 &mut random_positions,
                             );
+                            if let Some(t0) = r_start {
+                                random_dur += t0.elapsed();
+                                random_chunk_calls += 1;
+                            }
                         }
                     }
                 }
@@ -1094,6 +1190,30 @@ impl ChunkMap {
                     .store(random_positions.state(), Ordering::Relaxed);
                 self.weather_rng.store(weather_state, Ordering::Relaxed);
                 timings.tick_chunks += start.elapsed();
+                if let Some(prof) = profiler.as_deref() {
+                    if precip_calls > 0 {
+                        prof.record_world_span(
+                            MsptCategory::Chunk,
+                            world_tag,
+                            "chunk.precipitation",
+                            precip_dur,
+                            precip_calls,
+                            "steel-core/src/world/mod.rs (World::tick_precipitation_column)",
+                            "Short-circuit weather precipitation when not raining and biomes are warm.",
+                        );
+                    }
+                    if random_chunk_calls > 0 {
+                        prof.record_world_span(
+                            MsptCategory::Chunk,
+                            world_tag,
+                            "chunk.random_ticks",
+                            random_dur,
+                            random_chunk_calls,
+                            "steel-core/src/chunk/full_chunk/mod.rs (FullChunk::tick_random_blocks)",
+                            "Optimize random-tick block dispatch, section lock acquisition, and light checks.",
+                        );
+                    }
+                }
             }
             timings.lookup_cache.merge(lookup_cache_scope.finish());
         }
@@ -1103,6 +1223,17 @@ impl ChunkMap {
             let start = Instant::now();
             self.broadcast_changed_chunks();
             timings.broadcast_changes = start.elapsed();
+            if let Some(prof) = profiler.as_deref() {
+                prof.record_world_span(
+                    MsptCategory::Chunk,
+                    world_tag,
+                    "chunk.broadcast_changes",
+                    timings.broadcast_changes,
+                    1,
+                    "steel-core/src/chunk/chunk_map/mod.rs (ChunkMap::broadcast_changed_chunks)",
+                    "Avoid iterating clean chunks or re-encoding unchanged sections.",
+                );
+            }
         }
 
         {
@@ -1110,9 +1241,88 @@ impl ChunkMap {
             let start = Instant::now();
             self.process_unloads();
             timings.scheduling.process_unloads = start.elapsed();
+            if let Some(prof) = profiler.as_deref() {
+                prof.record_world_span(
+                    MsptCategory::Chunk,
+                    world_tag,
+                    "chunk.process_unloads",
+                    timings.scheduling.process_unloads,
+                    1,
+                    "steel-core/src/chunk/chunk_map/mod.rs (ChunkMap::process_unloads)",
+                    "Keep unload queue lock-free when empty.",
+                );
+            }
         }
 
         timings
+    }
+
+    fn record_scheduling_timings(
+        prof: &MsptProfiler,
+        world_tag: &Arc<str>,
+        scheduling: &ChunkMapSchedulingTimings,
+    ) {
+        let rows: [(&'static str, Duration, &'static str, &'static str); 9] = [
+            (
+                "chunk.ticket_updates",
+                scheduling.ticket_updates,
+                "steel-core/src/chunk/chunk_scheduler.rs (run_all_updates)",
+                "Skip full ticket propagation when no source ticket mutations occurred.",
+            ),
+            (
+                "chunk.block_entity_unloads",
+                scheduling.block_entity_unloads,
+                "steel-core/src/chunk/chunk_map/mod.rs (finish_block_entity_unloads)",
+                "Short-circuit when no chunk holders are pending unload.",
+            ),
+            (
+                "chunk.readiness_demotions",
+                scheduling.readiness_demotions,
+                "steel-core/src/chunk/chunk_map/mod.rs (run_chunk_source_updates)",
+                "Avoid full neighborhood scans when load_changes is empty.",
+            ),
+            (
+                "chunk.lifecycle_commit",
+                scheduling.lifecycle_commit,
+                "steel-core/src/chunk/chunk_map/mod.rs (run_chunk_source_updates)",
+                "Keep lifecycle commits batched only for changed chunks.",
+            ),
+            (
+                "chunk.readiness_reconcile",
+                scheduling.readiness_reconcile,
+                "steel-core/src/chunk/chunk_map/generation_readiness.rs",
+                "Optimize neighborhood readiness lookup and candidate deduplication.",
+            ),
+            (
+                "chunk.post_process_generation",
+                scheduling.post_process_generation,
+                "steel-core/src/chunk/chunk_map/generation_readiness.rs",
+                "Spread heavy post-processing spikes across ticks if max_ms spikes.",
+            ),
+            (
+                "chunk.ticking_snapshot_rebuild",
+                scheduling.ticking_snapshot_rebuild,
+                "steel-core/src/chunk/chunk_map/mod.rs (rebuild_ticking_snapshot)",
+                "Only rebuild ticking snapshot on actual membership changes.",
+            ),
+            (
+                "chunk.schedule_generation",
+                scheduling.schedule_generation,
+                "steel-core/src/chunk/chunk_map/mod.rs (schedule_generation)",
+                "Avoid scanning already-full holders when scheduling generation.",
+            ),
+            (
+                "chunk.run_generation",
+                scheduling.run_generation,
+                "steel-core/src/chunk/chunk_map/mod.rs (run_generation)",
+                "Avoid mutex contention on generation task queue.",
+            ),
+        ];
+        for (name, dur, loc, hint) in rows {
+            if !dur.is_zero() {
+                prof.record_world_span(MsptCategory::Chunk, world_tag, name, dur, 1, loc, hint);
+            }
+        }
     }
 
     fn ensure_random_tick_rng_seeded(&self, world_seed: i64) {

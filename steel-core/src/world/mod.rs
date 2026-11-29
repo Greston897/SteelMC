@@ -32,6 +32,7 @@ use crate::portal::WorldChangeRequest;
 use crate::scoreboard::Scoreboard;
 use crate::server::Server;
 use crate::server::boss_bars::dragon_bar_uuid;
+use crate::server::mspt_profiler::{MsptCategory, MsptProfiler};
 use crate::world::game_event::{
     GameEventContext, GameEventDispatcher, GameEventListenerCount, GameEventListenerStorage,
     SharedGameEventListener,
@@ -54,7 +55,7 @@ use tokio::fs::create_dir_all;
 use tokio::fs::write;
 use uuid::Uuid;
 
-use arc_swap::ArcSwap;
+use arc_swap::{ArcSwap, ArcSwapOption};
 use glam::{DVec3, IVec3};
 use sha2::{Digest, Sha256};
 use steel_protocol::packets::game::{
@@ -312,6 +313,10 @@ pub struct World {
     /// A `OnceLock` keeps the world constructible before the server exists while
     /// still letting world-local code reach server-owned systems.
     pub server: OnceLock<Weak<Server>>,
+    /// Lock-free reference to the server-wide MSPT profiler (or a test profiler).
+    mspt_profiler: ArcSwapOption<MsptProfiler>,
+    /// Pre-interned `"domain:world"` scope string for zero-alloc profiler samples.
+    profiler_world_tag: Arc<str>,
     /// Loaded world identifier (`domain:world`).
     pub key: Identifier,
     /// Vanilla dimension type for this loaded world.
@@ -562,6 +567,8 @@ impl World {
         let is_thundering_cached =
             weather.rain_level * weather.thunder_level > 0.9 && can_have_weather;
 
+        let profiler_world_tag: Arc<str> = Arc::from(key.to_string());
+
         Ok(Arc::new_cyclic(|weak_self: &Weak<World>| {
             let chunk_map = Arc::new(ChunkMap::new_with_storage_and_ticket_storage(
                 chunk_runtime,
@@ -590,6 +597,8 @@ impl World {
                 dragon_fight: dragon_fight_state,
                 player_area_map: PlayerAreaMap::new(),
                 server: OnceLock::new(),
+                mspt_profiler: ArcSwapOption::empty(),
+                profiler_world_tag,
                 key,
                 dimension_type,
                 game_time: level_data.game_time_handle(),
@@ -749,6 +758,27 @@ impl World {
     /// link is filled once during startup; callers must tolerate `None` in tests.
     pub fn attach_server(&self, server: &Arc<Server>) {
         let _ = self.server.set(Arc::downgrade(server));
+        self.mspt_profiler
+            .store(Some(Arc::clone(&server.mspt_profiler)));
+    }
+
+    /// Attaches a standalone MSPT profiler (for benchmarks and unit tests without a full `Server`).
+    pub fn attach_mspt_profiler(&self, profiler: Arc<MsptProfiler>) {
+        self.mspt_profiler.store(Some(profiler));
+    }
+
+    /// Returns the attached MSPT profiler when profiling is enabled.
+    #[must_use]
+    pub fn mspt_profiler(&self) -> Option<Arc<MsptProfiler>> {
+        self.mspt_profiler
+            .load_full()
+            .filter(|profiler| profiler.is_enabled())
+    }
+
+    /// Pre-interned world key tag used for profiler spans.
+    #[must_use]
+    pub(crate) const fn profiler_world_tag(&self) -> &Arc<str> {
+        &self.profiler_world_tag
     }
 
     /// Returns the owning server, if this world has been attached to one.
@@ -1586,6 +1616,8 @@ impl World {
         runs_normally: bool,
     ) -> WorldGameTickTimings {
         let world_start = Instant::now();
+        let profiler = self.mspt_profiler();
+        let world_tag = self.profiler_world_tag();
         let (is_overloaded, overload_ticks) =
             self.server
                 .get()
@@ -1598,6 +1630,7 @@ impl World {
                 });
         // Lightest + critical first: border/weather/time are tiny and affect
         // player position/time sync, so they always run.
+        let env_start = profiler.as_ref().map(|_| Instant::now());
         let lookup_cache_scope = GameplayChunkLookupCacheScope::enter(&self.chunk_map);
         self.handling_tick.store(true, Ordering::Relaxed);
         self.set_tick_runs_normally(runs_normally);
@@ -1613,9 +1646,22 @@ impl World {
         let random_tick_speed = self.get_game_rule(&RANDOM_TICK_SPEED) as u32;
 
         let early_lookup_stats = lookup_cache_scope.finish();
+        if let (Some(prof), Some(start)) = (profiler.as_deref(), env_start) {
+            prof.record_world_span(
+                MsptCategory::World,
+                world_tag,
+                "world.border_weather_sleep_time",
+                start.elapsed(),
+                1,
+                "steel-core/src/world/mod.rs (World::tick_game)",
+                "Check weather/time broadcast allocations and world border updates.",
+            );
+        }
+
         // Chunk source updates + random ticks are the heaviest part of the
         // world tick. If the server is overloaded we defer random ticks to
         // the next tick (they are stateless) while still advancing tickets.
+        let chunk_map_start = profiler.as_ref().map(|_| Instant::now());
         let mut chunk_map_timings = if is_overloaded && random_tick_speed > 0 {
             // Подключено к ядру идеал: budget_factor из TickOverloadGuard (0.6/0.35/0.25) без аллока,
             // лёгкие+важные сначала — сохраняем precipitation, срезаем randomTick по бюджету MSPT.
@@ -1632,32 +1678,96 @@ impl World {
             self.chunk_map
                 .tick_game(self, tick_count, random_tick_speed, runs_normally)
         };
+        if let (Some(prof), Some(start)) = (profiler.as_deref(), chunk_map_start) {
+            prof.record_world_span(
+                MsptCategory::World,
+                world_tag,
+                "world.chunk_map_total",
+                start.elapsed(),
+                1,
+                "steel-core/src/chunk/chunk_map/mod.rs (ChunkMap::tick_game)",
+                "Inspect child chunk.* spans (random_ticks, scheduled ticks, ticket_updates, broadcasts).",
+            );
+        }
         chunk_map_timings.lookup_cache.merge(early_lookup_stats);
         let lookup_cache_scope = GameplayChunkLookupCacheScope::enter(&self.chunk_map);
 
         if runs_normally {
             let _span = tracing::trace_span!("block_events").entered();
+            let be_ev_start = profiler.as_ref().map(|_| Instant::now());
             self.run_block_events();
+            if let (Some(prof), Some(start)) = (profiler.as_deref(), be_ev_start) {
+                prof.record_world_span(
+                    MsptCategory::BlockEvent,
+                    world_tag,
+                    "world.block_events",
+                    start.elapsed(),
+                    1,
+                    "steel-core/src/world/block_event.rs (World::run_block_events)",
+                    "Reduce lock contention and packet encoding per piston/note-block event.",
+                );
+            }
         }
 
         // Vanilla clears this before ticking entities and block entities.
         self.handling_tick.store(false, Ordering::Relaxed);
 
+        let removed_start = profiler.as_ref().map(|_| Instant::now());
         self.tick_removed_players();
+        if let (Some(prof), Some(start)) = (profiler.as_deref(), removed_start) {
+            prof.record_world_span(
+                MsptCategory::World,
+                world_tag,
+                "world.removed_players",
+                start.elapsed(),
+                1,
+                "steel-core/src/world/mod.rs (World::tick_removed_players)",
+                "Keep removed player queue lock-free when empty.",
+            );
+        }
 
         let entity_tick = {
             let _span = tracing::trace_span!("entity_tick").entered();
             let start = Instant::now();
-            let dirty_chunks = self.entity_manager.tick_entities(
+            let profiler_arg = profiler.as_deref().map(|prof| (prof, world_tag));
+            let dirty_chunks = self.entity_manager.tick_entities_profiled(
                 tick_count as i32,
                 runs_normally,
                 is_overloaded,
                 overload_ticks,
+                profiler_arg,
             );
+            let dirty_start = profiler.as_ref().map(|_| Instant::now());
+            let dirty_count = dirty_chunks.len() as u64;
             for chunk in dirty_chunks {
                 self.mark_chunk_dirty(chunk);
             }
-            start.elapsed()
+            if let (Some(prof), Some(d_start)) = (profiler.as_deref(), dirty_start)
+                && dirty_count > 0
+            {
+                prof.record_world_span(
+                    MsptCategory::Entity,
+                    world_tag,
+                    "world.entities_mark_dirty",
+                    d_start.elapsed(),
+                    dirty_count,
+                    "steel-core/src/world/mod.rs (World::mark_chunk_dirty)",
+                    "Batch chunk dirty marks after entity ticking.",
+                );
+            }
+            let elapsed = start.elapsed();
+            if let Some(prof) = profiler.as_deref() {
+                prof.record_world_span(
+                    MsptCategory::World,
+                    world_tag,
+                    "world.entities_total",
+                    elapsed,
+                    1,
+                    "steel-core/src/entity/manager/mod.rs (WorldEntityManager::tick_entities)",
+                    "Inspect top entity:<type> rows for AI, navigation, collision, or physics hotspots.",
+                );
+            }
+            elapsed
         };
 
         {
@@ -1665,7 +1775,19 @@ impl World {
             let start = Instant::now();
             self.block_entity_tickers
                 .tick(self, runs_normally, is_overloaded, overload_ticks);
-            chunk_map_timings.tick_block_entities = start.elapsed();
+            let elapsed = start.elapsed();
+            chunk_map_timings.tick_block_entities = elapsed;
+            if let Some(prof) = profiler.as_deref() {
+                prof.record_world_span(
+                    MsptCategory::World,
+                    world_tag,
+                    "world.block_entities_total",
+                    elapsed,
+                    1,
+                    "steel-core/src/world/block_entity_ticker.rs (WorldBlockEntityTickers::tick)",
+                    "Inspect top block_entity:<type> rows (hoppers, furnaces, beacons).",
+                );
+            }
         }
 
         // Natural spawning and custom spawners are heavy and stateless per tick:
@@ -1675,28 +1797,102 @@ impl World {
         let should_spawn = !is_overloaded || tick_count.is_multiple_of(2);
         if runs_normally && should_spawn {
             let _span = tracing::trace_span!("natural_spawning").entered();
+            let spawn_start = profiler.as_ref().map(|_| Instant::now());
             tick_natural_spawning(self, tick_count as usize);
+            if let (Some(prof), Some(start)) = (profiler.as_deref(), spawn_start) {
+                prof.record_world_span(
+                    MsptCategory::Spawner,
+                    world_tag,
+                    "spawner.natural_spawning",
+                    start.elapsed(),
+                    1,
+                    "steel-core/src/entity/natural_spawner.rs (tick_natural_spawning)",
+                    "Optimize mobcap scan, spawnable chunk iteration, and block-light/biome queries.",
+                );
+            }
         }
 
         if runs_normally && should_spawn {
             // Vanilla runs the wandering trader spawner from `ServerLevel`'s
             // custom spawners, once per tick; its own 1200-tick schedule makes
             // the call cheap on the other 1199. Lightest+important first.
+            let wt_start = profiler.as_ref().map(|_| Instant::now());
             self.tick_wandering_trader_spawner();
+            if let (Some(prof), Some(start)) = (profiler.as_deref(), wt_start) {
+                prof.record_world_span(
+                    MsptCategory::Spawner,
+                    world_tag,
+                    "spawner.wandering_trader",
+                    start.elapsed(),
+                    1,
+                    "steel-core/src/world/mod.rs (tick_wandering_trader_spawner)",
+                    "Avoid scanning all entities/chunks on non-spawn ticks.",
+                );
+            }
+            let ph_start = profiler.as_ref().map(|_| Instant::now());
             self.tick_phantom_spawner();
+            if let (Some(prof), Some(start)) = (profiler.as_deref(), ph_start) {
+                prof.record_world_span(
+                    MsptCategory::Spawner,
+                    world_tag,
+                    "spawner.phantom",
+                    start.elapsed(),
+                    1,
+                    "steel-core/src/entity/phantom_spawner.rs (PhantomSpawner::tick)",
+                    "Short-circuit when no players are online or gamerule disables insomnia.",
+                );
+            }
+            let pa_start = profiler.as_ref().map(|_| Instant::now());
             self.tick_patrol_spawner();
+            if let (Some(prof), Some(start)) = (profiler.as_deref(), pa_start) {
+                prof.record_world_span(
+                    MsptCategory::Spawner,
+                    world_tag,
+                    "spawner.patrol",
+                    start.elapsed(),
+                    1,
+                    "steel-core/src/entity/patrol_spawner.rs (PatrolSpawner::tick)",
+                    "Avoid locking/scanning players when cooldown timer is active.",
+                );
+            }
+            let dr_start = profiler.as_ref().map(|_| Instant::now());
             self.tick_dragon_fight();
+            if let (Some(prof), Some(start)) = (profiler.as_deref(), dr_start) {
+                prof.record_world_span(
+                    MsptCategory::Spawner,
+                    world_tag,
+                    "spawner.dragon_fight",
+                    start.elapsed(),
+                    1,
+                    "steel-core/src/world/mod.rs (tick_dragon_fight)",
+                    "Skip immediately in non-End dimensions.",
+                );
+            }
         } else if runs_normally && is_overloaded {
             // Even under overload, dragon fight is important in the End – run it
             // with reduced frequency (every 4th tick) to keep the fight in sync.
             if tick_count.is_multiple_of(4) {
+                let dr_start = profiler.as_ref().map(|_| Instant::now());
                 self.tick_dragon_fight();
+                if let (Some(prof), Some(start)) = (profiler.as_deref(), dr_start) {
+                    prof.record_world_span(
+                        MsptCategory::Spawner,
+                        world_tag,
+                        "spawner.dragon_fight",
+                        start.elapsed(),
+                        1,
+                        "steel-core/src/world/mod.rs (tick_dragon_fight)",
+                        "Skip immediately in non-End dimensions.",
+                    );
+                }
             }
         }
 
         {
             let _span = tracing::trace_span!("entity_tracker_send_changes").entered();
-            self.entity_tracker.send_changes(
+            let tracker_start = profiler.as_ref().map(|_| Instant::now());
+            let profiler_arg = profiler.as_deref().map(|prof| (prof, world_tag));
+            self.entity_tracker.send_changes_profiled(
                 |chunk| self.get_packet_tracking_players(chunk),
                 |player_id| self.players.get_by_entity_id(player_id),
                 EntityChangeSenders {
@@ -1807,14 +2003,38 @@ impl World {
                         self.broadcast_to_entity_trackers_encoded(entity_id, encoded, None);
                     },
                 },
+                profiler_arg,
             );
+            if let (Some(prof), Some(start)) = (profiler.as_deref(), tracker_start) {
+                prof.record_world_span(
+                    MsptCategory::World,
+                    world_tag,
+                    "world.entity_tracker_total",
+                    start.elapsed(),
+                    1,
+                    "steel-core/src/entity/tracker/mod.rs (EntityTracker::send_changes)",
+                    "Inspect tracker.* child spans for per-entity delta scanning or packet encoding overhead.",
+                );
+            }
         }
 
         chunk_map_timings
             .lookup_cache
             .merge(lookup_cache_scope.finish());
+        let elapsed = world_start.elapsed();
+        if let Some(prof) = profiler.as_deref() {
+            prof.record_world_span(
+                MsptCategory::World,
+                world_tag,
+                "world.tick_total",
+                elapsed,
+                1,
+                "steel-core/src/world/mod.rs (World::tick_game)",
+                "Aggregate tick time for this dimension; inspect world.*/chunk.*/entity:* breakdown.",
+            );
+        }
         WorldGameTickTimings {
-            elapsed: world_start.elapsed(),
+            elapsed,
             chunk_map: chunk_map_timings,
             entity_tick,
         }

@@ -173,6 +173,89 @@ enum DecodedPlayPacket {
 }
 
 impl ScheduledPlayPacket {
+    /// Returns the static profiler label for this inbound play packet.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exhaustive match assigns a zero-allocation profiler label to every scheduled play packet"
+    )]
+    pub(crate) const fn profiler_name(&self) -> &'static str {
+        match self.0 {
+            ScheduledPlayPacketKind::AcceptTeleportation(_) => "packet:accept_teleportation",
+            ScheduledPlayPacketKind::Attack(_) => "packet:attack",
+            ScheduledPlayPacketKind::Interact(_) => "packet:interact",
+            ScheduledPlayPacketKind::CustomPayload(_) => "packet:custom_payload",
+            ScheduledPlayPacketKind::Chat(_) => "packet:chat",
+            ScheduledPlayPacketKind::ChatAck(_) => "packet:chat_ack",
+            ScheduledPlayPacketKind::ChatSessionUpdate(_) => "packet:chat_session_update",
+            ScheduledPlayPacketKind::ClientInformation(_) => "packet:client_information",
+            ScheduledPlayPacketKind::ClientTickEnd => "packet:client_tick_end",
+            ScheduledPlayPacketKind::MovePlayer(_) => "packet:move_player",
+            ScheduledPlayPacketKind::MoveVehicle(_) => "packet:move_vehicle",
+            ScheduledPlayPacketKind::PlayerLoaded => "packet:player_loaded",
+            ScheduledPlayPacketKind::ChatCommand(_) => "packet:chat_command",
+            ScheduledPlayPacketKind::CommandSuggestion(_) => "packet:command_suggestion",
+            ScheduledPlayPacketKind::ContainerButtonClick(_) => "packet:container_button_click",
+            ScheduledPlayPacketKind::ContainerClick(_) => "packet:container_click",
+            ScheduledPlayPacketKind::ContainerClose(_) => "packet:container_close",
+            ScheduledPlayPacketKind::ContainerSlotStateChanged(_) => {
+                "packet:container_slot_state_changed"
+            }
+            ScheduledPlayPacketKind::EditBook(_) => "packet:edit_book",
+            ScheduledPlayPacketKind::SetCreativeModeSlot(_) => "packet:set_creative_mode_slot",
+            ScheduledPlayPacketKind::PlayerInput(_) => "packet:player_input",
+            ScheduledPlayPacketKind::PaddleBoat(_) => "packet:paddle_boat",
+            ScheduledPlayPacketKind::PlayerCommand(_) => "packet:player_command",
+            ScheduledPlayPacketKind::PlayerAbilities(_) => "packet:player_abilities",
+            ScheduledPlayPacketKind::RenameItem(_) => "packet:rename_item",
+            ScheduledPlayPacketKind::UseItemOn(_) => "packet:use_item_on",
+            ScheduledPlayPacketKind::UseItem(_) => "packet:use_item",
+            ScheduledPlayPacketKind::SetBeacon(_) => "packet:set_beacon",
+            ScheduledPlayPacketKind::SetCarriedItem(_) => "packet:set_carried_item",
+            ScheduledPlayPacketKind::Punch(_) => "packet:punch",
+            ScheduledPlayPacketKind::PlayerAction(_) => "packet:player_action",
+            ScheduledPlayPacketKind::PickItemFromBlock(_) => "packet:pick_item_from_block",
+            ScheduledPlayPacketKind::SignUpdate(_) => "packet:sign_update",
+            ScheduledPlayPacketKind::SpectatorAction(_) => "packet:spectator_action",
+            ScheduledPlayPacketKind::ClientCommand(_) => "packet:client_command",
+            ScheduledPlayPacketKind::ChangeGameMode(_) => "packet:change_game_mode",
+            ScheduledPlayPacketKind::ChangeDifficulty(_) => "packet:change_difficulty",
+            ScheduledPlayPacketKind::UpdateSelectedTab(_) => "packet:update_selected_tab",
+            ScheduledPlayPacketKind::BlockEntityTagQuery(_) => "packet:block_entity_tag_query",
+            ScheduledPlayPacketKind::BundleItemSelected(_) => "packet:bundle_item_selected",
+            ScheduledPlayPacketKind::ChatCommandSigned(_) => "packet:chat_command_signed",
+            ScheduledPlayPacketKind::ConfigurationAcknowledged(_) => {
+                "packet:configuration_acknowledged"
+            }
+            ScheduledPlayPacketKind::CookieResponse(_) => "packet:cookie_response",
+            ScheduledPlayPacketKind::DebugSubscriptionRequest(_) => {
+                "packet:debug_subscription_request"
+            }
+            ScheduledPlayPacketKind::EntityTagQuery(_) => "packet:entity_tag_query",
+            ScheduledPlayPacketKind::JigsawGenerate(_) => "packet:jigsaw_generate",
+            ScheduledPlayPacketKind::LockDifficulty(_) => "packet:lock_difficulty",
+            ScheduledPlayPacketKind::PickItemFromEntity(_) => "packet:pick_item_from_entity",
+            ScheduledPlayPacketKind::PlaceRecipe(_) => "packet:place_recipe",
+            ScheduledPlayPacketKind::Pong(_) => "packet:pong",
+            ScheduledPlayPacketKind::RecipeBookChangeSettings(_) => {
+                "packet:recipe_book_change_settings"
+            }
+            ScheduledPlayPacketKind::RecipeBookSeenRecipe(_) => "packet:recipe_book_seen_recipe",
+            ScheduledPlayPacketKind::ResourcePack(_) => "packet:resource_pack",
+            ScheduledPlayPacketKind::SelectTrade(_) => "packet:select_trade",
+            ScheduledPlayPacketKind::SetCommandBlock(_) => "packet:set_command_block",
+            ScheduledPlayPacketKind::SetCommandMinecart(_) => "packet:set_command_minecart",
+            ScheduledPlayPacketKind::SetGameRule(_) => "packet:set_game_rule",
+            ScheduledPlayPacketKind::SetJigsawBlock(_) => "packet:set_jigsaw_block",
+            ScheduledPlayPacketKind::SetStructureBlock(_) => "packet:set_structure_block",
+            ScheduledPlayPacketKind::SetTestBlock(_) => "packet:set_test_block",
+            ScheduledPlayPacketKind::TeleportToEntity(_) => "packet:teleport_to_entity",
+            ScheduledPlayPacketKind::TestInstanceBlockAction(_) => {
+                "packet:test_instance_block_action"
+            }
+            ScheduledPlayPacketKind::CustomClickAction(_) => "packet:custom_click_action",
+        }
+    }
+
     /// Returns whether this packet acknowledges target-world synchronization.
     pub(crate) const fn is_domain_handshake_packet(&self) -> bool {
         matches!(

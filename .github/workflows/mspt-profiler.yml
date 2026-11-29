@@ -1,0 +1,45 @@
+name: MSPT Profiler Stress & Top-100
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  mspt-profiler:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Run release-optimized MSPT profiler stress probes
+        shell: bash
+        env:
+          RUSTFLAGS: -Dwarnings
+          STEEL_MSPT_REPORT_PATH: /tmp/mspt-top100-report.txt
+          STEEL_MSPT_STRESS_TICKS: "80"
+        run: |
+          set -o pipefail
+          rm -f /tmp/mspt-top100-report.txt /tmp/mspt-test.log
+          cargo test --profile evidence -p steel-core --lib server::mspt_profiler::tests:: -- --nocapture --test-threads=1 2>&1 | tee /tmp/mspt-test.log
+          if [ -f /tmp/mspt-top100-report.txt ]; then
+            {
+              echo "## SteelMC MSPT Profiler Top-100 Report"
+              echo '```text'
+              cat /tmp/mspt-top100-report.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Publish MSPT Top-100 report
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if [ -f /tmp/mspt-top100-report.txt ]; then
+            python3 .ci/report.py 'MSPT Profiler Top-100 Report' /tmp/mspt-top100-report.txt
+          else
+            python3 .ci/report.py 'MSPT Profiler Failure Log' /tmp/mspt-test.log
+          fi
