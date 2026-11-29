@@ -1,8 +1,8 @@
 use super::{
     Arc, BlockPos, ChunkHolder, ChunkMap, ChunkPos, ChunkStatus, InFlightLightUpdates,
     LightCacheLayout, LightCacheSetupRadius, LightLayer, LightSectionEmptinessChange,
-    LightSectionRange, LightUpdateState, LightWorkset, PendingChunkLightUpdates, SectionPos,
-    propagate_block_light_changes_with_empty_sections,
+    LightSectionRange, LightUpdateState, LightWorkWindowGate, LightWorkset, Ordering,
+    PendingChunkLightUpdates, SectionPos, propagate_block_light_changes_with_empty_sections,
     propagate_sky_light_changes_with_empty_sections,
 };
 
@@ -20,6 +20,7 @@ impl ChunkMap {
         {
             // First change for this chunk - add to broadcast list
             self.chunks_to_broadcast.lock().push(holder);
+            self.has_chunks_to_broadcast.store(true, Ordering::Release);
         }
     }
 
@@ -37,6 +38,7 @@ impl ChunkMap {
         if let Some(holder) = self.lookup_active_holder(chunk_pos) {
             if holder.light_changed(layer, section_pos) {
                 self.chunks_to_broadcast.lock().push(holder);
+                self.has_chunks_to_broadcast.store(true, Ordering::Release);
             }
             return;
         }
@@ -73,35 +75,105 @@ impl ChunkMap {
         light_updates
             .pending
             .queue_change(chunk_pos, pos, check_block, empty_section_change);
+        self.has_pending_light_updates
+            .store(true, Ordering::Release);
     }
 
-    /// Drains all queued light updates and runs one scoped propagation per changed chunk.
+    fn requeue_blocked_light_updates(
+        &self,
+        blocked_tasks: Vec<(ChunkPos, PendingChunkLightUpdates)>,
+    ) {
+        let mut light_updates = self.light_updates.lock();
+        light_updates.pending.prepend_drained(blocked_tasks);
+        self.has_pending_light_updates
+            .store(true, Ordering::Release);
+    }
+
+    /// Drains all queued light updates and runs scoped propagations, executing
+    /// non-overlapping 5x5 light work windows in parallel across the encoding pool.
     pub fn propagate_queued_light_changes(&self) {
+        if !self.has_pending_light_updates.load(Ordering::Acquire) {
+            return;
+        }
         let Some((tasks, in_flight_updates)) = self.drain_pending_light_updates() else {
             return;
         };
 
-        let mut blocked_tasks = Vec::new();
-        for (center, task) in tasks {
-            if task.is_empty() {
-                continue;
-            }
-            let Some(light_work_window_reservation) =
-                self.light_work_window_gate.try_reserve_centered(center)
-            else {
-                blocked_tasks.push((center, task));
-                continue;
-            };
+        let mut remaining: Vec<(ChunkPos, PendingChunkLightUpdates)> = tasks
+            .into_iter()
+            .filter(|(_, task)| !task.is_empty())
+            .collect();
+        if remaining.is_empty() {
+            drop(in_flight_updates);
+            return;
+        }
 
-            self.propagate_queued_light_change(center, task);
-            drop(light_work_window_reservation);
+        if remaining.len() == 1 {
+            let (center, task) = remaining.remove(0);
+            if let Some(reservation) = self.light_work_window_gate.try_reserve_centered(center) {
+                self.propagate_queued_light_change(center, task);
+                drop(reservation);
+            } else {
+                self.requeue_blocked_light_updates(vec![(center, task)]);
+            }
+            drop(in_flight_updates);
+            return;
+        }
+
+        let mut blocked_tasks = Vec::new();
+        while !remaining.is_empty() {
+            let mut wave = Vec::new();
+            let mut next_remaining = Vec::new();
+            let mut wave_blocked = Vec::new();
+
+            for (center, task) in remaining {
+                if wave
+                    .iter()
+                    .any(|(active_center, _, _): &(ChunkPos, _, _)| {
+                        LightWorkWindowGate::windows_overlap(center, *active_center)
+                    })
+                {
+                    next_remaining.push((center, task));
+                    continue;
+                }
+
+                if let Some(reservation) = self.light_work_window_gate.try_reserve_centered(center)
+                {
+                    wave.push((center, task, reservation));
+                } else {
+                    wave_blocked.push((center, task));
+                }
+            }
+
+            if wave.is_empty() {
+                blocked_tasks.extend(wave_blocked);
+                blocked_tasks.extend(next_remaining);
+                break;
+            }
+
+            if wave.len() == 1 {
+                let (center, task, reservation) = wave.remove(0);
+                self.propagate_queued_light_change(center, task);
+                drop(reservation);
+            } else {
+                self.chunk_encoding_pool.install(|| {
+                    rayon::scope(|scope| {
+                        for (center, task, reservation) in wave {
+                            scope.spawn(move |_| {
+                                self.propagate_queued_light_change(center, task);
+                                drop(reservation);
+                            });
+                        }
+                    });
+                });
+            }
+
+            blocked_tasks.extend(wave_blocked);
+            remaining = next_remaining;
         }
 
         if !blocked_tasks.is_empty() {
-            self.light_updates
-                .lock()
-                .pending
-                .prepend_drained(blocked_tasks);
+            self.requeue_blocked_light_updates(blocked_tasks);
         }
         drop(in_flight_updates);
     }
@@ -146,9 +218,13 @@ impl ChunkMap {
     )> {
         let mut light_updates = self.light_updates.lock();
         if light_updates.pending.is_empty() {
+            self.has_pending_light_updates
+                .store(false, Ordering::Release);
             return None;
         }
         let tasks = light_updates.pending.drain();
+        self.has_pending_light_updates
+            .store(false, Ordering::Release);
         let centers = tasks
             .iter()
             .map(|(chunk_pos, _)| *chunk_pos)
@@ -177,6 +253,10 @@ impl ChunkMap {
     ) -> Option<(PendingChunkLightUpdates, InFlightLightUpdates<'_>)> {
         let mut light_updates = self.light_updates.lock();
         let task = light_updates.pending.drain_center(center)?;
+        if light_updates.pending.is_empty() {
+            self.has_pending_light_updates
+                .store(false, Ordering::Release);
+        }
         let in_flight = self.track_in_flight_light_updates(&mut light_updates, vec![center]);
         Some((task, in_flight))
     }

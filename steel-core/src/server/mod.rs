@@ -1178,7 +1178,7 @@ impl Server {
 
         let mut subscribers: Vec<Arc<Player>> = Vec::new();
         self.online_players.iter_players(|_, player| {
-            if player.debug_subscriptions().contains(&TICK_TIME_SAMPLE) {
+            if player.has_debug_subscription(TICK_TIME_SAMPLE) {
                 subscribers.push(Arc::clone(player));
             }
             true

@@ -12,6 +12,7 @@ use super::{
     command_suggestions_packet, sleep, spawn_blocking,
 };
 use crate::command::BackgroundCommandResult;
+use crate::player::chunk_sender::PreparedBatch;
 use crate::server::schedule::ScheduleMode::Append;
 
 use std::sync::atomic::AtomicBool;
@@ -229,25 +230,27 @@ impl Server {
                 (nanoseconds_per_tick, should_sprint)
             };
 
-            if should_sprint_this_tick {
+            let behind_duration = if should_sprint_this_tick {
                 next_tick_time = Instant::now();
                 overload_guard.restart_report_gap(next_tick_time);
+                Duration::ZERO
             } else {
                 let now = Instant::now();
-                if now < next_tick_time {
+                let behind = if now < next_tick_time {
                     tokio::select! {
                         () = cancel_token.cancelled() => break,
                         () = sleep(next_tick_time - now) => {}
                     }
+                    Duration::ZERO
                 } else {
-                    // Server is behind schedule: record overload state without
-                    // skipping ticks. Subsystems defer non-critical work instead
-                    // of desyncing the world from players and saves.
-                    let behind = now.saturating_duration_since(next_tick_time);
-                    overload_guard.tick(now, behind);
-                }
+                    // Server is behind schedule: combine lag with this tick's
+                    // execution time when updating overload state below so a
+                    // single late tick is counted once rather than twice.
+                    now.saturating_duration_since(next_tick_time)
+                };
                 next_tick_time += Duration::from_nanos(nanoseconds_per_tick);
-            }
+                behind
+            };
 
             if cancel_token.is_cancelled() {
                 break;
@@ -291,7 +294,7 @@ impl Server {
             self.tick_jobs(tick_count, runs_normally);
             self.process_player_joins();
 
-            {
+            if self.has_pending_world_changes() {
                 let server = Arc::clone(&self);
                 let _ =
                     spawn_blocking(move || server.process_world_changes(tick_count, runs_normally))
@@ -312,7 +315,7 @@ impl Server {
             // Lightest + critical always runs (player packets, movement, saves
             // are outside this guard). Tier=Deferred work is deferred on any
             // overload tick, Tier=Important after 3 consecutive overloads.
-            overload_guard.tick(Instant::now(), tick_duration);
+            overload_guard.tick(Instant::now(), tick_duration.max(behind_duration));
             self.is_overloaded
                 .store(overload_guard.is_overloaded(), Ordering::Relaxed);
             self.overload_tick_count
@@ -731,28 +734,41 @@ impl Server {
         let tick_start = Instant::now();
         let encoding_pool = self.chunk_encoding_pool.as_ref();
         for world in self.worlds.values() {
-            // Pre-allocate: avoids repeated realloc when many players are online.
-            let mut players = Vec::with_capacity(world.players.len());
+            let player_count = world.players.len();
+            if player_count == 0 {
+                continue;
+            }
+
+            // Prepare each player's batch first; steady-state players with no
+            // pending chunks return `None` without touching Rayon or allocating
+            // a 64-entry encode cache.
+            let mut prepared = Vec::with_capacity(player_count);
             world.players.iter_players(|_uuid, player| {
-                players.push(Arc::clone(player));
+                if let Some(batch) = Self::prepare_chunks_for_player(player, world) {
+                    prepared.push((Arc::clone(player), batch));
+                }
                 true
             });
+            if prepared.is_empty() {
+                continue;
+            }
 
             // `install` moves the whole scope onto the encoding pool, so the
             // spawned players are distributed across its workers instead of
             // running on whichever thread happens to call in.
             encoding_pool.install(|| {
                 rayon::scope(|scope| {
-                    for player in &players {
+                    for (player, batch) in &prepared {
                         scope.spawn(|_| {
                             // MSPT/RAM имба: пре-резерв 64 чанка — до 90% хитрейта encode_batch, 0 realloc на вид дистансе 10
                             let mut encode_cache = rustc_hash::FxHashMap::with_capacity_and_hasher(
                                 64,
                                 rustc_hash::FxBuildHasher,
                             );
-                            Self::send_chunks_for_player(
+                            Self::encode_and_commit_chunks_for_player(
                                 player,
                                 world,
+                                batch,
                                 &mut encode_cache,
                                 encoding_pool,
                             );
@@ -768,30 +784,27 @@ impl Server {
         }
     }
 
-    /// Three-phase chunk send for a single player: prepare (lock briefly),
-    /// encode (no lock), commit (lock briefly + generation check).
-    fn send_chunks_for_player(
+    fn prepare_chunks_for_player(
         player: &Arc<Player>,
         world: &Arc<World>,
+    ) -> Option<PreparedBatch> {
+        let chunk_pos = *player.last_chunk_pos.lock();
+        let mut sender = player.chunk_sender().lock();
+        sender.prepare_batch(world, chunk_pos, &player.chunk_send_epoch)
+    }
+
+    fn encode_and_commit_chunks_for_player(
+        player: &Arc<Player>,
+        world: &Arc<World>,
+        batch: &PreparedBatch,
         encode_cache: &mut rustc_hash::FxHashMap<ChunkPos, EncodedChunk>,
         encoding_pool: &ThreadPool,
     ) {
-        let chunk_pos = *player.last_chunk_pos.lock();
         let connection = &player.connection;
-
-        // Phase 1: prepare (brief lock)
-        let prepared = {
-            let mut sender = player.chunk_sender().lock();
-            sender.prepare_batch(world, chunk_pos, &player.chunk_send_epoch)
-        };
-
-        let Some(batch) = prepared else {
-            return;
-        };
 
         // Phase 2: encode (no lock held — uses per-tick local cache)
         let compression = connection.compression();
-        let encoded = ChunkSender::encode_batch(&batch, encode_cache, compression, encoding_pool);
+        let encoded = ChunkSender::encode_batch(batch, encode_cache, compression, encoding_pool);
 
         // Phase 3: commit while holding the tracking view that world detachment invalidates.
         // This makes membership validation, packet commit, and tracker refresh one side of
@@ -805,7 +818,7 @@ impl Server {
         }
         let sent_chunks = {
             let mut sender = player.chunk_sender().lock();
-            sender.commit_batch(&batch, encoded, connection, &player.chunk_send_epoch)
+            sender.commit_batch(batch, encoded, connection, &player.chunk_send_epoch)
         };
 
         if sent_chunks.is_empty() {
@@ -816,6 +829,27 @@ impl Server {
         world
             .entity_tracker()
             .update_player(player, &view, |chunk| sent_chunks.contains(&chunk));
+    }
+
+    /// Three-phase chunk send for a single player: prepare (lock briefly),
+    /// encode (no lock), commit (lock briefly + generation check).
+    #[cfg(test)]
+    fn send_chunks_for_player(
+        player: &Arc<Player>,
+        world: &Arc<World>,
+        encode_cache: &mut rustc_hash::FxHashMap<ChunkPos, EncodedChunk>,
+        encoding_pool: &ThreadPool,
+    ) {
+        let Some(batch) = Self::prepare_chunks_for_player(player, world) else {
+            return;
+        };
+        Self::encode_and_commit_chunks_for_player(
+            player,
+            world,
+            &batch,
+            encode_cache,
+            encoding_pool,
+        );
     }
 
     #[tracing::instrument(level = "trace", skip(self, workers), name = "tick_worlds")]

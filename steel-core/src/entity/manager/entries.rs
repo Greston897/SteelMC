@@ -79,7 +79,47 @@ impl EntityEntries {
         };
 
         self.free.push(slot);
+        self.compact_if_sparse();
 
         Some((slot, entry))
+    }
+
+    fn compact_if_sparse(&mut self) {
+        if self.by_id.is_empty() {
+            self.slots.clear();
+            self.free.clear();
+            if self.slots.capacity() > 1024 {
+                self.slots.shrink_to(256);
+                self.free.shrink_to(256);
+                self.by_id.shrink_to(256);
+            }
+            return;
+        }
+
+        if self.by_id.capacity() > 1024
+            && self.by_id.len().saturating_mul(8) < self.by_id.capacity()
+        {
+            let target = self.by_id.len().saturating_mul(2).max(256);
+            self.by_id.shrink_to(target);
+        }
+
+        if self.slots.len() > 1024
+            && self.by_id.len().saturating_mul(8) < self.slots.len()
+            && self.slots.last().is_some_and(Option::is_none)
+        {
+            while matches!(self.slots.last(), Some(None)) {
+                self.slots.pop();
+            }
+            self.free.clear();
+            for (index, slot) in self.slots.iter().enumerate() {
+                if slot.is_none() {
+                    self.free.push(EntitySlot(index));
+                }
+            }
+            let target_slots = self.slots.len().saturating_mul(2).max(256);
+            let target_free = self.free.len().saturating_mul(2).max(256);
+            self.slots.shrink_to(target_slots);
+            self.free.shrink_to(target_free);
+        }
     }
 }

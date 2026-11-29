@@ -203,8 +203,10 @@ impl WaypointManager {
     /// Refreshes the locator bar of every player in `world`.
     #[expect(clippy::too_many_lines, reason = "splitting would hurt readability")]
     pub fn tick(&self, world: &Arc<World>) {
-        if !world.get_game_rule(&LOCATOR_BAR) {
-            // Untrack any previously visible waypoints when the rule is turned off.
+        // Fast path: with 0 or 1 players online nobody has a peer to track,
+        // regardless of whether `minecraft:locator_bar` is enabled.
+        if world.players.len() <= 1 || !world.get_game_rule(&LOCATOR_BAR) {
+            // Untrack any previously visible waypoints when peers disappear or the rule is off.
             let drained: Vec<(Uuid, Vec<Uuid>)> = {
                 let mut sent = self.sent.lock();
                 if sent.is_empty() {
@@ -225,7 +227,6 @@ impl WaypointManager {
             return;
         }
 
-        // Fast path: with 0 or 1 players online nobody has a peer to track.
         let mut snapshots = Vec::new();
         {
             let icons = self.icons.lock();

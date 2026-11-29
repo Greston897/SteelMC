@@ -53,6 +53,8 @@ pub struct InsideBlockEffectCollector {
     after_effects_in_step: [Vec<InsideBlockEffectCallback>; EFFECT_TYPE_COUNT],
     final_effects: Vec<InsideBlockEffectCallback>,
     last_step: i32,
+    has_any: bool,
+    has_in_step: bool,
 }
 
 impl InsideBlockEffectCollector {
@@ -65,7 +67,15 @@ impl InsideBlockEffectCollector {
             after_effects_in_step: array::from_fn(|_| Vec::new()),
             final_effects: Vec::new(),
             last_step: NO_STEP,
+            has_any: false,
+            has_in_step: false,
         }
+    }
+
+    /// Returns whether any effect or callback has been queued since the last clear.
+    #[must_use]
+    pub const fn has_any(&self) -> bool {
+        self.has_any
     }
 
     /// Advances to a new block-trace step, flushing the previous step.
@@ -75,12 +85,16 @@ impl InsideBlockEffectCollector {
         }
 
         self.last_step = step;
-        self.flush_step();
+        if self.has_in_step {
+            self.flush_step();
+        }
     }
 
     /// Queues a vanilla inside-block effect kind for the current step.
     pub const fn apply(&mut self, effect_type: InsideBlockEffectType) {
         self.effects_in_step[effect_type.index()] = true;
+        self.has_any = true;
+        self.has_in_step = true;
     }
 
     /// Queues a callback to run before this effect kind in the current step.
@@ -90,6 +104,8 @@ impl InsideBlockEffectCollector {
         effect: InsideBlockEffectCallback,
     ) {
         self.before_effects_in_step[effect_type.index()].push(effect);
+        self.has_any = true;
+        self.has_in_step = true;
     }
 
     /// Queues a callback to run after this effect kind in the current step.
@@ -99,11 +115,19 @@ impl InsideBlockEffectCollector {
         effect: InsideBlockEffectCallback,
     ) {
         self.after_effects_in_step[effect_type.index()].push(effect);
+        self.has_any = true;
+        self.has_in_step = true;
     }
 
     /// Applies queued effects and resets the collector for the next scan.
     pub fn apply_and_clear(&mut self, entity: &dyn Entity) {
-        self.flush_step();
+        if !self.has_any {
+            self.last_step = NO_STEP;
+            return;
+        }
+        if self.has_in_step {
+            self.flush_step();
+        }
 
         for effect in self.final_effects.drain(..) {
             if !entity.is_alive() {
@@ -113,9 +137,11 @@ impl InsideBlockEffectCollector {
         }
 
         self.last_step = NO_STEP;
+        self.has_any = false;
     }
 
     fn flush_step(&mut self) {
+        self.has_in_step = false;
         for effect_type in APPLY_ORDER {
             let index = effect_type.index();
             self.final_effects

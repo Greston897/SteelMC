@@ -350,6 +350,8 @@ pub struct Player {
     /// Vanilla `ServerPlayer.requestedDebugSubscriptions`: the raw set the client
     /// asked for. [`Self::debug_subscriptions`] filters it by permission.
     requested_debug_subscriptions: SyncMutex<Vec<i32>>,
+    /// Lock-free mirror indicating whether `requested_debug_subscriptions` is non-empty.
+    has_requested_debug_subscriptions: AtomicBool,
 
     /// Cookie keys requested by the server (`CCookieRequest`) awaiting a single
     /// client `SCookieResponse`, plus the latest verified cookie values received.
@@ -1007,6 +1009,7 @@ impl Player {
             experience: SyncMutex::new(Experience::default()),
             permissions: SyncMutex::new(PlayerPermissionState::default()),
             requested_debug_subscriptions: SyncMutex::new(Vec::new()),
+            has_requested_debug_subscriptions: AtomicBool::new(false),
             cookie_state: SyncMutex::new((
                 rustc_hash::FxHashSet::default(),
                 rustc_hash::FxHashMap::default(),
@@ -1784,14 +1787,17 @@ impl Player {
     /// The set is stored verbatim; [`Self::debug_subscriptions`] applies the
     /// permission filter, exactly like vanilla's `ServerPlayer`.
     pub fn handle_debug_subscription_request(&self, packet: SDebugSubscriptionRequest) {
+        let has_any = !packet.subscriptions.is_empty();
         *self.requested_debug_subscriptions.lock() = packet.subscriptions;
+        self.has_requested_debug_subscriptions
+            .store(has_any, Ordering::Release);
     }
 
     /// Vanilla `ServerPlayer.debugSubscriptions`: an operator sees the set it
     /// asked for, everyone else sees nothing.
     #[must_use]
     pub fn debug_subscriptions(&self) -> Vec<i32> {
-        if !self.is_operator() {
+        if !self.has_requested_debug_subscriptions.load(Ordering::Acquire) || !self.is_operator() {
             return Vec::new();
         }
         self.requested_debug_subscriptions.lock().clone()
@@ -1800,7 +1806,8 @@ impl Player {
     /// Fast allocation-free check for whether this operator subscribed to `subscription_id`.
     #[must_use]
     pub fn has_debug_subscription(&self, subscription_id: i32) -> bool {
-        self.is_operator()
+        self.has_requested_debug_subscriptions.load(Ordering::Acquire)
+            && self.is_operator()
             && self
                 .requested_debug_subscriptions
                 .lock()
@@ -3283,13 +3290,15 @@ impl LivingEntity for Player {
         }
 
         // Vanilla snaps the player back to firstGood after ServerPlayer.doTick().
-        if let Err(error) = self.try_set_position(tick_position) {
-            panic!(
-                "failed to restore player {} tick position after ai_step: {error}",
-                self.id()
-            );
+        if self.position() != tick_position {
+            if let Err(error) = self.try_set_position(tick_position) {
+                panic!(
+                    "failed to restore player {} tick position after ai_step: {error}",
+                    self.id()
+                );
+            }
+            self.refresh_fluid_contact();
         }
-        self.refresh_fluid_contact();
 
         self.tick_ack_block_changes();
 

@@ -11,7 +11,7 @@ pub struct Weather {
 }
 
 use crate::world::game_event::GameEventContext;
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 
 use super::{
     ADVANCE_WEATHER, BiomeRef, BlockPos, CGameEvent, ChunkGenerator, ChunkPos, GameEventType,
@@ -62,7 +62,7 @@ impl World {
         let raining_before = self.is_raining_with_guard(&weather);
 
         // Advance the weather state machine (only if gamerule allows)
-        {
+        let (is_thundering, is_raining) = {
             let mut level_data = self.level_data.write();
 
             if self.get_game_rule_with_guard(&ADVANCE_WEATHER, &level_data) {
@@ -109,12 +109,11 @@ impl World {
                     }
                 }
             }
-        }
+
+            (level_data.is_thundering(), level_data.is_raining())
+        };
 
         // Interpolate visual levels (always runs, even when ADVANCE_WEATHER is off)
-        let is_thundering = self.level_data.read().is_thundering();
-        let is_raining = self.level_data.read().is_raining();
-
         weather.previous_thunder_level = weather.thunder_level;
         if is_thundering {
             weather.thunder_level += 0.01;
@@ -133,6 +132,11 @@ impl World {
 
         // Broadcast weather changes to clients
         let raining_now = self.is_raining_with_guard(&weather);
+        let thundering_now = self.is_thundering_with_guard(&weather);
+        self.is_raining_cached
+            .store(raining_now, Ordering::Release);
+        self.is_thundering_cached
+            .store(thundering_now, Ordering::Release);
         if raining_before == raining_now {
             #[expect(
                 clippy::float_cmp,
@@ -201,12 +205,8 @@ impl World {
 
     /// Checks whether the rain level is high enough to be considered raining.
     /// Used for both visual rendering and gameplay logic (crop growth, fire, mob behavior).
-    ///
-    /// WARNING: this function acquires a lock on the `weather` field.
-    /// if you already have a lock on the `weather` field, this will DEADLOCK.
     pub fn is_raining(&self) -> bool {
-        let guard = self.weather.lock();
-        self.is_raining_with_guard(&guard)
+        self.is_raining_cached.load(Ordering::Acquire)
     }
 
     /// Checks whether rain reaches the given block position.
@@ -230,12 +230,8 @@ impl World {
 
     /// Checks whether the thunder level and rain level are high enough to be considered thundering.
     /// Used for lightning spawning and gameplay logic.
-    ///
-    /// WARNING: this function acquires a lock on the `weather` field.
-    /// if you already have a lock on the `weather` field, this will DEADLOCK.
     pub fn is_thundering(&self) -> bool {
-        let guard = self.weather.lock();
-        self.is_thundering_with_guard(&guard)
+        self.is_thundering_cached.load(Ordering::Acquire)
     }
 
     /// Checks whether the thunder level and rain level are sufficient to spawn thunderbolts using the provided guard.
@@ -351,11 +347,18 @@ impl World {
         };
         let top = BlockPos::new(x, y, z);
         let pos = top.below();
+        let is_raining = self.is_raining();
+        if !is_raining
+            && (self.is_outside_build_height(pos.y())
+                || self.get_block_state(pos).get_block() != &vanilla_blocks::WATER)
+        {
+            return;
+        }
         let Some(biome) = self.biome_at(top) else {
             return;
         };
         self.try_freeze_precipitation_water(pos, biome);
-        if !self.is_raining() {
+        if !is_raining {
             return;
         }
         self.try_accumulate_snow(top);

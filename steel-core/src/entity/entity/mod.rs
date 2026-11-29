@@ -740,6 +740,11 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
         start_riding_entities(&passenger, entity_to_ride)
     }
 
+    /// Returns a fast hint indicating whether this entity currently has any direct passengers.
+    fn has_passengers(&self) -> bool {
+        self.base().has_passengers()
+    }
+
     /// Gets this entity's direct passengers.
     fn passengers(&self) -> Vec<SharedEntity> {
         self.base().passengers()
@@ -1057,6 +1062,9 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
     /// Runs vanilla `Entity.handlePortal` behavior currently implemented by Steel.
     fn handle_portal(&self) {
         self.base().process_portal_cooldown();
+        if !self.base().has_portal_process() {
+            return;
+        }
         let Some(world) = self.level() else {
             return;
         };
@@ -1111,13 +1119,10 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
     fn entity_base_tick(&self) {
         self.base().advance_base_tick_state();
         self.handle_portal();
-        self.base().advance_powder_snow_contact_for_base_tick();
-        self.base().update_was_eye_in_water();
+        self.base().prepare_base_tick_fluid_state();
         self.update_fluid_interaction();
         self.update_swimming();
-        if self
-            .base()
-            .advance_fire_tick(self.fire_immune(), self.is_in_lava())
+        if self.base().advance_fire_tick_lazy(|| self.fire_immune())
             && let Some(world) = self.level()
         {
             self.hurt(
@@ -1126,10 +1131,16 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
                 1.0,
             );
         }
-        self.base().dampen_fall_distance_in_lava();
-        self.check_below_world();
-        self.sync_base_fire_freeze_entity_data();
-        self.set_first_tick(false);
+        let finish = self.base().finish_base_tick_state();
+        let below_world_y = self.base().below_world_y_threshold();
+        if finish.position_y < f64::from(below_world_y) {
+            self.check_below_world();
+        }
+        if let Some(synced_data) = self.synced_data() {
+            let on_fire = finish.has_visual_fire
+                || (finish.remaining_fire_ticks > 0 && !self.fire_immune());
+            synced_data.sync_base_fire_freeze(finish.ticks_frozen, on_fire);
+        }
         // Vanilla checks `this instanceof Leashable` inside `Entity.baseTick`.
         if let Some(mob) = self.as_leashable() {
             mob.tick_leash();
@@ -1846,24 +1857,39 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
 
     /// Shared body of vanilla `Entity.updateSwimming` for player overrides.
     fn default_update_swimming(&self) {
+        let sprinting = self
+            .as_living_entity()
+            .is_some_and(LivingEntity::is_sprinting);
+        let currently_swimming = self.is_swimming();
+        if !sprinting {
+            if currently_swimming && self.level().is_some() {
+                self.set_shared_swimming(false);
+            }
+            return;
+        }
+
         let Some(world) = self.level() else {
             return;
         };
 
-        let block_fluid = get_fluid_state(&world, self.block_position());
+        let block_fluid_is_water = if currently_swimming {
+            false
+        } else {
+            get_fluid_state(&world, self.block_position()).is_water()
+        };
         let swimming = select_swimming_state(
-            self.is_swimming(),
+            currently_swimming,
             SwimmingEnvironment {
-                sprinting: self
-                    .as_living_entity()
-                    .is_some_and(LivingEntity::is_sprinting),
+                sprinting,
                 passenger: self.is_passenger(),
                 in_water: self.is_in_water(),
                 under_water: self.is_under_water(),
-                block_fluid_is_water: block_fluid.is_water(),
+                block_fluid_is_water,
             },
         );
-        self.set_shared_swimming(swimming);
+        if swimming != currently_swimming {
+            self.set_shared_swimming(swimming);
+        }
     }
 
     /// Sets the vanilla sprinting shared flag.
@@ -2281,7 +2307,7 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
 
     /// Returns whether the entity is on fire on the server.
     fn is_on_fire(&self) -> bool {
-        self.base().is_on_fire(self.fire_immune())
+        self.base().remaining_fire_ticks() > 0 && !self.fire_immune()
     }
 
     /// Returns whether this entity currently renders as visually on fire.
@@ -2361,8 +2387,10 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
             return;
         };
 
-        synced_data.set_base_ticks_frozen(self.ticks_frozen());
-        synced_data.set_base_on_fire_flag(self.is_on_fire() || self.has_visual_fire());
+        let fire_freeze = self.base().fire_freeze_state();
+        let on_fire = fire_freeze.has_visual_fire()
+            || (fire_freeze.remaining_fire_ticks() > 0 && !self.fire_immune());
+        synced_data.sync_base_fire_freeze(fire_freeze.ticks_frozen(), on_fire);
     }
 
     /// Projects all base-owned synchronized fields into generated entity data.
@@ -2445,6 +2473,9 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
     fn update_fluid_interaction(&self) -> bool {
         let was_touching_water = self.base().was_touching_water();
         let contact = self.scan_and_store_fluid_contact(true);
+        if !contact.any_fluid() {
+            return false;
+        }
         let in_water = contact.water_height() > 0.0;
         if in_water {
             self.base().reset_fall_distance_in_water();
@@ -2456,7 +2487,7 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
             self.apply_fluid_current_impulses(&world, contact);
         }
 
-        contact.any_fluid()
+        true
     }
 
     /// Scans current fluid contact and stores it on the entity base.
@@ -2474,21 +2505,17 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
             return contact;
         };
 
+        let (position, eye_y, bounding_box) = self.base().fluid_scan_snapshot();
         let contact = if advance_eye_water_history {
             EntityFluidContact::scan_with_currents(
                 &world,
-                self.position(),
-                self.get_eye_y(),
-                self.bounding_box(),
+                position,
+                eye_y,
+                bounding_box,
                 self.is_pushed_by_fluid(),
             )
         } else {
-            EntityFluidContact::scan(
-                &world,
-                self.position(),
-                self.get_eye_y(),
-                self.bounding_box(),
-            )
+            EntityFluidContact::scan(&world, position, eye_y, bounding_box)
         };
         if advance_eye_water_history {
             self.base().set_fluid_interaction(contact);
@@ -2608,23 +2635,27 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
             return;
         };
 
+        let snapshot = self.base().no_physics_collision_snapshot();
         let collision_world =
             WorldCollisionProvider::for_entity(&world, self.as_entity_event_source());
-        let colliding = collision_world.has_collision_with_context(
-            &self.bounding_box().deflate(NO_PHYSICS_COLLISION_EPSILON),
-            collision_world.entity_collision_context(
-                self.position().y,
-                self.is_descending(),
-                false,
-            ),
+        let colliding = collision_world.has_collision_with_lazy_context(
+            &snapshot.bounding_box.deflate(NO_PHYSICS_COLLISION_EPSILON),
+            || {
+                collision_world.entity_collision_context(
+                    snapshot.position.y,
+                    self.is_descending(),
+                    false,
+                )
+            },
         );
-        self.set_no_physics(colliding);
+        if colliding != snapshot.no_physics {
+            self.set_no_physics(colliding);
+        }
         if colliding {
-            let bounding_box = self.bounding_box();
             self.move_towards_closest_space(
-                self.position().x,
-                f64::midpoint(bounding_box.min_y(), bounding_box.max_y()),
-                self.position().z,
+                snapshot.position.x,
+                f64::midpoint(snapshot.bounding_box.min_y(), snapshot.bounding_box.max_y()),
+                snapshot.position.z,
             );
         }
     }

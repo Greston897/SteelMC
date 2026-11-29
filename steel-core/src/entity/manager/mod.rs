@@ -5,7 +5,17 @@
 //! of chunk load state; chunks are still the persistence boundary, and only
 //! full simulated chunks tick entities.
 
-use std::{collections::BTreeMap, error::Error, fmt, iter::FusedIterator, mem, slice, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    error::Error,
+    fmt,
+    iter::FusedIterator,
+    mem, slice,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use glam::DVec3;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
@@ -748,20 +758,21 @@ impl EntityTickList {
         self.active.contains_key(&entity_id)
     }
 
-    fn snapshot(&self) -> Vec<SharedEntity> {
-        let mut snapshot = Vec::with_capacity(self.order.len());
-        for entity_id in self.order.iter() {
-            if let Some(entity) = self.active.get(entity_id) {
-                snapshot.push(Arc::clone(entity));
-            }
-        }
-        snapshot
+    fn is_empty(&self) -> bool {
+        self.order.len() == 0
+    }
+
+    fn len(&self) -> usize {
+        self.order.len()
     }
 }
 
 /// Central world entity manager.
 pub struct WorldEntityManager {
     state: SyncRwLock<ManagerState>,
+    /// Lock-free mirror of `state.by_hard_collision_cell.len()` so movement collision
+    /// queries skip acquiring `state.read()` when no hard-colliding entities exist.
+    hard_collision_cell_count: AtomicUsize,
 }
 
 impl fmt::Debug for WorldEntityManager {
@@ -781,7 +792,14 @@ impl WorldEntityManager {
     pub fn new() -> Self {
         Self {
             state: SyncRwLock::new(ManagerState::default()),
+            hard_collision_cell_count: AtomicUsize::new(0),
         }
+    }
+
+    #[inline]
+    fn sync_hard_collision_count(&self, state: &ManagerState) {
+        self.hard_collision_cell_count
+            .store(state.by_hard_collision_cell.len(), Ordering::Release);
     }
 
     /// Returns whether runtime entity ownership for this chunk is loaded.
@@ -824,6 +842,7 @@ impl WorldEntityManager {
                 result.ticking_started.extend(lifecycle.ticking_started);
                 result.restored.push(entity);
             }
+            self.sync_hard_collision_count(&state);
         }
 
         result
@@ -926,6 +945,7 @@ impl WorldEntityManager {
                 .extend(retained);
         }
 
+        self.sync_hard_collision_count(&state);
         result
     }
 
@@ -1019,6 +1039,7 @@ impl WorldEntityManager {
         );
         Self::validate_live_entries(&state, slice::from_ref(&entry), ownership, true)?;
         Self::insert_live_entry(&mut state, entry);
+        self.sync_hard_collision_count(&state);
         Ok(Self::apply_entity_lifecycle_after_insert(
             &mut state, entity_id,
         ))
@@ -1064,6 +1085,7 @@ impl WorldEntityManager {
         for entry in entries {
             Self::insert_live_entry(&mut state, entry);
         }
+        self.sync_hard_collision_count(&state);
         let mut lifecycle = EntityLifecycleChanges::default();
         for entity_id in entity_ids {
             lifecycle.extend(Self::apply_entity_lifecycle_after_insert(
@@ -1124,6 +1146,7 @@ impl WorldEntityManager {
     ) -> Option<SharedEntity> {
         let mut state = self.state.write();
         let entry = Self::remove_live_entry(&mut state, entity_id)?;
+        self.sync_hard_collision_count(&state);
         let entity = Arc::clone(&entry.entity);
 
         if reason.should_save() && entry.should_save() {
@@ -1314,6 +1337,9 @@ impl WorldEntityManager {
                 hard_collision_relevant,
                 retained.previous,
             );
+            if hard_collision_relevant {
+                self.sync_hard_collision_count(&state);
+            }
         }
 
         if section_changed {
@@ -1416,6 +1442,9 @@ impl WorldEntityManager {
             hard_collision_relevant,
             retained.previous,
         );
+        if hard_collision_relevant {
+            self.sync_hard_collision_count(&state);
+        }
     }
 
     fn can_move_manager_owned_to_chunk(
@@ -1570,6 +1599,12 @@ impl WorldEntityManager {
         candidates: EntityCollisionCandidates,
         mut predicate: impl FnMut(&dyn Entity) -> bool,
     ) -> Vec<WorldAabb> {
+        if candidates == EntityCollisionCandidates::HardCollisionRelevant
+            && self.hard_collision_cell_count.load(Ordering::Acquire) == 0
+        {
+            return Vec::new();
+        }
+
         let colliding_entities = self
             .movement_collision_candidate_snapshot(aabb, candidates)
             .into_iter()
@@ -1593,6 +1628,12 @@ impl WorldEntityManager {
         candidates: EntityCollisionCandidates,
         mut predicate: impl FnMut(&dyn Entity) -> bool,
     ) -> bool {
+        if candidates == EntityCollisionCandidates::HardCollisionRelevant
+            && self.hard_collision_cell_count.load(Ordering::Acquire) == 0
+        {
+            return false;
+        }
+
         self.movement_collision_candidate_snapshot(aabb, candidates)
             .into_iter()
             .any(|entity| entity.bounding_box().intersects(*aabb) && predicate(entity.as_ref()))
@@ -1603,6 +1644,12 @@ impl WorldEntityManager {
         aabb: &WorldAabb,
         candidates: EntityCollisionCandidates,
     ) -> SmallVec<[SharedEntity; 8]> {
+        if candidates == EntityCollisionCandidates::HardCollisionRelevant
+            && self.hard_collision_cell_count.load(Ordering::Acquire) == 0
+        {
+            return SmallVec::new();
+        }
+
         let state = self.state.read();
         let mut snapshot = SmallVec::new();
 
@@ -1879,37 +1926,32 @@ impl WorldEntityManager {
         is_overloaded: bool,
         overload_ticks: u32,
     ) -> FxHashSet<ChunkPos> {
-        let mut dirty_chunks = FxHashSet::with_capacity_and_hasher(8, FxBuildHasher);
-        let tick_candidates = self.ticking_entities_snapshot();
-
-        // Single state read for all entity context lookups during this tick.
-        // Avoids N separate read-lock acquisitions (one per entity) on the hot path.
-        let state = self.state.read();
-        let mut entity_ctx: FxHashMap<i32, (Option<ChunkPos>, bool, EntityOwnership)> =
-            FxHashMap::with_capacity_and_hasher(tick_candidates.len(), FxBuildHasher);
-        for entity in &tick_candidates {
-            if let Some(entry) = state.live_by_id.get(entity.id()) {
+        // Single state read snapshots ticking entities and manager-owned chunks directly,
+        // avoiding a second lock and intermediate hash map allocation on the hot path.
+        let tick_candidates: Vec<(SharedEntity, Option<ChunkPos>)> = {
+            let state = self.state.read();
+            if state.tick_list.is_empty() {
+                return FxHashSet::default();
+            }
+            let mut candidates = Vec::with_capacity(state.tick_list.len());
+            for entity_id in state.tick_list.order.iter() {
+                let Some(entry) = state.live_by_id.get(*entity_id) else {
+                    continue;
+                };
                 if Self::has_pending_world_change_in_vehicle_chain(&entry.entity) {
                     continue;
                 }
-                entity_ctx.insert(
-                    entity.id(),
-                    (
-                        (entry.ownership == EntityOwnership::ManagerOwned).then_some(entry.chunk),
-                        state.tick_list.contains(entity.id()),
-                        entry.ownership,
-                    ),
-                );
+                candidates.push((
+                    Arc::clone(&entry.entity),
+                    (entry.ownership == EntityOwnership::ManagerOwned).then_some(entry.chunk),
+                ));
             }
-        }
-        drop(state);
+            candidates
+        };
 
-        for entity in tick_candidates {
-            let Some((entity_chunk, _in_tick_list, _ownership)) = entity_ctx.get(&entity.id())
-            else {
-                continue;
-            };
+        let mut dirty_chunks = FxHashSet::with_capacity_and_hasher(8, FxBuildHasher);
 
+        for (entity, entity_chunk) in tick_candidates {
             if entity.is_removed() {
                 continue;
             }
@@ -1918,7 +1960,6 @@ impl WorldEntityManager {
                 continue;
             }
 
-            let entity_chunk = *entity_chunk;
             entity.check_despawn();
             if entity.is_removed() {
                 if let Some(chunk) = entity_chunk {
@@ -1976,13 +2017,9 @@ impl WorldEntityManager {
 
             // Vanilla deliberately has no same-tick de-duplication here. A relationship change
             // may make an entity tick once as a passenger and once from its later root-list slot.
-            self.tick_non_passenger(&entity, &mut dirty_chunks);
+            self.tick_non_passenger(&entity, entity_chunk, &mut dirty_chunks);
         }
         dirty_chunks
-    }
-
-    fn ticking_entities_snapshot(&self) -> Vec<SharedEntity> {
-        self.state.read().tick_list.snapshot()
     }
 
     fn live_manager_owned_entity_chunk(&self, entity_id: i32) -> Option<ChunkPos> {
@@ -2170,12 +2207,25 @@ impl WorldEntityManager {
         }
     }
 
-    fn tick_non_passenger(&self, entity: &SharedEntity, dirty_chunks: &mut FxHashSet<ChunkPos>) {
+    fn tick_non_passenger(
+        &self,
+        entity: &SharedEntity,
+        entity_chunk: Option<ChunkPos>,
+        dirty_chunks: &mut FxHashSet<ChunkPos>,
+    ) {
         snapshot_old_pos_and_rot_for_tick(entity.as_ref());
         entity.advance_tick_count();
         Arc::clone(entity).tick();
-        self.mark_dirty_after_tick(entity, dirty_chunks);
-        self.tick_vehicle_passengers(entity.as_ref(), dirty_chunks);
+        if entity_chunk.is_some() {
+            if entity.is_removed() || entity.is_world_change_pending() {
+                self.mark_dirty_after_tick(entity, dirty_chunks);
+            } else {
+                dirty_chunks.insert(ChunkPos::from_entity_pos(entity.position()));
+            }
+        }
+        if entity.has_passengers() {
+            self.tick_vehicle_passengers(entity.as_ref(), dirty_chunks);
+        }
     }
 
     fn tick_vehicle_passengers(
@@ -2341,8 +2391,37 @@ impl WorldEntityManager {
         );
 
         Self::remove_from_chunk(state, entry.chunk, entity_id);
+        Self::compact_sparse_tables(state);
 
         Some(entry)
+    }
+
+    fn compact_sparse_tables(state: &mut ManagerState) {
+        if state.by_spatial_cell.capacity() > 1024
+            && state.by_spatial_cell.len().saturating_mul(8) < state.by_spatial_cell.capacity()
+        {
+            let target = state.by_spatial_cell.len().saturating_mul(2).max(256);
+            state.by_spatial_cell.shrink_to(target);
+        }
+        if state.by_hard_collision_cell.capacity() > 256
+            && state.by_hard_collision_cell.len().saturating_mul(8)
+                < state.by_hard_collision_cell.capacity()
+        {
+            let target = state.by_hard_collision_cell.len().saturating_mul(2).max(64);
+            state.by_hard_collision_cell.shrink_to(target);
+        }
+        if state.live_by_uuid.capacity() > 1024
+            && state.live_by_uuid.len().saturating_mul(8) < state.live_by_uuid.capacity()
+        {
+            let target = state.live_by_uuid.len().saturating_mul(2).max(256);
+            state.live_by_uuid.shrink_to(target);
+        }
+        if state.tick_list.active.capacity() > 1024
+            && state.tick_list.active.len().saturating_mul(8) < state.tick_list.active.capacity()
+        {
+            let target = state.tick_list.active.len().saturating_mul(2).max(256);
+            state.tick_list.active.shrink_to(target);
+        }
     }
 
     fn next_section_order(state: &mut ManagerState) -> u64 {

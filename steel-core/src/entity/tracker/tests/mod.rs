@@ -96,6 +96,10 @@ impl Entity for PairingTestEntity {
         self.vehicle.lock().as_ref().and_then(Weak::upgrade)
     }
 
+    fn has_passengers(&self) -> bool {
+        !self.passengers.lock().is_empty()
+    }
+
     fn passengers(&self) -> Vec<SharedEntity> {
         let mut live_passengers = Vec::new();
         self.passengers.lock().retain(|passenger| {

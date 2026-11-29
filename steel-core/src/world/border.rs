@@ -1,6 +1,10 @@
 //! World border state and collision helpers.
 
-use std::{error::Error, fmt};
+use std::{
+    error::Error,
+    fmt,
+    sync::{Arc, atomic::Ordering},
+};
 
 use glam::DVec3;
 use steel_utils::{BlockPos, WorldAabb};
@@ -114,6 +118,14 @@ impl WorldBorderSnapshot {
         }
 
         Some((-distance * self.damage_per_block).floor().max(1.0) as f32)
+    }
+
+    #[must_use]
+    pub(crate) fn intersects_collision_shapes(self, aabb: WorldAabb) -> bool {
+        aabb.min_x() < self.min_x.floor()
+            || aabb.max_x() > self.max_x.ceil()
+            || aabb.min_z() < self.min_z.floor()
+            || aabb.max_z() > self.max_z.ceil()
     }
 
     #[must_use]
@@ -267,6 +279,10 @@ impl BorderExtent {
         }
     }
 
+    const fn is_moving(self) -> bool {
+        matches!(self, Self::Moving { .. })
+    }
+
     fn tick(self) -> Self {
         let Self::Moving {
             from,
@@ -376,8 +392,17 @@ impl WorldBorder {
         }
     }
 
-    pub(crate) fn tick(&mut self) {
+    #[must_use]
+    pub(crate) const fn is_moving(&self) -> bool {
+        self.extent.is_moving()
+    }
+
+    pub(crate) fn tick(&mut self) -> bool {
+        if !self.extent.is_moving() {
+            return false;
+        }
         self.extent = self.extent.tick();
+        true
     }
 
     pub(crate) fn set_center(&mut self, x: f64, z: f64) -> Result<(), WorldBorderError> {
@@ -465,7 +490,12 @@ use super::{
 impl World {
     #[must_use]
     pub(crate) fn world_border_snapshot(&self) -> WorldBorderSnapshot {
-        self.world_border.lock().snapshot()
+        **self.world_border_snapshot.load()
+    }
+
+    fn publish_world_border_snapshot(&self, snapshot: WorldBorderSnapshot, moving: bool) {
+        self.world_border_snapshot.store(Arc::new(snapshot));
+        self.world_border_moving.store(moving, Ordering::Release);
     }
 
     /// Returns whether a block position is inside this world's vanilla world border.
@@ -508,11 +538,12 @@ impl World {
 
     /// Sets the world border center and broadcasts the vanilla center update packet.
     pub fn set_world_border_center(&self, x: f64, z: f64) -> Result<(), WorldBorderError> {
-        let (snapshot, data) = {
+        let (snapshot, data, moving) = {
             let mut border = self.world_border.lock();
             border.set_center(x, z)?;
-            (border.snapshot(), border.to_data())
+            (border.snapshot(), border.to_data(), border.is_moving())
         };
+        self.publish_world_border_snapshot(snapshot, moving);
         self.store_world_border_data_if_changed(data);
         self.broadcast_to_all(CSetBorderCenter {
             new_center_x: snapshot.center_x,
@@ -523,11 +554,12 @@ impl World {
 
     /// Sets a static world border size and broadcasts the vanilla size update packet.
     pub fn set_world_border_size(&self, size: f64) -> Result<(), WorldBorderError> {
-        let (snapshot, data) = {
+        let (snapshot, data, moving) = {
             let mut border = self.world_border.lock();
             border.set_size(size)?;
-            (border.snapshot(), border.to_data())
+            (border.snapshot(), border.to_data(), border.is_moving())
         };
+        self.publish_world_border_snapshot(snapshot, moving);
         self.store_world_border_data_if_changed(data);
         self.broadcast_to_all(CSetBorderSize {
             size: snapshot.new_size,
@@ -542,11 +574,12 @@ impl World {
         to: f64,
         ticks: i64,
     ) -> Result<(), WorldBorderError> {
-        let (snapshot, data) = {
+        let (snapshot, data, moving) = {
             let mut border = self.world_border.lock();
             border.lerp_size_between(from, to, ticks)?;
-            (border.snapshot(), border.to_data())
+            (border.snapshot(), border.to_data(), border.is_moving())
         };
+        self.publish_world_border_snapshot(snapshot, moving);
         self.store_world_border_data_if_changed(data);
         self.broadcast_to_all(CSetBorderLerpSize {
             old_size: snapshot.old_size,
@@ -558,11 +591,12 @@ impl World {
 
     /// Sets the client warning time and broadcasts the vanilla warning-delay packet.
     pub fn set_world_border_warning_time(&self, warning_time: i32) {
-        let data = {
+        let (snapshot, data, moving) = {
             let mut border = self.world_border.lock();
             border.set_warning_time(warning_time);
-            border.to_data()
+            (border.snapshot(), border.to_data(), border.is_moving())
         };
+        self.publish_world_border_snapshot(snapshot, moving);
         self.store_world_border_data_if_changed(data);
         self.broadcast_to_all(CSetBorderWarningDelay {
             warning_delay: warning_time,
@@ -571,11 +605,12 @@ impl World {
 
     /// Sets the client warning distance and broadcasts the vanilla warning-distance packet.
     pub fn set_world_border_warning_blocks(&self, warning_blocks: i32) {
-        let data = {
+        let (snapshot, data, moving) = {
             let mut border = self.world_border.lock();
             border.set_warning_blocks(warning_blocks);
-            border.to_data()
+            (border.snapshot(), border.to_data(), border.is_moving())
         };
+        self.publish_world_border_snapshot(snapshot, moving);
         self.store_world_border_data_if_changed(data);
         self.broadcast_to_all(CSetBorderWarningDistance { warning_blocks });
     }
@@ -585,32 +620,41 @@ impl World {
         &self,
         damage_per_block: f64,
     ) -> Result<(), WorldBorderError> {
-        let data = {
+        let (snapshot, data, moving) = {
             let mut border = self.world_border.lock();
             border.set_damage_per_block(damage_per_block)?;
-            border.to_data()
+            (border.snapshot(), border.to_data(), border.is_moving())
         };
+        self.publish_world_border_snapshot(snapshot, moving);
         self.store_world_border_data_if_changed(data);
         Ok(())
     }
 
     /// Sets the safe distance outside the world border before damage starts.
     pub fn set_world_border_safe_zone(&self, safe_zone: f64) -> Result<(), WorldBorderError> {
-        let data = {
+        let (snapshot, data, moving) = {
             let mut border = self.world_border.lock();
             border.set_safe_zone(safe_zone)?;
-            border.to_data()
+            (border.snapshot(), border.to_data(), border.is_moving())
         };
+        self.publish_world_border_snapshot(snapshot, moving);
         self.store_world_border_data_if_changed(data);
         Ok(())
     }
 
     pub(super) fn tick_world_border(&self) {
-        let data = {
+        if !self.world_border_moving.load(Ordering::Acquire) {
+            return;
+        }
+        let (snapshot, data, moving) = {
             let mut border = self.world_border.lock();
-            border.tick();
-            border.to_data()
+            if !border.tick() {
+                self.world_border_moving.store(false, Ordering::Release);
+                return;
+            }
+            (border.snapshot(), border.to_data(), border.is_moving())
         };
+        self.publish_world_border_snapshot(snapshot, moving);
         self.store_world_border_data_if_changed(data);
     }
 

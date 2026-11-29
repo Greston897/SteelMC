@@ -54,6 +54,7 @@ use text_components::translation::TranslatedMessage;
 use tokio::fs::create_dir_all;
 use tokio::fs::write;
 
+use arc_swap::ArcSwap;
 use glam::{DVec3, IVec3};
 use sha2::{Digest, Sha256};
 use steel_protocol::packets::game::{
@@ -328,6 +329,10 @@ pub struct World {
     pub map_states: SyncMutex<map_state::MapStates>,
     /// Runtime world border state.
     world_border: SyncMutex<WorldBorder>,
+    /// Lock-free snapshot of the current world border for collision and boundary queries.
+    world_border_snapshot: ArcSwap<WorldBorderSnapshot>,
+    /// Whether the world border is currently lerping and needs per-tick advancement.
+    world_border_moving: AtomicBool,
     /// Vanilla sleeping player counts for night-skip checks.
     sleep_status: SyncMutex<sleep_status::SleepStatus>,
     /// Server view distance (maximum chunk radius).
@@ -364,6 +369,10 @@ pub struct World {
     navigating_mobs: NavigatingMobTracker,
     /// Weather Data needed for animating starting and stopping of rain clientside
     pub weather: SyncMutex<Weather>,
+    /// Lock-free mirror of [`Self::is_raining`].
+    is_raining_cached: AtomicBool,
+    /// Lock-free mirror of [`Self::is_thundering`].
+    is_thundering_cached: AtomicBool,
     /// Per-level recent toggle history used by vanilla redstone-torch burnout.
     redstone_torch_toggles: SyncMutex<redstone::RedstoneTorchToggleTracker>,
     /// World registration and sparse head index for chunk-owned scheduled ticks.
@@ -378,6 +387,8 @@ pub struct World {
     pub poi_storage: SyncMutex<PointOfInterestStorage>,
     /// World-change requests queued by world-local ticks for server safe-point processing.
     pending_world_changes: SyncMutex<Vec<(SharedEntity, WorldChangeRequest)>>,
+    /// Lock-free indicator for whether `pending_world_changes` is non-empty.
+    has_pending_world_changes: AtomicBool,
 }
 
 impl World {
@@ -523,6 +534,8 @@ impl World {
         };
         let world_border = WorldBorder::new(level_data.data().world_border)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let world_border_snapshot = world_border.snapshot();
+        let world_border_moving = world_border.is_moving();
         // let generator = Arc::new(ChunkGeneratorType::Flat(FlatChunkGenerator::new(
         //     REGISTRY
         //         .blocks
@@ -540,6 +553,12 @@ impl World {
                 weather.thunder_level = 1.0;
             }
         }
+        let can_have_weather = dimension_type.has_skylight
+            && !dimension_type.has_ceiling
+            && dimension_type.key != vanilla_dimension_types::THE_END.key;
+        let is_raining_cached = weather.rain_level > 0.2 && can_have_weather;
+        let is_thundering_cached =
+            weather.rain_level * weather.thunder_level > 0.9 && can_have_weather;
 
         Ok(Arc::new_cyclic(|weak_self: &Weak<World>| {
             let chunk_map = Arc::new(ChunkMap::new_with_storage_and_ticket_storage(
@@ -576,6 +595,8 @@ impl World {
                 saved_data,
                 map_states: SyncMutex::new(map_states),
                 world_border: SyncMutex::new(world_border),
+                world_border_snapshot: ArcSwap::from_pointee(world_border_snapshot),
+                world_border_moving: AtomicBool::new(world_border_moving),
                 sleep_status: SyncMutex::new(sleep_status::SleepStatus::default()),
                 view_distance,
                 simulation_distance,
@@ -594,6 +615,8 @@ impl World {
                 entity_tracker: EntityTracker::new(),
                 navigating_mobs: NavigatingMobTracker::new(),
                 weather: SyncMutex::new(weather),
+                is_raining_cached: AtomicBool::new(is_raining_cached),
+                is_thundering_cached: AtomicBool::new(is_thundering_cached),
                 redstone_torch_toggles: SyncMutex::new(
                     redstone::RedstoneTorchToggleTracker::default(),
                 ),
@@ -602,6 +625,7 @@ impl World {
                 scheduled_fluid_ticks_this_tick: SyncMutex::new(None),
                 poi_storage: SyncMutex::new(PointOfInterestStorage::new()),
                 pending_world_changes: SyncMutex::new(Vec::new()),
+                has_pending_world_changes: AtomicBool::new(false),
             }
         }))
     }

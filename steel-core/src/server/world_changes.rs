@@ -12,6 +12,14 @@ use crate::entity::LivingEntity as _;
 use crate::world::player_spawn_finder::PlayerSpawnSearch;
 
 impl Server {
+    pub(super) fn has_pending_world_changes(&self) -> bool {
+        !self.pending_world_changes.lock().is_empty()
+            || self
+                .worlds
+                .values()
+                .any(|world| world.has_pending_world_changes())
+    }
+
     pub(super) fn process_world_changes(self: &Arc<Self>, tick_count: u64, runs_normally: bool) {
         let mut changes = mem::take(&mut *self.pending_world_changes.lock());
         for world in self.worlds.values() {

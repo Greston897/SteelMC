@@ -428,6 +428,54 @@ impl<'a> WorldCollisionProvider<'a> {
         }
     }
 
+    /// Returns whether any entity, world-border, or block collision shape intersects `aabb`,
+    /// evaluating the block collision context only if at least one block candidate exists.
+    pub(crate) fn has_collision_with_lazy_context(
+        &self,
+        aabb: &WorldAabb,
+        build_context: impl FnOnce() -> BlockCollisionContext,
+    ) -> bool {
+        self.has_entity_collision(aabb)
+            || self.has_world_border_collision(aabb)
+            || self.has_block_collision_with_lazy_context(aabb, build_context)
+    }
+
+    fn has_block_collision_with_lazy_context(
+        &self,
+        aabb: &WorldAabb,
+        build_context: impl FnOnce() -> BlockCollisionContext,
+    ) -> bool {
+        let bounds = BlockCollisionSearchBounds::from_aabb(aabb);
+        let mut build_context = Some(build_context);
+        let mut cached_context = None;
+        self.visit_block_collision_candidates(bounds, |block_pos, block_state, cursor_type| {
+            if !should_resolve_collision_shape(block_state, cursor_type) {
+                return ControlFlow::Continue(());
+            }
+            let context = *cached_context.get_or_insert_with(|| {
+                build_context
+                    .take()
+                    .map_or_else(BlockCollisionContext::empty, |build| build())
+            });
+            let collision_shape = self.get_collision_shape(block_state, block_pos, context);
+            if collision_shape.boxes.is_empty() {
+                return ControlFlow::Continue(());
+            }
+
+            if collision_shape
+                .boxes
+                .iter()
+                .map(|shape| translate_collision_shape(shape, block_pos))
+                .any(|shape| aabb.intersects(shape))
+            {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .is_break()
+    }
+
     /// Returns whether an entity-context collision query intersects anything.
     ///
     /// Mirrors vanilla `Level.noCollision(entity, box)` callers by using the
@@ -852,6 +900,9 @@ impl CollisionWorld for WorldCollisionProvider<'_> {
         };
 
         let border = self.world.world_border_snapshot();
+        if !border.intersects_collision_shapes(*aabb) {
+            return Vec::new();
+        }
         let source_position = source.position();
         if !border.is_inside_close_to_border(source_position.x, source_position.z, *aabb) {
             return Vec::new();
@@ -866,6 +917,9 @@ impl CollisionWorld for WorldCollisionProvider<'_> {
         };
 
         let border = self.world.world_border_snapshot();
+        if !border.intersects_collision_shapes(*aabb) {
+            return false;
+        }
         let source_position = source.position();
         border.is_inside_close_to_border(source_position.x, source_position.z, *aabb)
             && !border.collision_shapes_for(*aabb).is_empty()

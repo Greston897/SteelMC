@@ -4,7 +4,10 @@
 //! entity tracking range as client chunks, multiplies it by 16, caps it by the
 //! player's view distance, and then checks horizontal squared distance.
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use glam::DVec3;
 use rustc_hash::FxHashSet;
@@ -73,6 +76,10 @@ struct TrackedEntity {
     server_entity: SyncMutex<ServerEntityMovementSyncState>,
     /// Last direct passenger ids sent to tracking clients.
     last_passenger_ids: SyncMutex<Vec<i32>>,
+    /// Lock-free mirror of `!last_passenger_ids.is_empty()` for fast idle checks.
+    had_passengers: AtomicBool,
+    /// Whether this entity implements [`Leashable`].
+    is_leashable: bool,
     /// Last leash holder id sent to tracking clients.
     last_leash_holder_id: SyncMutex<Option<i32>>,
     /// Vanilla client tracking range converted to blocks.
@@ -166,6 +173,9 @@ impl EntityTracker {
         );
         let player_ids_to_notify: Vec<i32> = players_to_notify.iter().copied().collect();
 
+        let initial_passenger_ids = self.direct_tracked_passenger_ids(entity.as_ref());
+        let had_passengers = AtomicBool::new(!initial_passenger_ids.is_empty());
+        let is_leashable = entity.as_leashable().is_some();
         let tracked_entity = TrackedEntity {
             entity: Arc::downgrade(entity),
             server_entity: SyncMutex::new(ServerEntityMovementSyncState::new(
@@ -177,8 +187,14 @@ impl EntityTracker {
                 entity.entity_type().update_interval,
                 entity.entity_type().track_deltas,
             )),
-            last_passenger_ids: SyncMutex::new(self.direct_tracked_passenger_ids(entity.as_ref())),
-            last_leash_holder_id: SyncMutex::new(leash_holder_id(entity.as_ref())),
+            last_passenger_ids: SyncMutex::new(initial_passenger_ids),
+            had_passengers,
+            is_leashable,
+            last_leash_holder_id: SyncMutex::new(if is_leashable {
+                leash_holder_id(entity.as_ref())
+            } else {
+                None
+            }),
             tracking_range,
             registered_chunk,
             seen_by: SyncRwLock::new(players_to_notify),
@@ -338,6 +354,10 @@ impl EntityTracker {
         Passengers: FnMut(i32, CSetPassengers),
         EntityLink: FnMut(i32, CSetEntityLink),
     {
+        if self.entities.is_empty() {
+            return;
+        }
+
         // MSPT/RAM имба: каждый Vec с capacity 8/16 — без realloc на каждом тике синхронизации
         let mut dead_entities = Vec::with_capacity(8);
         let mut entities_to_refresh = Vec::with_capacity(8);
@@ -363,8 +383,8 @@ impl EntityTracker {
 
             entity.update_data_before_sync();
 
-            let passenger_ids = self.direct_tracked_passenger_ids(entity.as_ref());
-            {
+            if entity.has_passengers() || tracked.had_passengers.load(Ordering::Relaxed) {
+                let passenger_ids = self.direct_tracked_passenger_ids(entity.as_ref());
                 let mut last_passenger_ids = tracked.last_passenger_ids.lock();
                 if *last_passenger_ids != passenger_ids {
                     let changed_player_passenger_ids = direct_player_passenger_delta(
@@ -388,6 +408,9 @@ impl EntityTracker {
                             ),
                         ));
                     }
+                    tracked
+                        .had_passengers
+                        .store(!passenger_ids.is_empty(), Ordering::Relaxed);
                     *last_passenger_ids = passenger_ids;
                     entities_to_refresh.push(entity_id);
                 }
@@ -395,26 +418,30 @@ impl EntityTracker {
 
             let dirty_entity_data = entity.pack_dirty_entity_data();
             let has_dirty_entity_data = dirty_entity_data.is_some();
-            let result =
-                tracked
-                    .server_entity
-                    .lock()
-                    .record_send_changes(ServerEntityMovementSyncUpdate {
+            let needs_velocity_sync = entity.needs_velocity_sync();
+            let result = tracked.server_entity.lock().record_send_changes_lazy(
+                needs_velocity_sync,
+                has_dirty_entity_data,
+                || {
+                    let sync = entity.base().movement_sync_snapshot();
+                    ServerEntityMovementSyncUpdate {
                         entity_type: entity.entity_type(),
-                        vertical_collision: entity.vertical_collision(),
-                        horizontal_collision: entity.horizontal_collision(),
-                        requires_precise_position: entity.base().requires_precise_position(),
+                        vertical_collision: sync.vertical_collision,
+                        horizontal_collision: sync.horizontal_collision,
+                        requires_precise_position: sync.requires_precise_position,
                         entity_id,
                         is_passenger: entity.is_passenger(),
-                        position: entity.position(),
-                        velocity: entity.velocity(),
-                        body_rotation: entity.rotation(),
+                        position: sync.position,
+                        velocity: sync.velocity,
+                        body_rotation: sync.rotation,
                         head_yaw: entity.head_yaw(),
-                        on_ground: entity.on_ground(),
-                        needs_velocity_sync: entity.needs_velocity_sync(),
+                        on_ground: sync.on_ground,
+                        needs_velocity_sync,
                         has_dirty_entity_data,
                         force_velocity_sync: entity.forces_fall_flying_velocity_sync(),
-                    });
+                    }
+                },
+            );
             if result.should_clear_velocity_sync() {
                 entity.clear_velocity_sync();
             }
@@ -472,8 +499,8 @@ impl EntityTracker {
                 }
             }
 
-            let leash_holder_id = leash_holder_id(entity.as_ref());
-            {
+            if tracked.is_leashable {
+                let leash_holder_id = leash_holder_id(entity.as_ref());
                 let mut last_leash_holder_id = tracked.last_leash_holder_id.lock();
                 if *last_leash_holder_id != leash_holder_id {
                     entity_links_to_broadcast.push((

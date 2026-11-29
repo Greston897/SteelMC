@@ -251,8 +251,12 @@ pub struct ChunkMap {
     pub storage: Arc<ChunkStorage>,
     /// Chunk holders with pending block changes to broadcast.
     pub chunks_to_broadcast: SyncMutex<Vec<Arc<ChunkHolder>>>,
+    /// Lock-free mirror indicating whether `chunks_to_broadcast` may be non-empty.
+    has_chunks_to_broadcast: AtomicBool,
     /// Coalesced light changes and drained-but-not-yet-applied light work.
     light_updates: SyncMutex<LightUpdateState>,
+    /// Lock-free mirror indicating whether queued light updates are pending.
+    has_pending_light_updates: AtomicBool,
     /// Notifies save barriers when in-flight light propagation state changes.
     light_updates_progress_notify: Notify,
     /// Radius-2 work-window gate for light-engine worksets.
@@ -400,7 +404,9 @@ impl ChunkMap {
             chunk_runtime,
             storage,
             chunks_to_broadcast: SyncMutex::new(Vec::new()),
+            has_chunks_to_broadcast: AtomicBool::new(false),
             light_updates: SyncMutex::new(LightUpdateState::default()),
+            has_pending_light_updates: AtomicBool::new(false),
             light_updates_progress_notify: Notify::new(),
             light_work_window_gate: Arc::new(LightWorkWindowGate::new()),
             running_generation_tasks: AtomicUsize::new(0),
@@ -710,8 +716,13 @@ impl ChunkMap {
     pub fn broadcast_changed_chunks(&self) {
         self.propagate_queued_light_changes();
 
+        if !self.has_chunks_to_broadcast.load(Ordering::Acquire) {
+            return;
+        }
+
         let holders = {
             let mut guard = self.chunks_to_broadcast.lock();
+            self.has_chunks_to_broadcast.store(false, Ordering::Release);
             if guard.is_empty() {
                 return;
             }
@@ -791,10 +802,16 @@ impl ChunkMap {
                 continue;
             }
 
+            let full_chunk = holder.try_full_chunk();
+            let may_have_block_entities = full_chunk
+                .is_none_or(|chunk| !chunk.common().block_entities.is_empty());
+
             // For each section with changes, send appropriate packet
             for (section_index, changed_positions) in changes_by_section {
                 let section_y = min_y / 16 + section_index as i32;
                 let section_pos = SectionPos::new(chunk_pos.0.x, section_y, chunk_pos.0.y);
+                let section =
+                    full_chunk.and_then(|chunk| chunk.sections().sections.get(section_index));
 
                 if changed_positions.len() == 1 {
                     // Single block change - use CBlockUpdate
@@ -802,7 +819,16 @@ impl ChunkMap {
                         continue;
                     };
                     let block_pos = section_pos.relative_to_block_pos(packed);
-                    let block_state = world.get_block_state(block_pos);
+                    let block_state = section.map_or_else(
+                        || world.get_block_state(block_pos),
+                        |sec| {
+                            sec.read().states().get(
+                                (block_pos.0.x & 15) as usize,
+                                (block_pos.0.y & 15) as usize,
+                                (block_pos.0.z & 15) as usize,
+                            )
+                        },
+                    );
 
                     tracing::trace!(
                         ?block_pos,
@@ -830,20 +856,42 @@ impl ChunkMap {
                             player.connection.send_encoded(encoded.clone());
                         }
                     }
-                    world.broadcast_block_entity_if_needed(block_pos);
+                    if may_have_block_entities {
+                        world.broadcast_block_entity_if_needed(block_pos);
+                    }
                 } else {
                     // Multiple block changes - use CSectionBlocksUpdate
-                    let changes: Vec<BlockChange> = changed_positions
-                        .iter()
-                        .map(|&packed| {
-                            let block_pos = section_pos.relative_to_block_pos(packed);
-                            let block_state = world.get_block_state(block_pos);
-                            BlockChange {
-                                pos: packed,
-                                block_state,
-                            }
-                        })
-                        .collect();
+                    let changes: Vec<BlockChange> = if let Some(sec) = section {
+                        let guard = sec.read();
+                        let states = guard.states();
+                        changed_positions
+                            .iter()
+                            .map(|&packed| {
+                                let block_pos = section_pos.relative_to_block_pos(packed);
+                                let block_state = states.get(
+                                    (block_pos.0.x & 15) as usize,
+                                    (block_pos.0.y & 15) as usize,
+                                    (block_pos.0.z & 15) as usize,
+                                );
+                                BlockChange {
+                                    pos: packed,
+                                    block_state,
+                                }
+                            })
+                            .collect()
+                    } else {
+                        changed_positions
+                            .iter()
+                            .map(|&packed| {
+                                let block_pos = section_pos.relative_to_block_pos(packed);
+                                let block_state = world.get_block_state(block_pos);
+                                BlockChange {
+                                    pos: packed,
+                                    block_state,
+                                }
+                            })
+                            .collect()
+                    };
 
                     tracing::trace!(
                         change_count = changes.len(),
@@ -871,9 +919,11 @@ impl ChunkMap {
                             player.connection.send_encoded(encoded.clone());
                         }
                     }
-                    for &packed in &changed_positions {
-                        let block_pos = section_pos.relative_to_block_pos(packed);
-                        world.broadcast_block_entity_if_needed(block_pos);
+                    if may_have_block_entities {
+                        for &packed in &changed_positions {
+                            let block_pos = section_pos.relative_to_block_pos(packed);
+                            world.broadcast_block_entity_if_needed(block_pos);
+                        }
                     }
                 }
             }
@@ -963,25 +1013,22 @@ impl ChunkMap {
                 // age 0 at t6). Previously used runtime RNG which made that test flaky.
                 let seed = (world.seed() as i32).wrapping_add(tick_count as i32);
                 let mut random_positions = BlockRandomPositionGenerator::from_seed(seed);
+                let can_have_weather = world.can_have_weather();
                 for &index in &tickable_chunks.random_chunk_indices {
                     // Vanilla random chunk ticks use the entity-ticking range but only
                     // require the same confirmed block-ticking chunk used by scheduled ticks.
                     let tickable_chunk = &tickable_chunks.block[index];
                     if let Some(chunk) = tickable_chunk.holder.try_full_chunk() {
-                        // Precipitation samples the column height, independently
-                        // of whether any section contains random-ticking blocks.
-                        // Use same LCG for determinism (previously used thread RNG, making
-                        // cactus placement flaky). Vanilla uses Level.random.nextInt(48).
-                        for _ in 0..random_tick_speed {
-                            let (check, _, _) = random_positions.next_local();
-                            if check % 48 == 0 {
-                                let (x, _, z) = random_positions.next_local();
-                                let pos = tickable_chunk.pos;
-                                world.tick_precipitation_column(
-                                    pos.0.x * 16 + x as i32,
-                                    pos.0.y * 16 + z as i32,
-                                );
-                            }
+                        // Precipitation samples the column height once per chunk with
+                        // vanilla's 1/48 chance (`Level.random.nextInt(48) == 0`),
+                        // independently of `random_tick_speed` and section block bits.
+                        if can_have_weather && random_positions.next_int(48) == 0 {
+                            let (x, _, z) = random_positions.next_local();
+                            let pos = tickable_chunk.pos;
+                            world.tick_precipitation_column(
+                                pos.0.x * 16 + x as i32,
+                                pos.0.y * 16 + z as i32,
+                            );
                         }
                         if !tickable_chunk.randomly_ticking_sections.is_empty() {
                             chunk.tick_random_blocks(

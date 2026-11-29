@@ -131,6 +131,10 @@ impl ChunkMap {
     pub(super) fn process_unloads(self: &Arc<Self>) {
         self.propagate_queued_light_changes();
 
+        if self.unloading_chunks.is_empty() {
+            return;
+        }
+
         let mut finalized = Vec::new();
         {
             let light_updates = self.light_updates.lock();

@@ -339,48 +339,31 @@ impl World {
         old_state: BlockStateId,
         new_state: BlockStateId,
     ) {
+        if self.navigating_mobs.is_empty() {
+            return;
+        }
         let collision_shape_changed = self.block_collision_shape_changed(pos, old_state, new_state);
         let game_time = self.game_time();
-        for entity_id in self.navigating_mob_ids() {
-            let Some(entity) = self.entity_manager.get_by_id(entity_id) else {
-                self.untrack_navigating_mob(entity_id);
-                continue;
-            };
+        for entity in self.navigating_mobs.snapshot_live_mobs() {
             let Some(pathfinder) = entity.as_pathfinder_mob() else {
-                self.untrack_navigating_mob(entity_id);
                 continue;
             };
-            {
-                let mut navigation = pathfinder.mob_base().navigation().lock();
-                navigation.invalidate_path_type(pos);
-            }
-            if !collision_shape_changed {
-                continue;
-            }
-            if !pathfinder.is_path_finding() {
-                continue;
-            }
-
-            let should_recompute = {
-                let navigation = pathfinder.mob_base().navigation().lock();
-                navigation.should_recompute_path(pos, pathfinder.position())
-            };
-            if !should_recompute {
-                continue;
-            }
-
             let request = {
                 let mut navigation = pathfinder.mob_base().navigation().lock();
-                navigation.request_recompute_path(game_time, pathfinder.can_update_path())
+                navigation.invalidate_path_type(pos);
+                if collision_shape_changed
+                    && !navigation.is_done()
+                    && navigation.should_recompute_path(pos, pathfinder.position())
+                {
+                    navigation.request_recompute_path(game_time, pathfinder.can_update_path())
+                } else {
+                    None
+                }
             };
             if let Some(request) = request {
                 pathfinder.recompute_path(request);
             }
         }
-    }
-
-    pub(super) fn navigating_mob_ids(&self) -> Vec<i32> {
-        self.navigating_mobs.ids()
     }
 
     pub(super) fn block_collision_shape_changed(
@@ -389,8 +372,14 @@ impl World {
         old_state: BlockStateId,
         new_state: BlockStateId,
     ) -> bool {
+        if old_state == new_state {
+            return false;
+        }
         let old_shape = self.block_collision_shape(pos, old_state);
         let new_shape = self.block_collision_shape(pos, new_state);
+        if old_shape == new_shape {
+            return false;
+        }
         join_is_not_empty(old_shape, new_shape, BooleanOp::NotSame)
     }
 

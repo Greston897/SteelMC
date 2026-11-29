@@ -1,13 +1,19 @@
+use std::sync::atomic::AtomicUsize;
+
+use rustc_hash::{FxBuildHasher, FxHashMap};
+
 use super::{
     AddEntityError, Arc, BLOCK_DROPS, BlockPos, ChunkPos, ChunkStatus, DVec3, Direction, Entity,
     EntityChunkCallback, EntityLifecycleChanges, EntityOwnership, EntityTracker, EntityVisibility,
     ExperienceOrbEntity, FxHashSet, GameEventContext, GameEventDispatcher, GameEventListenerCount,
-    GameEventListenerStorage, GameEventRef, InactiveEntityCallback, ItemEntity, ItemStack, Player,
-    RemovalReason, SectionPos, SharedEntity, SharedGameEventListener, SyncMutex, World, WorldAabb,
-    WorldChangeRequest, block_entity_ticker, mem, vanilla_entities,
+    GameEventListenerStorage, GameEventRef, InactiveEntityCallback, ItemEntity, ItemStack,
+    Ordering, Player, RemovalReason, SectionPos, SharedEntity, SharedGameEventListener, SyncMutex,
+    World, WorldAabb, WorldChangeRequest, block_entity_ticker, mem, vanilla_entities,
 };
 
-use crate::entity::{EntityCollisionCandidates, ThrowableProjectile, selector::EntitySelector};
+use crate::entity::{
+    EntityCollisionCandidates, ThrowableProjectile, WeakEntity, selector::EntitySelector,
+};
 
 use steel_protocol::packets::game::CProjectilePower;
 use steel_registry::entity_type::EntityTypeRef;
@@ -19,32 +25,61 @@ const fn is_hurting_projectile(entity_type: EntityTypeRef) -> bool {
 }
 
 pub(super) struct NavigatingMobTracker {
-    ids: SyncMutex<FxHashSet<i32>>,
+    mobs: SyncMutex<FxHashMap<i32, WeakEntity>>,
+    count: AtomicUsize,
 }
 
 impl NavigatingMobTracker {
     pub(super) fn new() -> Self {
         // RAM имба: резерв 32 моба — без realloc на ферме/рейде
         Self {
-            ids: SyncMutex::new(FxHashSet::with_capacity_and_hasher(
-                32,
-                rustc_hash::FxBuildHasher,
-            )),
+            mobs: SyncMutex::new(FxHashMap::with_capacity_and_hasher(32, FxBuildHasher)),
+            count: AtomicUsize::new(0),
         }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.count.load(Ordering::Acquire) == 0
     }
 
     pub(super) fn track(&self, entity: &SharedEntity) {
         if entity.as_pathfinder_mob().is_some() {
-            self.ids.lock().insert(entity.id());
+            let mut mobs = self.mobs.lock();
+            mobs.insert(entity.id(), Arc::downgrade(entity));
+            self.count.store(mobs.len(), Ordering::Release);
         }
     }
 
     pub(super) fn untrack(&self, entity_id: i32) {
-        self.ids.lock().remove(&entity_id);
+        if self.count.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let mut mobs = self.mobs.lock();
+        if mobs.remove(&entity_id).is_some() {
+            self.count.store(mobs.len(), Ordering::Release);
+        }
     }
 
+    #[cfg(test)]
     pub(super) fn ids(&self) -> Vec<i32> {
-        self.ids.lock().iter().copied().collect()
+        self.mobs.lock().keys().copied().collect()
+    }
+
+    pub(super) fn snapshot_live_mobs(&self) -> Vec<SharedEntity> {
+        let mut mobs = self.mobs.lock();
+        let mut live = Vec::with_capacity(mobs.len());
+        mobs.retain(|_, weak| {
+            let Some(entity) = weak.upgrade() else {
+                return false;
+            };
+            if entity.is_removed() || entity.as_pathfinder_mob().is_none() {
+                return false;
+            }
+            live.push(entity);
+            true
+        });
+        self.count.store(mobs.len(), Ordering::Release);
+        live
     }
 }
 
@@ -575,10 +610,22 @@ impl World {
     /// Queues a world change from world-local code for server safe-point processing.
     pub fn queue_world_change(&self, entity: SharedEntity, request: WorldChangeRequest) {
         self.pending_world_changes.lock().push((entity, request));
+        self.has_pending_world_changes
+            .store(true, Ordering::Release);
+    }
+
+    pub(crate) fn has_pending_world_changes(&self) -> bool {
+        self.has_pending_world_changes.load(Ordering::Acquire)
     }
 
     pub(crate) fn drain_world_changes(&self) -> Vec<(SharedEntity, WorldChangeRequest)> {
-        mem::take(&mut *self.pending_world_changes.lock())
+        if !self.has_pending_world_changes.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        let mut pending = self.pending_world_changes.lock();
+        self.has_pending_world_changes
+            .store(false, Ordering::Release);
+        mem::take(&mut *pending)
     }
 
     /// Gets an entity by its network ID if it is visible to vanilla gameplay lookups.
