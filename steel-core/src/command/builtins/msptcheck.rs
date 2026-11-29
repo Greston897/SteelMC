@@ -37,14 +37,14 @@ fn command() -> CommandNodeBuilder<CommandSource, SteelCommandRuntime> {
     literal("msptcheck")
         .executes(|ctx| show_page(ctx, 1, MsptSortBy::Avg))
         .then(
-            argument("page", ArgumentType::integer(1, MAX_PAGES)).executes(|ctx| {
-                let page = ctx.integer("page")?;
+            argument("number", ArgumentType::integer(1, MAX_PAGES)).executes(|ctx| {
+                let page = ctx.integer("number")?;
                 show_page(ctx, page, MsptSortBy::Avg)
             }),
         )
         .then(literal("page").then(
-            argument("page", ArgumentType::integer(1, MAX_PAGES)).executes(|ctx| {
-                let page = ctx.integer("page")?;
+            argument("number", ArgumentType::integer(1, MAX_PAGES)).executes(|ctx| {
+                let page = ctx.integer("number")?;
                 show_page(ctx, page, MsptSortBy::Avg)
             }),
         ))
@@ -58,10 +58,10 @@ fn command() -> CommandNodeBuilder<CommandSource, SteelCommandRuntime> {
                         show_page(ctx, 1, sort_by)
                     })
                     .then(
-                        argument("page", ArgumentType::integer(1, MAX_PAGES)).executes(|ctx| {
+                        argument("number", ArgumentType::integer(1, MAX_PAGES)).executes(|ctx| {
                             let metric = ctx.string("metric")?;
                             let sort_by = parse_sort_metric(metric)?;
-                            let page = ctx.integer("page")?;
+                            let page = ctx.integer("number")?;
                             show_page(ctx, page, sort_by)
                         }),
                     ),
@@ -172,8 +172,7 @@ fn build_page_component(
     // Header banner
     children.push(
         TextComponent::plain(format!(
-            "=== SteelMC MSPT Check (TOP-{}) [Page {page}/{total_pages}] ===\n",
-            MAX_TOP_ENTRIES
+            "=== SteelMC MSPT Check (TOP-{MAX_TOP_ENTRIES}) [Page {page}/{total_pages}] ===\n"
         ))
         .color(Color::Gold)
         .bold(true),

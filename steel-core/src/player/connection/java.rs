@@ -174,10 +174,6 @@ enum DecodedPlayPacket {
 
 impl ScheduledPlayPacket {
     /// Returns the static profiler label for this inbound play packet.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "exhaustive match assigns a zero-allocation profiler label to every scheduled play packet"
-    )]
     pub(crate) const fn profiler_name(&self) -> &'static str {
         match self.0 {
             ScheduledPlayPacketKind::AcceptTeleportation(_) => "packet:accept_teleportation",

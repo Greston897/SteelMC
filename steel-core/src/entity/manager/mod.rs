@@ -1975,6 +1975,10 @@ impl WorldEntityManager {
     }
 
     /// Ticks live entities while optionally recording per-entity-type MSPT samples.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "entity ticking loop keeps vanilla despawn, overload deferral, and per-type profiling together"
+    )]
     pub(crate) fn tick_entities_profiled(
         &self,
         tick_count: i32,

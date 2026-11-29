@@ -57,7 +57,7 @@ struct RecordingConnection {
 }
 
 impl RecordingConnection {
-    fn new() -> (Arc<PlayerConnection>, Arc<SyncMutex<Vec<EncodedPacket>>>) {
+    fn pair() -> (Arc<PlayerConnection>, Arc<SyncMutex<Vec<EncodedPacket>>>) {
         let packets = Arc::new(SyncMutex::new(Vec::new()));
         let conn = Arc::new(PlayerConnection::Other(Box::new(Self {
             closed: AtomicBool::new(false),
@@ -308,9 +308,13 @@ fn build_three_dimension_server() -> (Runtime, Arc<Server>, TestWorld, TestWorld
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end command test verifies pagination, sorting, clipboard export, and toggle commands"
+)]
 fn msptcheck_command_pagination_sort_and_clipboard_export() {
     let (_runtime, server, overworld, _nether, _end) = build_three_dimension_server();
-    let (conn, packets) = RecordingConnection::new();
+    let (conn, packets) = RecordingConnection::pair();
     let player = TestPlayerBuilder::new(Arc::clone(&overworld.world), "ProfilerAdmin", 10_001)
         .connection(conn)
         .server(&server)
@@ -600,7 +604,7 @@ fn mspt_probe_real_mixed_server_workload_top_100() {
     );
 
     // Attach a live test player at center so AI, despawn checks, spawners, and EntityTracker run realistically.
-    let (conn, packets) = RecordingConnection::new();
+    let (conn, packets) = RecordingConnection::pair();
     let player = TestPlayerBuilder::new(Arc::clone(world), "BenchPlayer", 20_001)
         .connection(conn)
         .server(&server)
@@ -748,7 +752,7 @@ fn mspt_probe_entity_crowd_collision_and_ai() {
         }
     }
 
-    let (conn, _packets) = RecordingConnection::new();
+    let (conn, _packets) = RecordingConnection::pair();
     let player = TestPlayerBuilder::new(Arc::clone(world), "CrowdWatcher", 20_002)
         .connection(conn)
         .server(&server)
