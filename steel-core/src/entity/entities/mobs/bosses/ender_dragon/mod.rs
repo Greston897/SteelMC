@@ -868,9 +868,8 @@ impl EnderDragonEntity {
 
         let self_id = self.id();
         let selector = |entity: &dyn Entity| {
-            entity.id() != self_id
-                && !entity.is_spectator()
-                && entity.as_living_entity().is_some()
+            let is_living = entity.as_living_entity().is_some();
+            entity.id() != self_id && !entity.is_spectator() && is_living
         };
 
         for wing in wing_boxes.into_iter().flatten() {

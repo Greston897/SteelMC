@@ -291,10 +291,8 @@ impl World {
         if updated {
             self.on_game_rule_updated(rule.key(), &value);
             self.propagate_game_rule_to_domain(rule.key(), &value, |guard| {
-                guard
-                    .data_mut()
-                    .game_rules_values
-                    .set_erased(rule, value.clone(), &REGISTRY.game_rules);
+                let values = &mut guard.data_mut().game_rules_values;
+                values.set_erased(rule, value.clone(), &REGISTRY.game_rules);
             });
         }
         updated

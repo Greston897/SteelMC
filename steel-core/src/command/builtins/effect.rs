@@ -119,8 +119,12 @@ fn give(
 fn give_infinite(context: &SteelCommandContext<CommandSource>) -> Result<i32, CommandSyntaxError> {
     let effect = effect_of(context)?;
     let amplifier = context.integer("amplifier").unwrap_or(0);
-    let hide_particles = context.boolean("hideParticles").unwrap_or(false);
-    apply(context, effect, INFINITE_DURATION, amplifier, hide_particles)
+    let hide = context.boolean("hideParticles").unwrap_or(false);
+    apply(context, effect, INFINITE_DURATION, amplifier, hide)
+}
+
+fn command_error(message: &str) -> CommandSyntaxError {
+    CommandSyntaxError::dynamic(message)
 }
 
 fn apply(
@@ -174,7 +178,7 @@ fn clear_one(context: &SteelCommandContext<CommandSource>) -> Result<i32, Comman
         }
     }
     if cleared == 0 {
-        return Err(CommandSyntaxError::dynamic("Target doesn't have the requested effect"));
+        return Err(command_error("Target doesn't have the requested effect"));
     }
     context.source().send_success(
         &TextComponent::plain(format!(
@@ -188,10 +192,10 @@ fn clear_one(context: &SteelCommandContext<CommandSource>) -> Result<i32, Comman
 
 fn clear_self(context: &SteelCommandContext<CommandSource>) -> Result<i32, CommandSyntaxError> {
     let Some(entity) = context.source().entity() else {
-        return Err(CommandSyntaxError::dynamic("No target entity"));
+        return Err(command_error("No target entity"));
     };
     let Some(living) = entity.as_living_entity() else {
-        return Err(CommandSyntaxError::dynamic("Target is not a living entity"));
+        return Err(command_error("Target is not a living entity"));
     };
     let effects = living.active_mob_effects();
     let mut cleared = 0;
@@ -201,7 +205,7 @@ fn clear_self(context: &SteelCommandContext<CommandSource>) -> Result<i32, Comma
         }
     }
     if cleared == 0 {
-        return Err(CommandSyntaxError::dynamic("Target has no effects to remove"));
+        return Err(command_error("Target has no effects to remove"));
     }
     context.source().send_success(
         &TextComponent::plain("Removed every effect from 1 entity"),
@@ -229,7 +233,7 @@ fn clear_all(context: &SteelCommandContext<CommandSource>) -> Result<i32, Comman
         }
     }
     if cleared == 0 {
-        return Err(CommandSyntaxError::dynamic("Targets have no effects to remove"));
+        return Err(command_error("Targets have no effects to remove"));
     }
     context.source().send_success(
         &TextComponent::plain(format!("Removed every effect from {cleared} entities")),

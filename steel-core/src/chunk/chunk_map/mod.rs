@@ -1023,11 +1023,9 @@ impl ChunkMap {
                 // which starves upper-bit Y coordinates in `BlockRandomPositionGenerator`.
                 if !self.random_tick_lcg_seeded.swap(true, Ordering::AcqRel) {
                     let world_seed = world.seed();
-                    self.random_tick_lcg
-                        .store(world_seed as i32, Ordering::Relaxed);
-                    let initial_weather = (world_seed as u64)
-                        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                        ^ 0xA076_1D64_78BD_642F;
+                    self.random_tick_lcg.store(world_seed as i32, Ordering::Relaxed);
+                    let mixed = (world_seed as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                    let initial_weather = mixed ^ 0xA076_1D64_78BD_642F;
                     self.weather_rng.store(
                         if initial_weather == 0 {
                             0x9E37_79B9_7F4A_7C15

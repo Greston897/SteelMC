@@ -249,6 +249,8 @@ impl AbstractSkullBlock for WitherSkullBlock {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use steel_registry::{blocks::BlockRef, init_vanilla_registry, vanilla_blocks};
     use steel_utils::{BlockPos, ChunkPos, types::UpdateFlags};
 
@@ -256,7 +258,7 @@ mod tests {
     use crate::test_support::{fresh_test_world, insert_ready_full_chunk};
     use crate::world::World;
 
-    fn place(world: &World, pos: BlockPos, block: BlockRef) {
+    fn place(world: &Arc<World>, pos: BlockPos, block: BlockRef) {
         world.set_block(pos, block.default_state(), UpdateFlags::UPDATE_NONE);
     }
 
