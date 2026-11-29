@@ -3470,7 +3470,9 @@ impl LivingEntity for Player {
             return true;
         }
 
-        !self.has_client_loaded()
+        // Vanilla `ServerPlayer.isInvulnerableTo`: exempts ender-pearl teleport
+        // damage while the client is transitioning dimensions / loading.
+        !self.has_client_loaded() && source.damage_type != &vanilla_damage_types::ENDER_PEARL
     }
 
     fn actually_hurt(&self, world: &World, source: &DamageSource, amount: f32) {
