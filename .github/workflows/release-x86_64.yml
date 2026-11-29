@@ -45,14 +45,27 @@ jobs:
           ld.lld --version || lld --version || true
 
       - name: Build release steel (x86_64-unknown-linux-gnu)
+        shell: bash
         run: |
-          cargo build --release --locked --features stand-alone --target x86_64-unknown-linux-gnu --verbose
+          set -o pipefail
+          cargo build --release -p steel --features stand-alone --target x86_64-unknown-linux-gnu 2>&1 | tee /tmp/build.log
           ls -lh target/x86_64-unknown-linux-gnu/release/steel
-          file target/x86_64-unknown-linux-gnu/release/steel
+          file target/x86_64-unknown-linux-gnu/release/steel | tee /tmp/file.txt
+          grep -qi "x86-64" /tmp/file.txt
           strip target/x86_64-unknown-linux-gnu/release/steel
           cp target/x86_64-unknown-linux-gnu/release/steel steel-x86_64-unknown-linux-gnu
           sha256sum steel-x86_64-unknown-linux-gnu | tee steel-x86_64-unknown-linux-gnu.sha256
           ls -lh steel-x86_64-unknown-linux-gnu steel-x86_64-unknown-linux-gnu.sha256
+
+      - name: Surface failure log
+        if: failure()
+        shell: bash
+        run: |
+          if [ -f /tmp/build.log ]; then
+            tail -n 60 /tmp/build.log | while IFS= read -r line; do
+              echo "::error::${line}"
+            done
+          fi
 
       - name: Upload x86_64 artifact
         uses: actions/upload-artifact@v4
@@ -70,7 +83,7 @@ jobs:
           TAG="mc26.3-protocol-fix-x86_64"
           TITLE="SteelMC 26.3 Protocol Fix (x86_64-unknown-linux-gnu)"
           cat <<'EOF' > /tmp/release-notes.md
-          Отдельный релиз SteelMC для Minecraft 26.3 (protocol 777), собранный только для `x86_64-unknown-linux-gnu` (`cargo build --release --locked --features stand-alone --target x86_64-unknown-linux-gnu`). Существующий релиз `v26.3` не затрагивался.
+          Отдельный релиз SteelMC для Minecraft 26.3 (protocol 777), собранный только для `x86_64-unknown-linux-gnu` (`cargo build --release -p steel --features stand-alone --target x86_64-unknown-linux-gnu`). Существующий релиз `v26.3` не затрагивался.
 
           ### Исправленные ошибки протокола и кодеков MC 26.3
           1. **`clientbound/minecraft:update_recipes` — двойной префикс `minecraft:minecraft:*`**: исправлены ключи `RecipePropertySet` (передаются без лишнего `minecraft:`), добавлены все 9 ванильных наборов 26.3 (`furnace_input`, `blast_furnace_input`, `smoker_input`, `campfire_input`, `stonecutter_input`, `smithing_base`, `smithing_template`, `smithing_addition`, `brewing_reagent`).
