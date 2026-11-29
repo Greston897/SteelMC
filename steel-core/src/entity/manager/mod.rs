@@ -778,10 +778,12 @@ pub struct WorldEntityManager {
 impl fmt::Debug for WorldEntityManager {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let state = self.state.read();
+        let hard_collision_cells = self.hard_collision_cell_count.load(Ordering::Relaxed);
         f.debug_struct("WorldEntityManager")
             .field("chunk_visibility", &state.chunk_visibility.len())
             .field("live_entities", &state.live_by_id.len())
             .field("unloading_chunks", &state.unloading_by_chunk.len())
+            .field("hard_collision_cells", &hard_collision_cells)
             .finish()
     }
 }
