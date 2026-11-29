@@ -439,7 +439,12 @@ fn property_sets() -> Vec<(Identifier, Vec<i32>)> {
         ("brewing_reagent", brewing_reagent),
     ]
     .into_iter()
-    .map(|(path, items)| (Identifier::vanilla_static(path), items.into_iter().collect()))
+    .map(|(path, items)| {
+        (
+            Identifier::vanilla_static(path),
+            items.into_iter().collect(),
+        )
+    })
     .collect()
 }
 

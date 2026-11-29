@@ -67,7 +67,7 @@ pub(crate) fn build() -> TokenStream {
         let range = instrument.range;
         let durability_damage = instrument.durability_damage;
         assert!(
-            use_duration >= 0.0 && use_duration <= f32::MAX,
+            use_duration.is_finite() && use_duration >= 0.0,
             "instrument {instrument_name} use_duration must be non-negative"
         );
         assert!(

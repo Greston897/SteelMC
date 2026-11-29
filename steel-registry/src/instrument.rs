@@ -112,7 +112,7 @@ impl InstrumentValue {
 }
 
 const fn is_non_negative_float(value: f32) -> bool {
-    value >= 0.0 && value <= f32::MAX
+    value.is_finite() && value >= 0.0
 }
 
 const fn is_positive_float(value: f32) -> bool {
