@@ -31,8 +31,6 @@ use crate::poi::OccupationStatus;
 use crate::portal::WorldChangeRequest;
 use crate::scoreboard::Scoreboard;
 use crate::server::Server;
-use crate::server::boss_bars::BossBar;
-use crate::server::boss_bars::DRAGON_BAR_ID;
 use crate::server::boss_bars::dragon_bar_uuid;
 use crate::world::game_event::{
     GameEventContext, GameEventDispatcher, GameEventListenerCount, GameEventListenerStorage,
@@ -50,19 +48,21 @@ use steel_registry::vanilla_entities::END_CRYSTAL;
 use steel_registry::vanilla_entities::ENDER_DRAGON;
 use steel_registry::vanilla_entities::WANDERING_TRADER;
 use steel_utils::saved_data::{SavedDataManager, names as saved_data_names};
+use text_components::TextComponent;
 use text_components::translation::TranslatedMessage;
 use tokio::fs::create_dir_all;
 use tokio::fs::write;
+use uuid::Uuid;
 
 use arc_swap::ArcSwap;
 use glam::{DVec3, IVec3};
 use sha2::{Digest, Sha256};
 use steel_protocol::packets::game::{
-    BossBarColor, BossBarOverlay, BossEventAction, CBlockDestruction, CBossEvent,
-    CChangeDifficulty, CGameEvent, CInitializeBorder, CLevelEvent, CLevelParticles, CPlayerChat,
-    CSetBorderCenter, CSetBorderLerpSize, CSetBorderSize, CSetBorderWarningDelay,
-    CSetBorderWarningDistance, CSetEntityData, CSetEntityLink, CSetEquipment, CSound, CSoundEntity,
-    CSystemChat, CUpdateAttributes, GameEventType, RandomizationType, SoundSource,
+    BossBarColor, BossBarOverlay, CBlockDestruction, CBossEvent, CChangeDifficulty, CGameEvent,
+    CInitializeBorder, CLevelEvent, CLevelParticles, CPlayerChat, CSetBorderCenter,
+    CSetBorderLerpSize, CSetBorderSize, CSetBorderWarningDelay, CSetBorderWarningDistance,
+    CSetEntityData, CSetEntityLink, CSetEquipment, CSound, CSoundEntity, CSystemChat,
+    CUpdateAttributes, GameEventType, RandomizationType, SoundSource,
 };
 use steel_protocol::utils::ConnectionProtocol;
 use steel_protocol::{
@@ -791,7 +791,19 @@ impl World {
     /// spawn ring is rebuilt on the next fight tick.
     pub fn on_end_crystal_destroyed_by(
         self: &Arc<Self>,
-        _pos: BlockPos,
+        pos: BlockPos,
+        source: Option<&DamageSource>,
+    ) {
+        self.on_end_crystal_destroyed_by_crystal(None, pos, source);
+    }
+
+    /// Vanilla `EnderDragonFight.onCrystalDestroyed(EndCrystal, DamageSource)` with
+    /// the crystal entity id so the live dragon can deal 10.0 head damage when its
+    /// active healing crystal is destroyed.
+    pub fn on_end_crystal_destroyed_by_crystal(
+        self: &Arc<Self>,
+        crystal_id: Option<i32>,
+        pos: BlockPos,
         source: Option<&DamageSource>,
     ) {
         if !self.is_end_dimension_type() {
@@ -816,8 +828,7 @@ impl World {
         if let Some(entity) = dragon_entity
             && let Some(dragon) = entity.as_ref().downcast_ref::<EnderDragonEntity>()
         {
-            let player = source.and_then(DamageSource::causing_entity).cloned();
-            on_crystal_destroyed(dragon, player.as_ref());
+            on_crystal_destroyed(dragon, self, crystal_id, pos, source);
         }
     }
 
@@ -978,6 +989,15 @@ impl World {
     /// Vanilla `EnderDragonFight.updatePlayers`: the bar's player set is every
     /// living player within 192 blocks of `(origin.x, 128 + origin.y, origin.z)`.
     fn update_dragon_fight_players(self: &Arc<Self>) {
+        let eligible = self.eligible_dragon_boss_bar_players();
+        self.dragon_fight
+            .set_has_nearby_players(!eligible.is_empty());
+        self.sync_dragon_boss_bar_with_eligible(&eligible);
+    }
+
+    /// Collects the UUIDs of every living player in this world within vanilla's
+    /// `EnderDragonFight` 192-block radius of `(origin.x, 128, origin.z)`.
+    fn eligible_dragon_boss_bar_players(&self) -> Vec<Uuid> {
         let origin = dragon_fight::DragonFight::podium_pos();
         let center = DVec3::new(
             f64::from(origin.x()),
@@ -985,17 +1005,29 @@ impl World {
             f64::from(origin.z()),
         );
         let radius_squared = dragon_fight::PLAYER_SCAN_RADIUS * dragon_fight::PLAYER_SCAN_RADIUS;
-        let mut has_players = false;
-        self.players.iter_players(|_, player| {
+        let mut eligible = Vec::new();
+        self.players.iter_players(|uuid, player| {
             if player.is_alive()
                 && Entity::position(player.as_ref()).distance_squared(center) <= radius_squared
             {
-                has_players = true;
-                return false;
+                eligible.push(*uuid);
             }
             true
         });
-        self.dragon_fight.set_has_nearby_players(has_players);
+        eligible
+    }
+
+    /// Removes a departing player from all world-scoped boss bars (Ender Dragon
+    /// and raids) and immediately sends `CBossEvent::remove` so bars never linger
+    /// across dimension changes, respawns, or disconnects.
+    pub(crate) fn remove_player_from_boss_bars(&self, player: &Player) {
+        if self
+            .dragon_fight
+            .remove_boss_bar_viewer(&player.gameprofile.id())
+        {
+            player.send_packet(CBossEvent::remove(dragon_bar_uuid()));
+        }
+        self.raids.remove_player_viewer(player);
     }
 
     /// Vanilla `EnderDragonFight.isArenaLoaded`: every chunk in the `-8..=8`
@@ -1272,47 +1304,62 @@ impl World {
         owns
     }
 
-    /// Publishes the fight state to the server's boss-bar registry, which is what
-    /// actually reaches clients.
-    ///
-    /// Vanilla's `ServerPlayer.sendBossEvent` only writes the wire when a field
-    /// actually changed, so this keeps the previous definition and skips the
-    /// update when the dragon's health fraction is unchanged.
+    /// Reconciles the End-scoped Ender Dragon boss bar against eligible nearby
+    /// players in this world and sends progress updates when the dragon's health
+    /// fraction changes.
     fn sync_dragon_boss_bar(self: &Arc<Self>) {
-        let Some(server) = self.server() else {
-            return;
+        let eligible = if self.dragon_fight.bar_visible() {
+            self.eligible_dragon_boss_bar_players()
+        } else {
+            Vec::new()
         };
-        let bar = BossBar {
-            uuid: dragon_bar_uuid(),
-            name: text_components::TextComponent::translated(TranslatedMessage {
+        self.sync_dragon_boss_bar_with_eligible(&eligible);
+    }
+
+    fn sync_dragon_boss_bar_with_eligible(&self, eligible: &[Uuid]) {
+        const DRAGON_BOSS_BAR_FLAGS: u8 = 0x02 | 0x04; // Play boss music + create world fog
+        let visible = self.dragon_fight.bar_visible();
+        let (added, removed, current) = self.dragon_fight.sync_boss_bar_viewers(visible, eligible);
+        let uuid = dragon_bar_uuid();
+        for player_uuid in removed {
+            if let Some(player) = self.players.get_by_uuid(&player_uuid) {
+                player.send_packet(CBossEvent::remove(uuid));
+            }
+        }
+        if !visible {
+            return;
+        }
+        let progress = self.dragon_fight.progress().clamp(0.0, 1.0);
+        if !added.is_empty() {
+            let name = TextComponent::translated(TranslatedMessage {
                 key: "entity.minecraft.ender_dragon".into(),
                 fallback: None,
                 args: None,
-            }),
-            progress: self.dragon_fight.progress(),
-            color: BossBarColor::Pink,
-            overlay: BossBarOverlay::Progress,
-            flags: 0,
-            visible: self.dragon_fight.bar_visible(),
-        };
-        let previous = server
-            .boss_bars
-            .insert(DRAGON_BAR_ID.to_owned(), bar.clone());
-        let Some(previous) = previous else {
-            // A brand new bar has to be pushed in full before updates matter.
-            self.broadcast_to_all::<CBossEvent>(bar.add_packet());
-            return;
-        };
-        if previous.progress.to_bits() == bar.progress.to_bits() && previous.visible == bar.visible
-        {
-            return;
+            });
+            for player_uuid in &added {
+                if let Some(player) = self.players.get_by_uuid(player_uuid) {
+                    player.send_packet(CBossEvent::add(
+                        uuid,
+                        name.clone(),
+                        progress,
+                        BossBarColor::Pink,
+                        BossBarOverlay::Progress,
+                        DRAGON_BOSS_BAR_FLAGS,
+                    ));
+                }
+            }
         }
-        self.broadcast_to_all::<CBossEvent>(CBossEvent {
-            uuid: bar.uuid,
-            action: BossEventAction::UpdateProgress {
-                progress: bar.progress,
-            },
-        });
+        if let Some(changed_progress) = self.dragon_fight.take_progress_if_changed() {
+            let clamped = changed_progress.clamp(0.0, 1.0);
+            for player_uuid in current {
+                if added.contains(&player_uuid) {
+                    continue;
+                }
+                if let Some(player) = self.players.get_by_uuid(&player_uuid) {
+                    player.send_packet(CBossEvent::update_progress(uuid, clamped));
+                }
+            }
+        }
     }
 
     /// Vanilla `EnderDragonFight.setDragonKilled`: empties the bar, opens the
@@ -1354,15 +1401,14 @@ impl World {
         );
     }
 
-    /// Removes the dragon boss bar from the registry and the clients.
+    /// Removes the dragon boss bar from every viewer currently watching it.
     fn hide_dragon_boss_bar(self: &Arc<Self>) {
-        let Some(server) = self.server() else {
-            return;
-        };
-        let Some(bar) = server.boss_bars.remove(DRAGON_BAR_ID) else {
-            return;
-        };
-        self.broadcast_to_all::<CBossEvent>(bar.remove_packet());
+        let uuid = dragon_bar_uuid();
+        for player_uuid in self.dragon_fight.drain_boss_bar_viewers() {
+            if let Some(player) = self.players.get_by_uuid(&player_uuid) {
+                player.send_packet(CBossEvent::remove(uuid));
+            }
+        }
     }
 
     /// Vanilla `EnderDragonFight.spawnExitPortal(activated)`: drop the

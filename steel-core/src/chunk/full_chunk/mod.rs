@@ -151,6 +151,10 @@ impl BlockRandomPositionGenerator {
         Self { value }
     }
 
+    pub(crate) const fn state(&self) -> i32 {
+        self.value
+    }
+
     pub(crate) const fn next_local(&mut self) -> (usize, usize, usize) {
         self.value = self.value.wrapping_mul(3).wrapping_add(1_013_904_223);
         let value = self.value >> 2;
@@ -159,15 +163,6 @@ impl BlockRandomPositionGenerator {
             ((value >> 16) & 15) as usize,
             ((value >> 8) & 15) as usize,
         )
-    }
-
-    pub(crate) const fn next_int(&mut self, bound: u32) -> u32 {
-        self.value = self.value.wrapping_mul(3).wrapping_add(1_013_904_223);
-        let mut mixed = (self.value as u32).wrapping_mul(0x9E37_79B9);
-        mixed ^= mixed >> 16;
-        mixed = mixed.wrapping_mul(0x85EB_CA6B);
-        mixed ^= mixed >> 13;
-        mixed % bound
     }
 }
 

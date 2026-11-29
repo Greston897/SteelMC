@@ -119,6 +119,24 @@ fn modified_swing_duration_uses_vanilla_dig_effects() {
 }
 
 #[test]
+fn modified_swing_duration_clamps_high_haste_and_supports_conduit_power() {
+    init_vanilla_registry();
+    init_behaviors();
+
+    let entity = LivingFluidTestEntity::new(0.0, 0.0, true);
+    let default = SwingAnimation::DEFAULT;
+
+    entity.set_mob_effect(vanilla_mob_effects::CONDUIT_POWER, 0);
+    assert_eq!(
+        entity.modified_swing_duration(default),
+        DEFAULT_SWING_DURATION - 1
+    );
+
+    entity.set_mob_effect(vanilla_mob_effects::HASTE, 255);
+    assert_eq!(entity.modified_swing_duration(default), 1);
+}
+
+#[test]
 fn attack_animation_uses_held_item_component() {
     init_vanilla_registry();
 

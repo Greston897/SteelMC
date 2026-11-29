@@ -47,6 +47,7 @@ use crate::entity::spawn::{EntitySpawnPlacement, EntitySpawnReason, EntitySpawnR
 use crate::entity::spawn_entity;
 use crate::inventory::equipment::EquipmentSlot::Head;
 use crate::inventory::equipment::EquipmentSlot::MainHand;
+use crate::player::Player;
 use crate::player::advancement::predicate::TriggerContext;
 use crate::poi::OccupationStatus;
 use crate::world::SignalQueryContext;
@@ -706,6 +707,22 @@ impl RaidManager {
         *self.raids.lock() = raids;
         if has_active {
             self.has_active_state.store(true, Ordering::Release);
+        }
+    }
+
+    /// Removes a departing player from every active raid boss bar and sends
+    /// `CBossEvent::remove` directly to them so bars never linger across world
+    /// changes, respawns, or disconnects.
+    pub fn remove_player_viewer(&self, player: &Player) {
+        use steel_protocol::packets::game::CBossEvent;
+        let player_uuid = player.gameprofile.id();
+        let mut viewers = self.viewers.lock();
+        for (&raid_uuid, shown) in &mut *viewers {
+            let before = shown.len();
+            shown.retain(|id| *id != player_uuid);
+            if shown.len() != before {
+                player.send_packet(CBossEvent::remove(raid_uuid));
+            }
         }
     }
 

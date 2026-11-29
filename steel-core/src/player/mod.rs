@@ -126,7 +126,7 @@ use steel_registry::vanilla_entity_data::PlayerEntityData;
 use steel_registry::vanilla_game_rules::COMMAND_BLOCKS_WORK;
 use steel_registry::vanilla_game_rules::{
     DROWNING_DAMAGE, FALL_DAMAGE, FIRE_DAMAGE, FREEZE_DAMAGE, IMMEDIATE_RESPAWN, KEEP_INVENTORY,
-    SHOW_DEATH_MESSAGES,
+    PVP, SHOW_DEATH_MESSAGES,
 };
 use steel_registry::{
     REGISTRY, level_events, sound_events, vanilla_attributes, vanilla_blocks, vanilla_custom_stats,
@@ -2127,6 +2127,29 @@ impl Player {
         self.movement.lock().finish_client_tick();
     }
 
+    /// Vanilla `ServerPlayer.canHarmPlayer(Player)`: returns whether `self` may be
+    /// damaged by `attacker` (always true for self-damage; blocked when `pvp` is off
+    /// or when both players share a scoreboard team with `friendlyFire` disabled).
+    #[must_use]
+    pub fn can_be_harmed_by_player(&self, world: &World, attacker: &Self) -> bool {
+        if attacker.gameprofile.id() == self.gameprofile.id() {
+            return true;
+        }
+        if !world.get_game_rule(&PVP) {
+            return false;
+        }
+        if let (Some(self_team), Some(attacker_team)) =
+            (Entity::team_name(self), Entity::team_name(attacker))
+            && self_team == attacker_team
+        {
+            return world
+                .with_scoreboard(|scoreboard| scoreboard.team_state(&self_team))
+                .flatten()
+                .is_none_or(|state| state.allow_friendly_fire);
+        }
+        true
+    }
+
     /// Main entry point for dealing damage. Returns `true` if damage was applied.
     ///
     /// `world` is vanilla's explicit `ServerLevel` argument and controls
@@ -2141,6 +2164,15 @@ impl Player {
             if abilities.invulnerable && !source.bypasses_invulnerability() {
                 return false;
             }
+        }
+
+        // Vanilla `ServerPlayer.hurtServer`: enforce `pvp` and team friendly-fire for
+        // player-attributed damage (including arrows, tridents, potions, and TNT).
+        if let Some(attacker) = source.causing_entity()
+            && let Some(attacker_player) = attacker.as_player()
+            && !self.can_be_harmed_by_player(world, attacker_player)
+        {
+            return false;
         }
 
         // Vanilla `Player.hurtServer` clears the idle timer so mobs stop
@@ -3309,6 +3341,7 @@ impl LivingEntity for Player {
 
         self.living_base.decrement_invulnerable_time();
         self.tick_mob_effects();
+        self.refresh_dirty_attributes();
         self.tick_active_item_use(entity);
         // Vanilla `ServerPlayer.tick` ticks the warden spawn tracker every tick:
         // the warning level decays after twelve thousand quiet ticks.

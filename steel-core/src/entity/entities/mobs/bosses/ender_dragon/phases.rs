@@ -489,7 +489,7 @@ impl DragonPhaseManager {
                 let height = world.level_height_at(MotionBlockingNoLeaves, x, z);
                 DVec3::new(
                     f64::from(x),
-                    f64::from(height.max(73) + y_adjustment),
+                    f64::from(73.max(height + y_adjustment)),
                     f64::from(z),
                 )
             })

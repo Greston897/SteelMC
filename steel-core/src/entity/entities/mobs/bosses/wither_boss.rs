@@ -622,8 +622,12 @@ impl LivingEntity for WitherBossEntity {
     }
 
     fn ai_step(&self, entity: &SharedEntity) -> Option<MoveResult> {
+        // Vanilla `WitherBoss.aiStep`: during the spawn charge (`DATA_ID_INV > 0`),
+        // hold velocity at zero but STILL run `super.aiStep()` so `server_ai_step`
+        // drives `tick_spawn_phase` (healing, countdown, blast, and boss bar).
         if self.invulnerable_ticks() > 0 {
-            return None;
+            self.set_velocity(DVec3::ZERO);
+            return Monster::monster_ai_step(self, entity);
         }
         let mut velocity = self.velocity() * DVec3::new(1.0, 0.6, 1.0);
         if let Some(target) = self.target() {
@@ -728,5 +732,28 @@ mod tests {
         // branch would never fire and the boss would die to its own blast.
         assert_eq!(wither.get_health(), wither.get_max_health() / 3.0);
         assert_eq!(wither.get_health(), 100.0);
+    }
+
+    #[test]
+    fn ai_step_ticks_spawn_phase_while_holding_velocity_zero() {
+        use crate::test_support::fresh_test_world;
+
+        init_vanilla_registry();
+        let fixture = fresh_test_world("wither_ai_step_spawn_phase");
+        let wither = Arc::new(WitherBossEntity::new(
+            &vanilla_entities::WITHER,
+            1,
+            DVec3::new(0.5, 65.55, 0.5),
+            Arc::downgrade(&fixture.world),
+        ));
+        wither.begin_spawn_phase();
+        wither.set_velocity(DVec3::new(1.0, 2.0, -1.0));
+        let shared: SharedEntity = Arc::clone(&wither);
+
+        let _ = LivingEntity::ai_step(wither.as_ref(), &shared);
+
+        assert_eq!(wither.velocity(), DVec3::ZERO);
+        assert_eq!(wither.invulnerable_ticks(), SPAWN_INVULNERABLE_TICKS - 1);
+        assert!(wither.get_health() >= 100.0);
     }
 }

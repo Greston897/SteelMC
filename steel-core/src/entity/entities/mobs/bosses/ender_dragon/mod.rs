@@ -256,16 +256,37 @@ impl EnderDragonEntity {
     }
 
     /// Vanilla `EnderDragonFight.getPodiumLocation(fightOrigin)`, resolved through
-    /// the `MOTION_BLOCKING_NO_LEAVES` heightmap and cached like vanilla does.
+    /// the `MOTION_BLOCKING_NO_LEAVES` heightmap and cached once the origin column
+    /// is loaded.
     #[must_use]
     pub fn podium_location(&self, world: &World) -> BlockPos {
         let cached = self.phases.lock().podium_location;
         if let Some(podium) = cached {
             return podium;
         }
-        let podium = world.heightmap_pos(MotionBlockingNoLeaves, DragonFight::podium_pos());
+        let origin = DragonFight::podium_pos();
+        let Some(height) = world.height_at(MotionBlockingNoLeaves, origin.x(), origin.z()) else {
+            // Do not permanently poison the cache with `y = 0` before chunk `(0, 0)` loads.
+            return BlockPos::new(origin.x(), 64, origin.z());
+        };
+        let podium = BlockPos::new(origin.x(), height, origin.z());
         self.phases.lock().podium_location = Some(podium);
         podium
+    }
+
+    /// Clears `nearest_crystal` and returns `true` when `crystal_id` matches the
+    /// crystal currently healing this dragon.
+    pub(crate) fn clear_nearest_crystal_if_matches(&self, crystal_id: i32) -> bool {
+        let mut guard = self.phases.lock();
+        let matches = guard
+            .nearest_crystal
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .is_some_and(|crystal| crystal.id() == crystal_id);
+        if matches {
+            guard.nearest_crystal = None;
+        }
+        matches
     }
 
     /// Vanilla `RandomSource.nextInt(bound)` for a non-negative bound.
@@ -587,6 +608,7 @@ impl EnderDragonEntity {
     /// Vanilla `EnderDragon.checkCrystals`: the nearest crystal within 32 blocks
     /// heals one health every ten ticks, and it is rescanned one time in ten.
     fn check_crystals(&self, world: &Arc<World>) {
+        let search_box = self.bounding_box().inflate(32.0);
         let healed = {
             let mut guard = self.phases.lock();
             match guard.nearest_crystal.as_ref().and_then(Weak::upgrade) {
@@ -594,7 +616,10 @@ impl EnderDragonEntity {
                     guard.nearest_crystal = None;
                     false
                 }
-                Some(crystal) if crystal.is_removed() => {
+                Some(crystal)
+                    if crystal.is_removed()
+                        || !search_box.intersects(Entity::bounding_box(crystal.as_ref())) =>
+                {
                     guard.nearest_crystal = None;
                     false
                 }
@@ -606,11 +631,10 @@ impl EnderDragonEntity {
         }
 
         if self.random_below(10) == 0 {
-            let search = self.bounding_box().inflate(32.0);
             let dragon_position = self.position();
             let nearest = world
-                .get_entities_in_aabb_matching(&search, |entity| {
-                    entity.entity_type() == &vanilla_entities::END_CRYSTAL
+                .get_entities_in_aabb_matching(&search_box, |entity| {
+                    entity.entity_type() == &vanilla_entities::END_CRYSTAL && !entity.is_removed()
                 })
                 .into_iter()
                 .min_by(|left, right| {
@@ -842,8 +866,12 @@ impl EnderDragonEntity {
             )
         };
 
-        let selector =
-            |entity: &dyn Entity| !entity.is_spectator() && entity.as_living_entity().is_some();
+        let self_id = self.id();
+        let selector = |entity: &dyn Entity| {
+            entity.id() != self_id
+                && !entity.is_spectator()
+                && entity.as_living_entity().is_some()
+        };
 
         for wing in wing_boxes.into_iter().flatten() {
             let entities = world.get_entities_in_aabb_matching(&wing, selector);
@@ -884,6 +912,15 @@ impl EnderDragonEntity {
         };
 
         for entity in entities {
+            if entity.id() == self.id() {
+                continue;
+            }
+            if entity
+                .as_player()
+                .is_some_and(|player| player.abilities.lock().invulnerable)
+            {
+                continue;
+            }
             let Some(living) = entity.as_living_entity() else {
                 continue;
             };
@@ -899,7 +936,7 @@ impl EnderDragonEntity {
             );
 
             let sitting = self.phase().is_sitting();
-            let recently_hurt = LivingEntity::last_hurt_mob_timestamp(living)
+            let recently_hurt = LivingEntity::last_hurt_by_mob_timestamp(living)
                 >= Entity::tick_count(entity.as_ref()) - 2;
             if sitting || recently_hurt || !Entity::team_allows_friendly_fire(entity.as_ref()) {
                 continue;
@@ -1075,10 +1112,6 @@ impl EnderDragonEntity {
         if world.dragon_fight.dragon_target() != Some(position.0) {
             world.dragon_fight.set_dragon(Some(position.0));
         }
-
-        // Vanilla recounts crystals from `EnderDragonFight.tick`; the fight has no
-        // world handle, so the dragon drives it while it is alive.
-        world.update_dragon_fight_crystals();
     }
 
     /// The part a damage source is striking, resolved by ray.

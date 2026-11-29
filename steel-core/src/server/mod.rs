@@ -1041,6 +1041,9 @@ impl Server {
                 })?;
             let primary = construct_world(primary_config, GameTimeSource::Primary).await?;
             let clock = Arc::clone(&primary.game_time);
+            // Vanilla shares one `GameRules` instance across all dimensions in a domain;
+            // seed derived dimensions (Nether, End) from the domain primary world on load.
+            let primary_game_rules = primary.level_data.read().data().game_rules_values.clone();
             worlds.insert(primary_config.key.clone(), primary);
             for world_entry in resolved_worlds
                 .worlds
@@ -1050,6 +1053,7 @@ impl Server {
                 let world =
                     construct_world(world_entry, GameTimeSource::Derived(Arc::clone(&clock)))
                         .await?;
+                world.level_data.write().data_mut().game_rules_values = primary_game_rules.clone();
                 worlds.insert(world_entry.key.clone(), world);
             }
         }

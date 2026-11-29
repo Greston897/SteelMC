@@ -235,6 +235,7 @@ impl World {
 
         // Remove player from entity tracking (stop tracking all entities for this player)
         self.entity_tracker().on_player_leave(&player);
+        self.remove_player_from_boss_bars(&player);
 
         self.player_area_map.on_player_leave(&player);
         (player, domain, player_data)
@@ -252,6 +253,7 @@ impl World {
         self.unride_player_for_removal(&player, false);
         self.unregister_player_entity(&player);
         self.entity_tracker().on_player_leave(&player);
+        self.remove_player_from_boss_bars(&player);
         self.player_area_map.on_player_leave(&player);
         // Note: no CRemovePlayerInfo — player stays in the global tab list
     }
@@ -286,6 +288,7 @@ impl World {
         self.unride_player_for_removal(&detached_player, false);
         self.unregister_player_entity(&detached_player);
         self.entity_tracker().on_player_leave(&detached_player);
+        self.remove_player_from_boss_bars(&detached_player);
         self.player_area_map.on_player_leave(&detached_player);
         self.update_sleeping_player_list();
         true

@@ -1547,10 +1547,16 @@ impl WorldEntityManager {
         aabb: &WorldAabb,
         mut predicate: impl FnMut(&dyn Entity) -> bool,
     ) -> Vec<SharedEntity> {
-        self.get_entities_in_aabb(aabb)
-            .into_iter()
-            .filter(|entity| predicate(entity.as_ref()))
-            .collect()
+        let state = self.state.read();
+        let mut result = Vec::new();
+
+        for entry in Self::entity_query_entries(&state, aabb) {
+            if entry.accessible && predicate(entry.entity.as_ref()) {
+                result.push(Arc::clone(&entry.entity));
+            }
+        }
+
+        result
     }
 
     /// Returns whether any live entity intersects `aabb` and matches `predicate`.

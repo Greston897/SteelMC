@@ -24,6 +24,7 @@
 
 use crate::worldgen::feature::FeatureDecorationRunner;
 use glam::IVec3;
+use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;
 use steel_math::trig::cos;
@@ -31,6 +32,7 @@ use steel_math::trig::sin;
 use steel_registry::feature::EndSpike;
 use steel_utils::BlockPos;
 use steel_utils::locks::SyncMutex;
+use uuid::Uuid;
 
 /// Vanilla exit portal position in the End (`0, 0` column).
 pub const EXIT_PORTAL: IVec3 = IVec3::new(0, 0, 0);
@@ -143,6 +145,10 @@ pub struct DragonFight {
     ticks_since_last_player_scan: SyncMutex<i32>,
     /// Whether `dragonEvent.getPlayers()` is non-empty.
     has_nearby_players: SyncMutex<bool>,
+    /// Players currently shown the Ender Dragon boss bar on their client.
+    boss_bar_viewers: SyncMutex<FxHashSet<Uuid>>,
+    /// Last progress value sent to active boss bar viewers.
+    last_sent_bar_progress: SyncMutex<f32>,
 }
 
 impl DragonFight {
@@ -155,8 +161,71 @@ impl DragonFight {
             // A brand new world has not resolved its dragon state yet, exactly like
             // vanilla's `createDefault`.
             needs_state_scanning: SyncMutex::new(true),
+            last_sent_bar_progress: SyncMutex::new(-1.0),
             ..Self::default()
         }
+    }
+
+    /// Reconciles boss-bar viewers against the currently eligible players in the End.
+    ///
+    /// Returns `(added, removed, current_viewers)` so the caller can send `add`
+    /// and `remove` boss-event packets strictly to affected players.
+    #[must_use]
+    pub fn sync_boss_bar_viewers(
+        &self,
+        visible: bool,
+        eligible: &[Uuid],
+    ) -> (Vec<Uuid>, Vec<Uuid>, Vec<Uuid>) {
+        let mut viewers = self.boss_bar_viewers.lock();
+        if !visible {
+            *self.last_sent_bar_progress.lock() = -1.0;
+            let removed: Vec<Uuid> = viewers.drain().collect();
+            return (Vec::new(), removed, Vec::new());
+        }
+        let eligible_set: FxHashSet<Uuid> = eligible.iter().copied().collect();
+        let mut removed = Vec::new();
+        viewers.retain(|uuid| {
+            if eligible_set.contains(uuid) {
+                true
+            } else {
+                removed.push(*uuid);
+                false
+            }
+        });
+        let mut added = Vec::new();
+        for &uuid in eligible {
+            if viewers.insert(uuid) {
+                added.push(uuid);
+            }
+        }
+        let current: Vec<Uuid> = viewers.iter().copied().collect();
+        (added, removed, current)
+    }
+
+    /// Removes a single player from the boss-bar viewer set, returning `true` if
+    /// they were actively seeing the bar and need a `CBossEvent::remove`.
+    #[must_use]
+    pub fn remove_boss_bar_viewer(&self, uuid: &Uuid) -> bool {
+        self.boss_bar_viewers.lock().remove(uuid)
+    }
+
+    /// Clears all boss-bar viewers and returns their UUIDs for removal packets.
+    #[must_use]
+    pub fn drain_boss_bar_viewers(&self) -> Vec<Uuid> {
+        *self.last_sent_bar_progress.lock() = -1.0;
+        self.boss_bar_viewers.lock().drain().collect()
+    }
+
+    /// Returns the current bar progress if it changed since the last broadcast.
+    #[must_use]
+    pub fn take_progress_if_changed(&self) -> Option<f32> {
+        let progress = self.progress();
+        let mut last = self.last_sent_bar_progress.lock();
+        if progress.to_bits() == last.to_bits() {
+            return None;
+        }
+        *last = progress;
+        Some(progress)
     }
 
     /// Records the alive dragon's block position, so crystals relink their beam.
@@ -920,5 +989,38 @@ mod tests {
             "the sequence must only arm once"
         );
         assert!(fight.respawn_started());
+    }
+
+    #[test]
+    fn boss_bar_viewers_track_enter_leave_and_hide() {
+        let fight = DragonFight::new();
+        fight.set_dragon(Some(IVec3::ZERO));
+        let p1 = Uuid::from_u128(1);
+        let p2 = Uuid::from_u128(2);
+
+        let (added, removed, current) = fight.sync_boss_bar_viewers(true, &[p1, p2]);
+        assert_eq!(added, vec![p1, p2]);
+        assert!(removed.is_empty());
+        assert_eq!(current.len(), 2);
+
+        // Progress reports once, then skips duplicate broadcasts until changed.
+        assert!(fight.take_progress_if_changed().is_some());
+        assert!(fight.take_progress_if_changed().is_none());
+
+        // Leaving the radius removes only the departed player.
+        let (added, removed, current) = fight.sync_boss_bar_viewers(true, &[p1]);
+        assert!(added.is_empty());
+        assert_eq!(removed, vec![p2]);
+        assert_eq!(current, vec![p1]);
+
+        // Explicit disconnect / dimension-change cleanup removes the remaining viewer.
+        assert!(fight.remove_boss_bar_viewer(&p1));
+        assert!(!fight.remove_boss_bar_viewer(&p1));
+
+        // Draining resets progress tracking so a restarted fight broadcasts cleanly.
+        let _ = fight.sync_boss_bar_viewers(true, &[p1]);
+        let drained = fight.drain_boss_bar_viewers();
+        assert_eq!(drained, vec![p1]);
+        assert!(fight.take_progress_if_changed().is_some());
     }
 }

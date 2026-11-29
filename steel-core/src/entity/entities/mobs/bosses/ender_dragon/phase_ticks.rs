@@ -27,6 +27,7 @@ use glam::DVec3;
 use steel_math::trig::atan2;
 use steel_math::trig::cos;
 use steel_math::trig::sin;
+use steel_registry::vanilla_damage_types;
 use steel_registry::vanilla_entities::WIND_CHARGE;
 use steel_utils::BlockPos;
 
@@ -122,10 +123,13 @@ pub struct PhaseContext<'a> {
 }
 
 /// Vanilla `DragonHoldingPatternPhase.NEW_TARGET_TARGETING`: combat targeting
-/// with line of sight ignored, so the dragon notices players through terrain.
+/// within 64 blocks with line of sight ignored, so the dragon notices players
+/// through terrain without chasing players far away from the main island.
 #[must_use]
 const fn new_target_targeting() -> TargetingConditions {
-    TargetingConditions::for_combat().ignore_line_of_sight()
+    TargetingConditions::for_combat()
+        .range(64.0)
+        .ignore_line_of_sight()
 }
 
 /// Vanilla `Level.getNearestPlayer(TargetingConditions, LivingEntity, x, y, z)`.
@@ -478,6 +482,27 @@ fn tick_strafe_player(
         manager.set_phase(DragonPhase::HoldingPattern);
         return;
     };
+
+    let target_valid = !target.is_removed()
+        && target
+            .as_living_entity()
+            .is_some_and(LivingEntity::is_alive)
+        && target
+            .level()
+            .is_some_and(|world| Arc::ptr_eq(&world, ctx.world))
+        && !target.is_spectator()
+        && target
+            .as_player()
+            .is_none_or(|player| !player.abilities.lock().invulnerable)
+        && ctx
+            .podium_location
+            .dist_to_center_sqr(Entity::position(target.as_ref()))
+            <= 150.0 * 150.0;
+    if !target_valid {
+        manager.current_state_mut().attack_target = None;
+        manager.set_phase(DragonPhase::HoldingPattern);
+        return;
+    }
 
     if manager.current_state().path_done() {
         // Vanilla `DragonStrafePlayerPhase.doServerTick`: while the path is spent,
@@ -1027,27 +1052,68 @@ fn random_below(ctx: &PhaseContext<'_>, bound: i32) -> i32 {
 
 /// Vanilla `EnderDragon.onCrystalDestroyed`.
 ///
-/// Runs when an end crystal in the arena is destroyed outside of a respawn: the
-/// dragon turns to strafe whoever broke it. Vanilla only reacts while the dragon
-/// is alive and holds off during the death animation, so the dying phase is left
-/// untouched.
-pub fn on_crystal_destroyed(dragon: &EnderDragonEntity, player: Option<&SharedEntity>) {
+/// Runs when an end crystal in the arena is destroyed outside of a respawn:
+/// deals 10.0 explosion damage to the head if this crystal was actively healing
+/// the dragon, and turns a holding-pattern dragon to strafe the non-creative
+/// player who broke it (or nearest survival player within 64 blocks).
+pub fn on_crystal_destroyed(
+    dragon: &EnderDragonEntity,
+    world: &Arc<World>,
+    crystal_id: Option<i32>,
+    pos: BlockPos,
+    source: Option<&DamageSource>,
+) {
     // Vanilla `if (this.isDeadOrDying()) return;` -- a dying dragon ignores the
     // crystal, its phase is already `Dying` and must not be replaced.
-    if dragon.phase() == DragonPhase::Dying {
+    if dragon.phase() == DragonPhase::Dying || !LivingEntity::is_alive(dragon) {
         return;
     }
-    let Some(player) = player else {
-        // Vanilla falls back to `HoldingPattern` when nobody can be blamed.
-        dragon.set_phase(DragonPhase::HoldingPattern);
+
+    let attacker_player: Option<SharedEntity> = source
+        .and_then(DamageSource::causing_entity)
+        .filter(|entity| entity.as_player().is_some())
+        .map(Arc::clone)
+        .or_else(|| {
+            let conditions = TargetingConditions::for_combat().range(64.0);
+            nearest_player_to(
+                dragon,
+                world,
+                &conditions,
+                DVec3::new(f64::from(pos.x()), f64::from(pos.y()), f64::from(pos.z())),
+            )
+            .map(|player| player as SharedEntity)
+        });
+
+    if crystal_id.is_some_and(|id| dragon.clear_nearest_crystal_if_matches(id)) {
+        let mut explosion_source = DamageSource::environment(&vanilla_damage_types::EXPLOSION)
+            .with_source_position(DVec3::new(
+                f64::from(pos.x()) + 0.5,
+                f64::from(pos.y()) + 0.5,
+                f64::from(pos.z()) + 0.5,
+            ));
+        if let Some(player) = &attacker_player {
+            explosion_source = explosion_source.with_causing_entity(Arc::clone(player));
+        }
+        dragon.hurt_part_server(world, &explosion_source, 10.0, DRAGON_PART_HEAD);
+    }
+
+    // Vanilla only overrides `onCrystalDestroyed` on `DragonHoldingPatternPhase`.
+    if dragon.phase() != DragonPhase::HoldingPattern {
+        return;
+    }
+    let Some(player) = attacker_player else {
         return;
     };
-    // Vanilla `setPhase(StrafePlayer)` then `setTarget(player)`. The manager is
-    // already under its own lock inside the phase tick, so the switch is made
-    // here exactly like `EnderDragonEntity::set_phase` does.
+    if player.is_spectator()
+        || player
+            .as_player()
+            .is_some_and(|p| p.abilities.lock().invulnerable)
+    {
+        return;
+    }
     let mut manager = dragon.phases.lock();
     manager.set_phase(DragonPhase::StrafePlayer);
-    manager.state_for(DragonPhase::StrafePlayer).attack_target = Some(Arc::downgrade(player));
+    manager.state_for(DragonPhase::StrafePlayer).attack_target = Some(Arc::downgrade(&player));
     drop(manager);
     dragon.sync_phase_data();
 }

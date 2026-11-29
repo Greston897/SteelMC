@@ -97,11 +97,17 @@ pub trait LivingEntity: Entity {
         self.living_base().swing_state()
     }
 
-    /// Returns the animation duration adjusted by Haste or Mining Fatigue.
+    /// Returns the animation duration adjusted by Haste, Conduit Power, or Mining Fatigue.
     fn modified_swing_duration(&self, animation: SwingAnimation) -> i32 {
         let swing_duration = animation.duration;
-        if let Some(haste) = self.mob_effect(vanilla_mob_effects::HASTE) {
-            swing_duration - (1 + haste.amplifier())
+        let dig_speed_amp = self
+            .mob_effect(vanilla_mob_effects::HASTE)
+            .into_iter()
+            .chain(self.mob_effect(vanilla_mob_effects::CONDUIT_POWER))
+            .map(|effect| effect.amplifier())
+            .max();
+        if let Some(amplifier) = dig_speed_amp {
+            (swing_duration - (1 + amplifier)).max(1)
         } else if let Some(mining_fatigue) = self.mob_effect(vanilla_mob_effects::MINING_FATIGUE) {
             swing_duration + (1 + mining_fatigue.amplifier()) * 2
         } else {

@@ -1,4 +1,10 @@
+use steel_protocol::packets::game::{CEntityEvent, CGameEvent, GameEventType};
+use steel_registry::vanilla_game_rules::{IMMEDIATE_RESPAWN, LIMITED_CRAFTING, REDUCED_DEBUG_INFO};
+use steel_utils::Identifier;
+use steel_utils::entity_events::EntityStatus;
 use steel_utils::types::GameType;
+
+use crate::entity::Entity as _;
 
 use super::{
     ADVANCE_TIME, BlockPos, CChangeDifficulty, ChunkPos, Difficulty, Digest, ErasedGameRuleRef,
@@ -238,16 +244,23 @@ impl World {
             .clone()
     }
 
-    /// Sets the value of a game rule.
+    /// Sets the value of a game rule, propagating it across all sibling dimensions in
+    /// the same domain (matching vanilla's shared world `GameRules`) and broadcasting
+    /// any live client sync packets for client-observed rules.
+    ///
     /// WARNING: this function acquires a write lock on the level data.
     /// if you already have a read or write lock on level data, this will DEADLOCK
     pub fn set_game_rule<T: GameRuleValueType>(&self, rule: &GameRule<T>, value: T) -> bool {
+        let erased = GameRuleValue::new(value.clone());
         let updated = {
             let mut guard = self.level_data.write();
-            self.set_game_rule_with_guard(rule, value, &mut guard)
+            self.set_game_rule_with_guard(rule, value.clone(), &mut guard)
         };
-        if updated && rule.key() == ADVANCE_TIME.key() {
-            self.broadcast_time_sync();
+        if updated {
+            self.on_game_rule_updated(rule.key(), &erased);
+            self.propagate_game_rule_to_domain(rule.key(), &erased, |guard| {
+                self.set_game_rule_with_guard(rule, value.clone(), guard);
+            });
         }
         updated
     }
@@ -266,18 +279,81 @@ impl World {
             .set(rule, value, &REGISTRY.game_rules)
     }
 
-    /// Sets a type-erased value for a dynamically selected game rule.
+    /// Sets a type-erased value for a dynamically selected game rule, propagating it
+    /// across all sibling dimensions in the same domain and syncing client-observed rules.
     pub fn set_erased_game_rule(&self, rule: ErasedGameRuleRef, value: GameRuleValue) -> bool {
         let updated = self
             .level_data
             .write()
             .data_mut()
             .game_rules_values
-            .set_erased(rule, value, &REGISTRY.game_rules);
-        if updated && rule.key() == ADVANCE_TIME.key() {
-            self.broadcast_time_sync();
+            .set_erased(rule, value.clone(), &REGISTRY.game_rules);
+        if updated {
+            self.on_game_rule_updated(rule.key(), &value);
+            self.propagate_game_rule_to_domain(rule.key(), &value, |guard| {
+                guard
+                    .data_mut()
+                    .game_rules_values
+                    .set_erased(rule, value.clone(), &REGISTRY.game_rules);
+            });
         }
         updated
+    }
+
+    fn propagate_game_rule_to_domain(
+        &self,
+        key: &Identifier,
+        value: &GameRuleValue,
+        apply: impl Fn(&mut LevelDataManager),
+    ) {
+        let Some(server) = self.server() else {
+            return;
+        };
+        for sibling in server.worlds.worlds_in_domain(self.domain()) {
+            if sibling.key == self.key {
+                continue;
+            }
+            {
+                let mut guard = sibling.level_data.write();
+                apply(&mut guard);
+            }
+            sibling.on_game_rule_updated(key, value);
+        }
+    }
+
+    fn on_game_rule_updated(&self, key: &Identifier, value: &GameRuleValue) {
+        if key == ADVANCE_TIME.key() {
+            self.broadcast_time_sync();
+        } else if key == IMMEDIATE_RESPAWN.key()
+            && let Some(&enabled) = value.downcast_ref::<bool>()
+        {
+            self.broadcast_to_all(CGameEvent {
+                event: GameEventType::ImmediateRespawn,
+                data: if enabled { 1.0 } else { 0.0 },
+            });
+        } else if key == LIMITED_CRAFTING.key()
+            && let Some(&enabled) = value.downcast_ref::<bool>()
+        {
+            self.broadcast_to_all(CGameEvent {
+                event: GameEventType::LimitedCrafting,
+                data: if enabled { 1.0 } else { 0.0 },
+            });
+        } else if key == REDUCED_DEBUG_INFO.key()
+            && let Some(&enabled) = value.downcast_ref::<bool>()
+        {
+            let event = if enabled {
+                EntityStatus::ReducedDebugInfo
+            } else {
+                EntityStatus::FullDebugInfo
+            };
+            self.players.iter_players(|_, player| {
+                player.send_packet(CEntityEvent {
+                    entity_id: player.id(),
+                    event,
+                });
+                true
+            });
+        }
     }
 
     pub(super) fn advance_time_with_guard(&self, guard: &LevelDataManager) -> bool {

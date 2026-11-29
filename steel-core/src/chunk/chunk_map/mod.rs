@@ -5,7 +5,7 @@ use std::{
     io, mem,
     sync::{
         Arc, Weak,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -271,6 +271,12 @@ pub struct ChunkMap {
     generation_refill_stopped: AtomicBool,
     /// Whether the notify-driven refill loop has been started for this map.
     generation_refill_started: AtomicBool,
+    /// Persistent vanilla `Level.randValue` LCG state for uniform random block ticks.
+    random_tick_lcg: AtomicI32,
+    /// Whether `random_tick_lcg` and `weather_rng` have been initialized from world seed.
+    random_tick_lcg_seeded: AtomicBool,
+    /// Persistent deterministic PRNG state for per-chunk 1/48 precipitation rolls.
+    weather_rng: AtomicU64,
     /// Parent cancellation token for all generation tasks.
     /// Child tokens are created per-task; cancelling this cancels everything.
     pub cancel_token: CancellationToken,
@@ -414,6 +420,9 @@ impl ChunkMap {
             generation_refill_cancel_token: CancellationToken::new(),
             generation_refill_stopped: AtomicBool::new(false),
             generation_refill_started: AtomicBool::new(false),
+            random_tick_lcg: AtomicI32::new(0),
+            random_tick_lcg_seeded: AtomicBool::new(false),
+            weather_rng: AtomicU64::new(0),
             cancel_token: CancellationToken::new(),
         }
     }
@@ -1009,11 +1018,29 @@ impl ChunkMap {
                 )
                 .entered();
                 let start = Instant::now();
-                // Vanilla parity: seed the LCG from world seed + tick count so
-                // flint fixtures are deterministic (cactus_placement_on_supports expects
-                // age 0 at t6). Previously used runtime RNG which made that test flaky.
-                let seed = (world.seed() as i32).wrapping_add(tick_count as i32);
-                let mut random_positions = BlockRandomPositionGenerator::from_seed(seed);
+                // Vanilla parity: persist `Level.randValue` across ticks (initialized once
+                // from the world seed for determinism) instead of re-seeding linearly per tick,
+                // which starves upper-bit Y coordinates in `BlockRandomPositionGenerator`.
+                if !self.random_tick_lcg_seeded.swap(true, Ordering::AcqRel) {
+                    let world_seed = world.seed();
+                    self.random_tick_lcg
+                        .store(world_seed as i32, Ordering::Relaxed);
+                    let initial_weather = (world_seed as u64)
+                        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                        ^ 0xA076_1D64_78BD_642F;
+                    self.weather_rng.store(
+                        if initial_weather == 0 {
+                            0x9E37_79B9_7F4A_7C15
+                        } else {
+                            initial_weather
+                        },
+                        Ordering::Relaxed,
+                    );
+                }
+                let mut random_positions = BlockRandomPositionGenerator::from_seed(
+                    self.random_tick_lcg.load(Ordering::Relaxed),
+                );
+                let mut weather_state = self.weather_rng.load(Ordering::Relaxed);
                 let can_have_weather = world.can_have_weather();
                 for &index in &tickable_chunks.random_chunk_indices {
                     // Vanilla random chunk ticks use the entity-ticking range but only
@@ -1023,13 +1050,19 @@ impl ChunkMap {
                         // Precipitation samples the column height once per chunk with
                         // vanilla's 1/48 chance (`Level.random.nextInt(48) == 0`),
                         // independently of `random_tick_speed` and section block bits.
-                        if can_have_weather && random_positions.next_int(48) == 0 {
-                            let (x, _, z) = random_positions.next_local();
-                            let pos = tickable_chunk.pos;
-                            world.tick_precipitation_column(
-                                pos.0.x * 16 + x as i32,
-                                pos.0.y * 16 + z as i32,
-                            );
+                        if can_have_weather {
+                            weather_state ^= weather_state >> 12;
+                            weather_state ^= weather_state << 25;
+                            weather_state ^= weather_state >> 27;
+                            let roll = weather_state.wrapping_mul(0x2545_F491_4F6C_DD1D);
+                            if (roll >> 32) % 48 == 0 {
+                                let (x, _, z) = random_positions.next_local();
+                                let pos = tickable_chunk.pos;
+                                world.tick_precipitation_column(
+                                    pos.0.x * 16 + x as i32,
+                                    pos.0.y * 16 + z as i32,
+                                );
+                            }
                         }
                         if !tickable_chunk.randomly_ticking_sections.is_empty() {
                             chunk.tick_random_blocks(
@@ -1040,6 +1073,9 @@ impl ChunkMap {
                         }
                     }
                 }
+                self.random_tick_lcg
+                    .store(random_positions.state(), Ordering::Relaxed);
+                self.weather_rng.store(weather_state, Ordering::Relaxed);
                 timings.tick_chunks += start.elapsed();
             }
             timings.lookup_cache.merge(lookup_cache_scope.finish());

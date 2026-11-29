@@ -4,7 +4,7 @@ use super::{
     EntityMovementFlags, EntityMovementProgress, EntityPhysicsStateInput, EntityPistonMovement,
     EntityVerticalMovementStateUpdate, MAX_ENTITY_TAGS,
 };
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Weak, atomic::Ordering};
 
 use glam::DVec3;
 use steel_registry::{
@@ -48,12 +48,14 @@ fn assert_f64_close(left: f64, right: f64) {
 
 fn link_vehicle_and_passenger(vehicle: &SharedEntity, passenger: &SharedEntity) {
     passenger.base().relationships.lock().vehicle = Some(Arc::downgrade(vehicle));
+    passenger.base().has_vehicle.store(true, Ordering::Release);
     vehicle
         .base()
         .relationships
         .lock()
         .passengers
         .push(Arc::downgrade(passenger));
+    vehicle.base().has_passengers.store(true, Ordering::Release);
 }
 
 struct FallDamageTestEntity {
