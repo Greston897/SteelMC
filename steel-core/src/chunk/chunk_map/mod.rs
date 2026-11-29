@@ -1033,11 +1033,11 @@ impl ChunkMap {
                 // Block and fluid collection share the same post-`tick_time`
                 // timestamp even though block callbacks run between the phases.
                 let current_tick = world.game_time();
-                let sb_collect_start = profiler.as_ref().map(|_| Instant::now());
+                let block_collect_start = profiler.as_ref().map(|_| Instant::now());
                 let ready_block_ticks =
                     Self::collect_scheduled_block_ticks(world, &tickable_chunks, current_tick);
                 let block_tick_count = ready_block_ticks.len() as u64;
-                if let (Some(prof), Some(t0)) = (profiler.as_deref(), sb_collect_start) {
+                if let (Some(prof), Some(t0)) = (profiler.as_deref(), block_collect_start) {
                     prof.record_world_span(
                         MsptCategory::Chunk,
                         world_tag,
@@ -1048,9 +1048,9 @@ impl ChunkMap {
                         "Optimize sparse scheduled-block head scan when many chunks are ticking.",
                     );
                 }
-                let sb_exec_start = profiler.as_ref().map(|_| Instant::now());
+                let block_exec_start = profiler.as_ref().map(|_| Instant::now());
                 Self::execute_scheduled_block_ticks(world, ready_block_ticks);
-                if let (Some(prof), Some(t0)) = (profiler.as_deref(), sb_exec_start)
+                if let (Some(prof), Some(t0)) = (profiler.as_deref(), block_exec_start)
                     && block_tick_count > 0
                 {
                     prof.record_world_span(
@@ -1064,11 +1064,11 @@ impl ChunkMap {
                     );
                 }
 
-                let sf_collect_start = profiler.as_ref().map(|_| Instant::now());
+                let fluid_collect_start = profiler.as_ref().map(|_| Instant::now());
                 let ready_fluid_ticks =
                     Self::collect_scheduled_fluid_ticks(world, &tickable_chunks, current_tick);
                 let fluid_tick_count = ready_fluid_ticks.len() as u64;
-                if let (Some(prof), Some(t0)) = (profiler.as_deref(), sf_collect_start) {
+                if let (Some(prof), Some(t0)) = (profiler.as_deref(), fluid_collect_start) {
                     prof.record_world_span(
                         MsptCategory::Chunk,
                         world_tag,
@@ -1079,9 +1079,9 @@ impl ChunkMap {
                         "Optimize sparse scheduled-fluid head scan.",
                     );
                 }
-                let sf_exec_start = profiler.as_ref().map(|_| Instant::now());
+                let fluid_exec_start = profiler.as_ref().map(|_| Instant::now());
                 Self::execute_scheduled_fluid_ticks(world, ready_fluid_ticks);
-                if let (Some(prof), Some(t0)) = (profiler.as_deref(), sf_exec_start)
+                if let (Some(prof), Some(t0)) = (profiler.as_deref(), fluid_exec_start)
                     && fluid_tick_count > 0
                 {
                     prof.record_world_span(

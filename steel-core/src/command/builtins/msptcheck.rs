@@ -42,14 +42,12 @@ fn command() -> CommandNodeBuilder<CommandSource, SteelCommandRuntime> {
                 show_page(ctx, page, MsptSortBy::Avg)
             }),
         )
-        .then(
-            literal("page").then(
-                argument("page", ArgumentType::integer(1, MAX_PAGES)).executes(|ctx| {
-                    let page = ctx.integer("page")?;
-                    show_page(ctx, page, MsptSortBy::Avg)
-                }),
-            ),
-        )
+        .then(literal("page").then(
+            argument("page", ArgumentType::integer(1, MAX_PAGES)).executes(|ctx| {
+                let page = ctx.integer("page")?;
+                show_page(ctx, page, MsptSortBy::Avg)
+            }),
+        ))
         .then(
             literal("sort").then(
                 argument("metric", ArgumentType::word())

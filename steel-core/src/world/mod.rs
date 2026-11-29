@@ -1816,9 +1816,9 @@ impl World {
             // Vanilla runs the wandering trader spawner from `ServerLevel`'s
             // custom spawners, once per tick; its own 1200-tick schedule makes
             // the call cheap on the other 1199. Lightest+important first.
-            let wt_start = profiler.as_ref().map(|_| Instant::now());
+            let trader_start = profiler.as_ref().map(|_| Instant::now());
             self.tick_wandering_trader_spawner();
-            if let (Some(prof), Some(start)) = (profiler.as_deref(), wt_start) {
+            if let (Some(prof), Some(start)) = (profiler.as_deref(), trader_start) {
                 prof.record_world_span(
                     MsptCategory::Spawner,
                     world_tag,
@@ -1829,9 +1829,9 @@ impl World {
                     "Avoid scanning all entities/chunks on non-spawn ticks.",
                 );
             }
-            let ph_start = profiler.as_ref().map(|_| Instant::now());
+            let phantom_start = profiler.as_ref().map(|_| Instant::now());
             self.tick_phantom_spawner();
-            if let (Some(prof), Some(start)) = (profiler.as_deref(), ph_start) {
+            if let (Some(prof), Some(start)) = (profiler.as_deref(), phantom_start) {
                 prof.record_world_span(
                     MsptCategory::Spawner,
                     world_tag,
@@ -1842,9 +1842,9 @@ impl World {
                     "Short-circuit when no players are online or gamerule disables insomnia.",
                 );
             }
-            let pa_start = profiler.as_ref().map(|_| Instant::now());
+            let patrol_start = profiler.as_ref().map(|_| Instant::now());
             self.tick_patrol_spawner();
-            if let (Some(prof), Some(start)) = (profiler.as_deref(), pa_start) {
+            if let (Some(prof), Some(start)) = (profiler.as_deref(), patrol_start) {
                 prof.record_world_span(
                     MsptCategory::Spawner,
                     world_tag,
@@ -1855,9 +1855,9 @@ impl World {
                     "Avoid locking/scanning players when cooldown timer is active.",
                 );
             }
-            let dr_start = profiler.as_ref().map(|_| Instant::now());
+            let dragon_start = profiler.as_ref().map(|_| Instant::now());
             self.tick_dragon_fight();
-            if let (Some(prof), Some(start)) = (profiler.as_deref(), dr_start) {
+            if let (Some(prof), Some(start)) = (profiler.as_deref(), dragon_start) {
                 prof.record_world_span(
                     MsptCategory::Spawner,
                     world_tag,

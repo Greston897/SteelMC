@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 
 use glam::DVec3;
 use steel_protocol::packet_traits::{CompressionInfo, EncodedPacket};
-use steel_registry::blocks::block_state_ext::BlockStateExt as _;
 use steel_registry::entity_type::EntityTypeRef;
 use steel_registry::packets::play::C_SYSTEM_CHAT;
 use steel_registry::vanilla_game_rules::RANDOM_TICK_SPEED;
@@ -23,9 +22,7 @@ use text_components::content::Content;
 use text_components::interactivity::ClickEvent;
 use tokio::runtime::{Builder, Runtime};
 
-use super::{
-    MAX_CLIPBOARD_REPORT_BYTES, MAX_TOP_ENTRIES, MsptCategory, MsptProfiler, MsptSortBy,
-};
+use super::{MAX_CLIPBOARD_REPORT_BYTES, MAX_TOP_ENTRIES, MsptCategory, MsptProfiler, MsptSortBy};
 use crate::bootstrap::init_globals;
 use crate::chunk::Chunk;
 use crate::chunk::chunk_holder::{ChunkHolder, TickingReadiness};
@@ -121,9 +118,15 @@ fn emit_ci_report_section(section_title: &str, body: &str) {
         && !path.is_empty()
         && let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path)
     {
-        let _ = writeln!(file, "\n============================================================");
+        let _ = writeln!(
+            file,
+            "\n============================================================"
+        );
         let _ = writeln!(file, "SCENARIO: {section_title}");
-        let _ = writeln!(file, "============================================================");
+        let _ = writeln!(
+            file,
+            "============================================================"
+        );
         let _ = writeln!(file, "{body}");
     }
     eprintln!("\n=== MSPT PROBE: {section_title} ===\n{body}");
@@ -431,14 +434,24 @@ fn msptcheck_command_pagination_sort_and_clipboard_export() {
     let dump_comp = decode_last_system_chat(&packets);
     let mut dump_clicks = Vec::new();
     collect_click_events(&dump_comp, &mut dump_clicks);
-    assert!(dump_clicks.iter().any(|c| matches!(c, ClickEvent::CopyToClipboard { .. })));
+    assert!(
+        dump_clicks
+            .iter()
+            .any(|c| matches!(c, ClickEvent::CopyToClipboard { .. }))
+    );
 
     run_command_for_source(&server, source.clone(), "msptcheck off");
     assert!(!server.mspt_profiler.is_enabled());
     run_command_for_source(&server, source.clone(), "msptcheck on");
     assert!(server.mspt_profiler.is_enabled());
     run_command_for_source(&server, source, "msptcheck reset");
-    assert_eq!(server.mspt_profiler.snapshot(MsptSortBy::Avg, 10).sampled_ticks, 0);
+    assert_eq!(
+        server
+            .mspt_profiler
+            .snapshot(MsptSortBy::Avg, 10)
+            .sampled_ticks,
+        0
+    );
 }
 
 #[test]
@@ -599,7 +612,8 @@ fn mspt_probe_real_mixed_server_workload_top_100() {
         .entity_tracker()
         .update_player(&player, &view, |_| true);
 
-    let workers = WorldTickWorkers::new(&server.worlds).expect("world tick workers should start");
+    let workers =
+        WorldTickWorkers::spawn(server.worlds.values()).expect("world tick workers should start");
 
     // Warmup 2 ticks, then reset profiler for clean steady-state measurement.
     runtime.block_on(async {
@@ -746,7 +760,8 @@ fn mspt_probe_entity_crowd_collision_and_ai() {
         .entity_tracker()
         .update_player(&player, &view, |_| true);
 
-    let workers = WorldTickWorkers::new(&server.worlds).expect("world tick workers should start");
+    let workers =
+        WorldTickWorkers::spawn(server.worlds.values()).expect("world tick workers should start");
     server.mspt_profiler.reset();
     let ticks = stress_ticks(60, 5);
     runtime.block_on(async {
@@ -787,8 +802,8 @@ fn mspt_probe_chunk_random_ticks_fluids_and_block_entities() {
 
     // Dense grid of ticking block entities (hoppers, furnaces, smokers, blast furnaces, beacons).
     let mut be_count = 0usize;
-    for x in (-24..=24).step_by(6) {
-        for z in (-24..=24).step_by(6) {
+    for x in (-24i32..=24).step_by(6) {
+        for z in (-24i32..=24).step_by(6) {
             let block = match (x + z).rem_euclid(5) {
                 0 => &vanilla_blocks::HOPPER,
                 1 => &vanilla_blocks::FURNACE,
@@ -821,7 +836,8 @@ fn mspt_probe_chunk_random_ticks_fluids_and_block_entities() {
         }
     }
 
-    let workers = WorldTickWorkers::new(&server.worlds).expect("world tick workers should start");
+    let workers =
+        WorldTickWorkers::spawn(server.worlds.values()).expect("world tick workers should start");
     server.mspt_profiler.reset();
     let ticks = stress_ticks(60, 5);
     runtime.block_on(async {
@@ -853,7 +869,8 @@ fn mspt_probe_chunk_random_ticks_fluids_and_block_entities() {
 #[test]
 fn mspt_probe_idle_dimensions_baseline() {
     let (runtime, server, _overworld, _nether, _end) = build_three_dimension_server();
-    let workers = WorldTickWorkers::new(&server.worlds).expect("world tick workers should start");
+    let workers =
+        WorldTickWorkers::spawn(server.worlds.values()).expect("world tick workers should start");
     server.mspt_profiler.reset();
 
     let ticks = stress_ticks(120, 20);

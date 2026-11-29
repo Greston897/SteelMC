@@ -738,11 +738,7 @@ impl MsptProfiler {
     }
 }
 
-fn compare_entries(
-    a: &MsptProcessStats,
-    b: &MsptProcessStats,
-    sort_by: MsptSortBy,
-) -> CmpOrdering {
+fn compare_entries(a: &MsptProcessStats, b: &MsptProcessStats, sort_by: MsptSortBy) -> CmpOrdering {
     let primary = match sort_by {
         MsptSortBy::Avg => b.avg_ms_per_tick.total_cmp(&a.avg_ms_per_tick),
         MsptSortBy::Max => b.max_tick_ms.total_cmp(&a.max_tick_ms),

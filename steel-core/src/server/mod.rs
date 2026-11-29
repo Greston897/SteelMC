@@ -696,8 +696,8 @@ impl Server {
         worlds.sort_by(|a, b| a.0.cmp(&b.0));
         mspt_profiler::MsptServerContext {
             online_players: self.online_players.len(),
-            is_overloaded: self.is_overloaded.load(Ordering::Relaxed),
-            overload_ticks: self.overload_tick_count.load(Ordering::Relaxed),
+            is_overloaded: self.is_overloaded.load(Relaxed),
+            overload_ticks: self.overload_tick_count.load(Relaxed),
             worlds,
         }
     }
