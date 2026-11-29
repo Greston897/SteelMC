@@ -1011,7 +1011,7 @@ mod tests {
 
         let (added, removed, current) = fight.sync_boss_bar_viewers(true, &[p1, p2]);
         assert_eq!(added, vec![p1, p2]);
-        assert_eq!(removed, Vec::new());
+        assert_eq!(removed, Vec::<Uuid>::new());
         assert_eq!(current.len(), 2);
 
         // Progress reports once, then skips duplicate broadcasts until changed.
@@ -1020,7 +1020,7 @@ mod tests {
 
         // Leaving the radius removes only the departed player.
         let (added, removed, current) = fight.sync_boss_bar_viewers(true, &[p1]);
-        assert_eq!(added, Vec::new());
+        assert_eq!(added, Vec::<Uuid>::new());
         assert_eq!(removed, vec![p2]);
         assert_eq!(current, vec![p1]);
 

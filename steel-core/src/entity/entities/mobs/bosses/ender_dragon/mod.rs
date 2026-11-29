@@ -669,6 +669,7 @@ impl EnderDragonEntity {
     /// unloaded chunks beyond the `-8..=8` dragon chunk ticket or vanishes out of
     /// client tracking range.
     fn enforce_arena_bounds(&self, phase: DragonPhase, podium: BlockPos) {
+        const HARD_RADIUS: f64 = 112.0;
         if matches!(phase, DragonPhase::Dying | DragonPhase::Hovering) || phase.is_sitting() {
             return;
         }
@@ -691,7 +692,6 @@ impl EnderDragonEntity {
             .state_for(DragonPhase::HoldingPattern)
             .target_location = Some(return_target);
 
-        const HARD_RADIUS: f64 = 112.0;
         if horizontal_sqr > HARD_RADIUS * HARD_RADIUS {
             let inward = (return_target - position).normalize_or_zero();
             Entity::set_velocity(self, inward * 1.2);

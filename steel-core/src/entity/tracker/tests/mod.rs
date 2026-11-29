@@ -160,6 +160,7 @@ fn track_entity_for_player(tracker: &EntityTracker, entity: &SharedEntity, playe
         had_passengers: AtomicBool::new(!initial_passengers.is_empty()),
         last_passenger_ids: SyncMutex::new(initial_passengers),
         is_leashable: entity.as_leashable().is_some(),
+        boss_bar_uuid: None,
         last_leash_holder_id: SyncMutex::new(leash_holder_id(entity.as_ref())),
         tracking_range: EntityTrackingRange::from_client_chunk_range(
             entity.entity_type().client_tracking_range,
