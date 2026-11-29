@@ -1838,7 +1838,7 @@ impl EntityBase {
     /// Advances vanilla server-side fire tick state while evaluating `fire_immune`
     /// only when the entity is actually burning (`remaining_fire_ticks > 0`).
     pub(crate) fn advance_fire_tick_lazy(&self, fire_immune: impl FnOnce() -> bool) -> bool {
-        let mut state = self.state.lock();
+        let state = self.state.lock();
         if state.fire_freeze.remaining_fire_ticks <= 0 {
             return false;
         }

@@ -810,8 +810,9 @@ impl ChunkMap {
             for (section_index, changed_positions) in changes_by_section {
                 let section_y = min_y / 16 + section_index as i32;
                 let section_pos = SectionPos::new(chunk_pos.0.x, section_y, chunk_pos.0.y);
-                let section =
-                    full_chunk.and_then(|chunk| chunk.sections().sections.get(section_index));
+                let section = full_chunk
+                    .as_ref()
+                    .and_then(|chunk| chunk.sections().sections.get(section_index));
 
                 if changed_positions.len() == 1 {
                     // Single block change - use CBlockUpdate
