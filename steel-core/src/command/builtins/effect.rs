@@ -123,7 +123,7 @@ fn give_infinite(context: &SteelCommandContext<CommandSource>) -> Result<i32, Co
     apply(context, effect, INFINITE_DURATION, amplifier, hide)
 }
 
-fn command_error(message: &str) -> CommandSyntaxError {
+fn command_error(message: &'static str) -> CommandSyntaxError {
     CommandSyntaxError::dynamic(message)
 }
 
