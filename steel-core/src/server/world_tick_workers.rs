@@ -88,11 +88,6 @@ pub(super) enum WorldTickWorkerError {
     MissingResponse { world: Arc<str> },
 }
 
-enum WorldTickSlot {
-    Dispatched(oneshot::Receiver<WorldGameTickTimings>),
-    Inline(WorldGameTickTimings),
-}
-
 pub(super) struct WorldTickWorkers {
     workers: Vec<WorldTickWorker>,
 }
@@ -116,16 +111,16 @@ impl WorldTickWorkers {
         // dimensions (no players, no chunks, no ticking entities) tick inline to
         // avoid waking sleeping OS threads 20 times per second for microsecond
         // no-op ticks.
-        let mut slots = Vec::with_capacity(self.workers.len());
+        let mut results = Vec::with_capacity(self.workers.len());
+        results.resize_with(self.workers.len(), || None);
+        let mut dispatched = Vec::new();
         let mut inline_indices = Vec::new();
         for (index, worker) in self.workers.iter().enumerate() {
             if worker.world.is_idle_for_inline_tick() {
                 inline_indices.push(index);
-                slots.push(None);
             } else {
-                slots.push(Some(WorldTickSlot::Dispatched(
-                    worker.start_tick(tick_count, runs_normally)?,
-                )));
+                let response = worker.start_tick(tick_count, runs_normally)?;
+                dispatched.push((index, response));
             }
         }
 
@@ -135,26 +130,26 @@ impl WorldTickWorkers {
             let timings = self.workers[index]
                 .world
                 .tick_game(tick_count, runs_normally);
-            slots[index] = Some(WorldTickSlot::Inline(timings));
+            results[index] = Some(timings);
         }
 
-        let mut timings = Vec::with_capacity(slots.len());
-        for (worker, slot) in self.workers.iter().zip(slots) {
-            match slot {
-                Some(WorldTickSlot::Inline(inline_timings)) => timings.push(inline_timings),
-                Some(WorldTickSlot::Dispatched(response)) => timings.push(
-                    response
-                        .await
-                        .map_err(|_| WorldTickWorkerError::MissingResponse {
-                            world: Arc::clone(&worker.world_key),
-                        })?,
-                ),
-                None => {
-                    return Err(WorldTickWorkerError::MissingResponse {
-                        world: Arc::clone(&worker.world_key),
-                    });
-                }
-            }
+        for (index, response) in dispatched {
+            let timings = response
+                .await
+                .map_err(|_| WorldTickWorkerError::MissingResponse {
+                    world: Arc::clone(&self.workers[index].world_key),
+                })?;
+            results[index] = Some(timings);
+        }
+
+        let mut timings = Vec::with_capacity(results.len());
+        for (worker, entry) in self.workers.iter().zip(results) {
+            let Some(world_timings) = entry else {
+                return Err(WorldTickWorkerError::MissingResponse {
+                    world: Arc::clone(&worker.world_key),
+                });
+            };
+            timings.push(world_timings);
         }
         Ok(timings)
     }

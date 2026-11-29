@@ -309,6 +309,19 @@ impl ChunkSchedulingCoordinator {
             .store(storage.keeps_dimension_active(), Ordering::Release);
     }
 
+    fn record_storage_changes(
+        &self,
+        ingress: &mut TicketOperationIngress,
+        changes: SourceProjectionChanges,
+    ) {
+        let has_updates = !changes.is_empty();
+        ingress.record_changes(changes);
+        self.sync_storage_flags(&ingress.storage);
+        if has_updates {
+            self.has_pending_updates.store(true, Ordering::Release);
+        }
+    }
+
     /// Returns whether any live ticket keeps this dimension active.
     ///
     /// Vanilla's `MinecraftServer.tickChildren` skips the idle check for a
@@ -457,34 +470,19 @@ impl ChunkSchedulingCoordinator {
     pub(crate) fn add_or_refresh_portal_ticket(&self, pos: ChunkPos) {
         let mut ingress = self.ticket_ingress.lock();
         let changes = ingress.storage.add_or_refresh_portal_ticket(pos);
-        let changed = !changes.is_empty();
-        ingress.record_changes(changes);
-        self.sync_storage_flags(&ingress.storage);
-        if changed {
-            self.has_pending_updates.store(true, Ordering::Release);
-        }
+        self.record_storage_changes(&mut ingress, changes);
     }
 
     pub(crate) fn add_or_refresh_dragon_ticket(&self, pos: ChunkPos) {
         let mut ingress = self.ticket_ingress.lock();
         let changes = ingress.storage.add_or_refresh_dragon_ticket(pos);
-        let changed = !changes.is_empty();
-        ingress.record_changes(changes);
-        self.sync_storage_flags(&ingress.storage);
-        if changed {
-            self.has_pending_updates.store(true, Ordering::Release);
-        }
+        self.record_storage_changes(&mut ingress, changes);
     }
 
     pub(crate) fn remove_dragon_ticket(&self, pos: ChunkPos) {
         let mut ingress = self.ticket_ingress.lock();
         let changes = ingress.storage.remove_dragon_ticket(pos);
-        let changed = !changes.is_empty();
-        ingress.record_changes(changes);
-        self.sync_storage_flags(&ingress.storage);
-        if changed {
-            self.has_pending_updates.store(true, Ordering::Release);
-        }
+        self.record_storage_changes(&mut ingress, changes);
     }
 
     #[must_use]
@@ -501,12 +499,7 @@ impl ChunkSchedulingCoordinator {
     pub(crate) fn add_forced_ticket(&self, pos: ChunkPos) {
         let mut ingress = self.ticket_ingress.lock();
         let changes = ingress.storage.add_forced_ticket(pos);
-        let changed = !changes.is_empty();
-        ingress.record_changes(changes);
-        self.sync_storage_flags(&ingress.storage);
-        if changed {
-            self.has_pending_updates.store(true, Ordering::Release);
-        }
+        self.record_storage_changes(&mut ingress, changes);
     }
 
     /// Removes `pos` from the force-loaded set. Returns whether it was there.
@@ -516,24 +509,14 @@ impl ChunkSchedulingCoordinator {
     pub(crate) fn remove_forced_ticket(&self, pos: ChunkPos) -> bool {
         let mut ingress = self.ticket_ingress.lock();
         let (removed, changes) = ingress.storage.remove_forced_ticket_with_changes(pos);
-        let changed = !changes.is_empty();
-        ingress.record_changes(changes);
-        self.sync_storage_flags(&ingress.storage);
-        if changed {
-            self.has_pending_updates.store(true, Ordering::Release);
-        }
+        self.record_storage_changes(&mut ingress, changes);
         removed
     }
 
     pub(crate) fn add_or_refresh_ender_pearl_ticket(&self, pos: ChunkPos) {
         let mut ingress = self.ticket_ingress.lock();
         let changes = ingress.storage.add_or_refresh_ender_pearl_ticket(pos);
-        let changed = !changes.is_empty();
-        ingress.record_changes(changes);
-        self.sync_storage_flags(&ingress.storage);
-        if changed {
-            self.has_pending_updates.store(true, Ordering::Release);
-        }
+        self.record_storage_changes(&mut ingress, changes);
     }
 
     #[must_use]
@@ -550,12 +533,7 @@ impl ChunkSchedulingCoordinator {
         }
         let mut ingress = self.ticket_ingress.lock();
         let changes = ingress.storage.tick_timed_tickets(expirations);
-        let changed = !changes.is_empty();
-        ingress.record_changes(changes);
-        self.sync_storage_flags(&ingress.storage);
-        if changed {
-            self.has_pending_updates.store(true, Ordering::Release);
-        }
+        self.record_storage_changes(&mut ingress, changes);
     }
 
     #[must_use]
@@ -820,8 +798,8 @@ mod tests {
         // Quiescent pass uses the lock-free fast path and produces no changes.
         let idle =
             coordinator.run_all_updates(TEST_VIEW_DISTANCE_CHUNKS, TEST_SIMULATION_DISTANCE_CHUNKS);
-        assert!(idle.load_changes.is_empty());
-        assert!(idle.simulation_changes.is_empty());
+        assert_eq!(idle.load_changes, []);
+        assert_eq!(idle.simulation_changes, []);
         coordinator.recycle_update_batch(idle);
 
         assert!(coordinator.remove_forced_ticket(pos));
@@ -829,7 +807,11 @@ mod tests {
         let removed =
             coordinator.run_all_updates(TEST_VIEW_DISTANCE_CHUNKS, TEST_SIMULATION_DISTANCE_CHUNKS);
         assert!(has_load_change(&removed.load_changes, pos, None));
-        assert!(has_simulation_change(&removed.simulation_changes, pos, None));
+        assert!(has_simulation_change(
+            &removed.simulation_changes,
+            pos,
+            None
+        ));
         assert_eq!(coordinator.simulation_level(pos), None);
     }
 }

@@ -787,10 +787,8 @@ impl Server {
 
             if prepared.len() == 1 || encoding_pool.current_num_threads() <= 1 {
                 // MSPT/RAM имба: пре-резерв 64 чанка — до 90% хитрейта encode_batch, 0 realloc на вид дистансе 10
-                let mut encode_cache = rustc_hash::FxHashMap::with_capacity_and_hasher(
-                    64,
-                    rustc_hash::FxBuildHasher,
-                );
+                let mut encode_cache =
+                    rustc_hash::FxHashMap::with_capacity_and_hasher(64, rustc_hash::FxBuildHasher);
                 for (player, batch) in &prepared {
                     Self::encode_and_commit_chunks_for_player(
                         player,

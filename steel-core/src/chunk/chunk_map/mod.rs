@@ -506,7 +506,9 @@ impl ChunkMap {
             && !self.scheduling.has_timed_tickets()
             && !self.has_pending_light_updates.load(Ordering::Acquire)
             && !self.has_chunks_to_broadcast.load(Ordering::Acquire)
-            && !self.has_finalized_block_entity_unloads.load(Ordering::Acquire)
+            && !self
+                .has_finalized_block_entity_unloads
+                .load(Ordering::Acquire)
             && !self.has_pending_generation_tasks.load(Ordering::Acquire)
     }
 

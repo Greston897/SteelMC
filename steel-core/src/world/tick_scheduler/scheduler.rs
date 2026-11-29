@@ -191,8 +191,12 @@ impl WorldTickScheduler {
             .first()
             .map_or(i64::MAX, |(trigger_tick, _)| *trigger_tick);
         match kind {
-            TickKind::Block => self.next_block_deadline.store(next, AtomicOrdering::Release),
-            TickKind::Fluid => self.next_fluid_deadline.store(next, AtomicOrdering::Release),
+            TickKind::Block => self
+                .next_block_deadline
+                .store(next, AtomicOrdering::Release),
+            TickKind::Fluid => self
+                .next_fluid_deadline
+                .store(next, AtomicOrdering::Release),
         }
     }
 
