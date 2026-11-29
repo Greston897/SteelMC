@@ -748,7 +748,7 @@ mod tests {
         ));
         wither.begin_spawn_phase();
         wither.set_velocity(DVec3::new(1.0, 2.0, -1.0));
-        let shared: SharedEntity = Arc::clone(&wither);
+        let shared: SharedEntity = Arc::clone(&wither) as SharedEntity;
 
         let _ = LivingEntity::ai_step(wither.as_ref(), &shared);
 

@@ -1021,21 +1021,7 @@ impl ChunkMap {
                 // Vanilla parity: persist `Level.randValue` across ticks (initialized once
                 // from the world seed for determinism) instead of re-seeding linearly per tick,
                 // which starves upper-bit Y coordinates in `BlockRandomPositionGenerator`.
-                if !self.random_tick_lcg_seeded.swap(true, Ordering::AcqRel) {
-                    let world_seed = world.seed();
-                    self.random_tick_lcg
-                        .store(world_seed as i32, Ordering::Relaxed);
-                    let mixed = (world_seed as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-                    let initial_weather = mixed ^ 0xA076_1D64_78BD_642F;
-                    self.weather_rng.store(
-                        if initial_weather == 0 {
-                            0x9E37_79B9_7F4A_7C15
-                        } else {
-                            initial_weather
-                        },
-                        Ordering::Relaxed,
-                    );
-                }
+                self.ensure_random_tick_rng_seeded(world.seed());
                 let mut random_positions = BlockRandomPositionGenerator::from_seed(
                     self.random_tick_lcg.load(Ordering::Relaxed),
                 );
@@ -1049,19 +1035,13 @@ impl ChunkMap {
                         // Precipitation samples the column height once per chunk with
                         // vanilla's 1/48 chance (`Level.random.nextInt(48) == 0`),
                         // independently of `random_tick_speed` and section block bits.
-                        if can_have_weather {
-                            weather_state ^= weather_state >> 12;
-                            weather_state ^= weather_state << 25;
-                            weather_state ^= weather_state >> 27;
-                            let roll = weather_state.wrapping_mul(0x2545_F491_4F6C_DD1D);
-                            if (roll >> 32) % 48 == 0 {
-                                let (x, _, z) = random_positions.next_local();
-                                let pos = tickable_chunk.pos;
-                                world.tick_precipitation_column(
-                                    pos.0.x * 16 + x as i32,
-                                    pos.0.y * 16 + z as i32,
-                                );
-                            }
+                        if can_have_weather && Self::next_weather_roll(&mut weather_state) {
+                            let (x, _, z) = random_positions.next_local();
+                            let pos = tickable_chunk.pos;
+                            world.tick_precipitation_column(
+                                pos.0.x * 16 + x as i32,
+                                pos.0.y * 16 + z as i32,
+                            );
                         }
                         if !tickable_chunk.randomly_ticking_sections.is_empty() {
                             chunk.tick_random_blocks(
@@ -1095,6 +1075,32 @@ impl ChunkMap {
         }
 
         timings
+    }
+
+    fn ensure_random_tick_rng_seeded(&self, world_seed: i64) {
+        if self.random_tick_lcg_seeded.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.random_tick_lcg
+            .store(world_seed as i32, Ordering::Relaxed);
+        let mixed = (world_seed as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let initial_weather = mixed ^ 0xA076_1D64_78BD_642F;
+        self.weather_rng.store(
+            if initial_weather == 0 {
+                0x9E37_79B9_7F4A_7C15
+            } else {
+                initial_weather
+            },
+            Ordering::Relaxed,
+        );
+    }
+
+    const fn next_weather_roll(state: &mut u64) -> bool {
+        *state ^= *state >> 12;
+        *state ^= *state << 25;
+        *state ^= *state >> 27;
+        let roll = state.wrapping_mul(0x2545_F491_4F6C_DD1D);
+        (roll >> 32).is_multiple_of(48)
     }
 
     /// Runs the chunk-source phase outside a live game tick.

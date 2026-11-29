@@ -246,7 +246,7 @@ mod tests {
     fn creative_placement_does_not_consume_end_crystal() {
         let (fixture, player, pos) = base_fixture("crystal_creative", &vanilla_blocks::OBSIDIAN);
         let world = &fixture.world;
-        assert!(player.change_game_mode_state(GameType::Creative));
+        assert!(player.set_game_mode(GameType::Creative));
 
         let mut context = place_context(world, &player, pos);
         assert_eq!(
