@@ -14,7 +14,7 @@ impl ItemBehavior for NameTagItem {
     fn interact_living_entity(
         &self,
         stack: &mut ItemStack,
-        _player: &Player,
+        player: &Player,
         target: &dyn LivingEntity,
         _hand: InteractionHand,
     ) -> InteractionResult {
@@ -26,7 +26,7 @@ impl ItemBehavior for NameTagItem {
                 if let Some(mob) = target.as_mob() {
                     mob.set_persistence_required();
                 }
-                stack.shrink_one();
+                stack.consume_one(player.has_infinite_materials());
             }
             InteractionResult::Success
         } else {

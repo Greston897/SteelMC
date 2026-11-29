@@ -48,6 +48,25 @@ use crate::world::World;
 
 /// Vanilla `DragonStrafePlayerPhase.FIREBALL_CHARGE_AMOUNT`.
 pub const FIREBALL_CHARGE_AMOUNT: i32 = 5;
+
+/// Maximum horizontal distance from the exit podium within which the Ender
+/// Dragon actively pursues or charges players (keeps the dragon over the main
+/// End island and safely inside the `-8..=8` loaded dragon arena chunks).
+pub const ARENA_MAX_HORIZONTAL_RADIUS: f64 = 96.0;
+
+/// Returns whether `point` lies inside the Ender Dragon's main-island arena
+/// bounds around `podium` (within 96 blocks horizontally and combat altitude).
+#[must_use]
+pub fn is_within_arena_bounds(podium: BlockPos, point: DVec3) -> bool {
+    let dx = point.x - (f64::from(podium.x()) + 0.5);
+    let dz = point.z - (f64::from(podium.z()) + 0.5);
+    let horizontal_sqr = dx * dx + dz * dz;
+    let min_y = f64::from(podium.y()) - 24.0;
+    let max_y = f64::from(podium.y()) + 52.0;
+    horizontal_sqr <= ARENA_MAX_HORIZONTAL_RADIUS * ARENA_MAX_HORIZONTAL_RADIUS
+        && point.y >= min_y
+        && point.y <= max_y
+}
 /// Vanilla `DragonSittingFlamingPhase.FLAME_DURATION`.
 pub const FLAME_DURATION: i32 = 200;
 /// Vanilla `DragonSittingFlamingPhase.SITTING_FLAME_ATTACKS_COUNT`.
@@ -200,15 +219,19 @@ pub fn scanning_player(
     nearest_player_to(dragon, world, &conditions, position)
 }
 
-/// Vanilla `DragonSittingScanningPhase.CHARGE_TARGETING`: combat targeting within
-/// 150 blocks, no vertical restriction.
+/// Vanilla `DragonSittingScanningPhase.CHARGE_TARGETING`: combat targeting
+/// restricted to players inside the main End island arena so the dragon never
+/// launches off into the void or unloaded chunks.
 #[must_use]
 pub fn charging_player(
     dragon: &EnderDragonEntity,
     world: &World,
     position: DVec3,
+    podium: BlockPos,
 ) -> Option<Arc<Player>> {
-    let conditions = TargetingConditions::for_combat().range(SITTING_CHARGE_VIEW_RANGE);
+    let conditions = TargetingConditions::for_combat()
+        .range(SITTING_CHARGE_VIEW_RANGE)
+        .selector(move |target, _world| is_within_arena_bounds(podium, target.position()));
     nearest_player_to(dragon, world, &conditions, position)
 }
 
@@ -494,10 +517,7 @@ fn tick_strafe_player(
         && target
             .as_player()
             .is_none_or(|player| !player.abilities.lock().invulnerable)
-        && ctx
-            .podium_location
-            .dist_to_center_sqr(Entity::position(target.as_ref()))
-            <= 150.0 * 150.0;
+        && is_within_arena_bounds(ctx.podium_location, Entity::position(target.as_ref()));
     if !target_valid {
         manager.current_state_mut().attack_target = None;
         manager.set_phase(DragonPhase::HoldingPattern);
@@ -962,6 +982,10 @@ fn tick_charging_player(manager: &mut DragonPhaseManager, ctx: &PhaseContext<'_>
         manager.set_phase(DragonPhase::HoldingPattern);
         return;
     };
+    if !is_within_arena_bounds(ctx.podium_location, target) {
+        manager.set_phase(DragonPhase::HoldingPattern);
+        return;
+    }
 
     let time_since_charge = manager.current_state().time_since_charge;
     if time_since_charge > 0 {
@@ -1108,6 +1132,10 @@ pub fn on_crystal_destroyed(
         || player
             .as_player()
             .is_some_and(|p| p.abilities.lock().invulnerable)
+        || !is_within_arena_bounds(
+            dragon.podium_location(world),
+            Entity::position(player.as_ref()),
+        )
     {
         return;
     }
@@ -1181,5 +1209,22 @@ mod tests {
                 assert!((vector.length() - 1.0).abs() < 1.0e-6, "{phase:?} {yaw}");
             }
         }
+    }
+
+    #[test]
+    fn arena_bounds_keep_dragon_targets_over_the_main_island() {
+        let podium = BlockPos::new(0, 64, 0);
+        // Inside main island & combat altitude (pillars up to Y = 103).
+        assert!(is_within_arena_bounds(podium, DVec3::new(0.5, 64.0, 0.5)));
+        assert!(is_within_arena_bounds(podium, DVec3::new(60.0, 108.0, 0.0)));
+        assert!(is_within_arena_bounds(podium, DVec3::new(90.0, 80.0, 0.0)));
+        // Outside horizontal leash (e.g. obsidian spawn platform at x = 100 or void).
+        let spawn_platform = DVec3::new(100.5, 64.0, 0.5);
+        let distant_void = DVec3::new(140.0, 70.0, 0.0);
+        assert!(!is_within_arena_bounds(podium, spawn_platform));
+        assert!(!is_within_arena_bounds(podium, distant_void));
+        // Outside vertical combat envelope (far sky or deep void).
+        assert!(!is_within_arena_bounds(podium, DVec3::new(0.5, 130.0, 0.5)));
+        assert!(!is_within_arena_bounds(podium, DVec3::new(0.5, 30.0, 0.5)));
     }
 }

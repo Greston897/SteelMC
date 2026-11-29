@@ -40,7 +40,7 @@ use crate::enchantment_helper::is_immune_to_damage;
 use crate::entity::MobEffectInstance;
 use crate::entity::RemovalReason::Discarded;
 use crate::entity::ai::goal::{
-    FloatGoal, HurtByTargetGoal, LookAtPlayerGoal, MeleeAttackGoal, NearestAttackableTargetGoal,
+    FloatGoal, HurtByTargetGoal, LookAtPlayerGoal, NearestAttackableTargetGoal,
     RandomLookAroundGoal, RangedAttackGoal, WaterAvoidingRandomStrollGoal,
 };
 use crate::entity::damage::DamageSource;
@@ -113,7 +113,6 @@ impl WitherBossEntity {
             let mut goal_selector = mob_base.goal_selector().lock();
             goal_selector.add_goal(0, FloatGoal::new(&mob_base));
             goal_selector.add_goal(2, RangedAttackGoal::new(1.0, 40, 20.0));
-            goal_selector.add_goal(4, MeleeAttackGoal::new(1.0, true));
             goal_selector.add_goal(7, WaterAvoidingRandomStrollGoal::new(1.0));
             goal_selector.add_goal(8, LookAtPlayerGoal::new(8.0));
             goal_selector.add_goal(9, RandomLookAroundGoal::new());
@@ -287,10 +286,9 @@ impl WitherBossEntity {
                 if target_id > 0 {
                     continue;
                 }
-                let targets: Vec<_> = world
-                    .get_entities_in_aabb(&self.bounding_box().inflate_xyz(20.0, 8.0, 20.0))
-                    .into_iter()
-                    .filter(|target| {
+                let targets = world.get_entities_in_aabb_matching(
+                    &self.bounding_box().inflate_xyz(20.0, 8.0, 20.0),
+                    |target| {
                         target.id() != self.id()
                             && target
                                 .as_living_entity()
@@ -298,9 +296,9 @@ impl WitherBossEntity {
                             && !steel_registry::REGISTRY
                                 .entity_types
                                 .is_in_tag(target.entity_type(), &EntityTypeTag::WITHER_FRIENDS)
-                            && self.has_line_of_sight(target.as_ref())
-                    })
-                    .collect();
+                            && self.has_line_of_sight(target)
+                    },
+                );
                 if !targets.is_empty() {
                     self.set_head_target(
                         side + 1,

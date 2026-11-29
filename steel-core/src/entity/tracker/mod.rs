@@ -21,6 +21,7 @@ use steel_registry::entity_data::DataValue;
 use steel_registry::{RegistryEntry, vanilla_entities};
 use steel_utils::ChunkPos;
 use steel_utils::locks::{SyncMutex, SyncRwLock};
+use uuid::Uuid;
 
 use crate::chunk::player_chunk_view::PlayerChunkView;
 use crate::entity::entities::mobs::bosses::WitherBossEntity;
@@ -80,6 +81,9 @@ struct TrackedEntity {
     had_passengers: AtomicBool,
     /// Whether this entity implements [`Leashable`].
     is_leashable: bool,
+    /// Boss-bar UUID for tracker-scoped bosses (such as the Wither) so despawn
+    /// always removes the bar even if the entity `Weak` handle has already dropped.
+    boss_bar_uuid: Option<Uuid>,
     /// Last leash holder id sent to tracking clients.
     last_leash_holder_id: SyncMutex<Option<i32>>,
     /// Vanilla client tracking range converted to blocks.
@@ -176,6 +180,11 @@ impl EntityTracker {
         let initial_passenger_ids = self.direct_tracked_passenger_ids(entity.as_ref());
         let had_passengers = AtomicBool::new(!initial_passenger_ids.is_empty());
         let is_leashable = entity.as_leashable().is_some();
+        let boss_bar_uuid = if entity.entity_type() == &vanilla_entities::WITHER {
+            Some(entity.uuid())
+        } else {
+            None
+        };
         let tracked_entity = TrackedEntity {
             entity: Arc::downgrade(entity),
             server_entity: SyncMutex::new(ServerEntityMovementSyncState::new(
@@ -190,6 +199,7 @@ impl EntityTracker {
             last_passenger_ids: SyncMutex::new(initial_passenger_ids),
             had_passengers,
             is_leashable,
+            boss_bar_uuid,
             last_leash_holder_id: SyncMutex::new(if is_leashable {
                 leash_holder_id(entity.as_ref())
             } else {
@@ -226,10 +236,8 @@ impl EntityTracker {
                     {
                         player.send_packet(packet);
                     }
-                    if let Some(entity) = &entity
-                        && entity.entity_type() == &vanilla_entities::WITHER
-                    {
-                        player.send_packet(CBossEvent::remove(entity.uuid()));
+                    if let Some(uuid) = tracked.boss_bar_uuid {
+                        player.send_packet(CBossEvent::remove(uuid));
                     }
                     player.send_packet(CRemoveEntities::single(entity_id));
                 }
@@ -470,26 +478,26 @@ impl EntityTracker {
                 }
                 let dirty_mob_effects = living.drain_dirty_mob_effects();
                 if !dirty_mob_effects.is_empty() {
-                    let mut recipient_ids = FxHashSet::default();
                     if entity.entity_type() == &vanilla_entities::PLAYER
                         && get_player(entity_id).is_some()
                     {
-                        recipient_ids.insert(entity_id);
-                    }
-                    for passenger in entity.passengers() {
-                        let passenger_id = passenger.id();
-                        if passenger.entity_type() == &vanilla_entities::PLAYER
-                            && get_player(passenger_id).is_some()
-                        {
-                            recipient_ids.insert(passenger_id);
+                        for change in &dirty_mob_effects {
+                            mob_effect_packets_to_send
+                                .push((entity_id, change.packet(entity_id, true)));
                         }
                     }
-                    for recipient_id in recipient_ids {
-                        for change in &dirty_mob_effects {
-                            mob_effect_packets_to_send.push((
-                                recipient_id,
-                                change.packet(entity_id, recipient_id == entity_id),
-                            ));
+                    if entity.has_passengers() {
+                        for passenger in entity.passengers() {
+                            let passenger_id = passenger.id();
+                            if passenger_id != entity_id
+                                && passenger.entity_type() == &vanilla_entities::PLAYER
+                                && get_player(passenger_id).is_some()
+                            {
+                                for change in &dirty_mob_effects {
+                                    mob_effect_packets_to_send
+                                        .push((passenger_id, change.packet(entity_id, false)));
+                                }
+                            }
                         }
                     }
                 }
@@ -776,13 +784,7 @@ impl EntityTracker {
     fn send_despawn_packets(&self, entity_id: i32, player: &Player) {
         let boss = self
             .entities
-            .read_sync(&entity_id, |_, tracked| {
-                tracked
-                    .entity
-                    .upgrade()
-                    .filter(|entity| entity.entity_type() == &vanilla_entities::WITHER)
-                    .map(|entity| entity.uuid())
-            })
+            .read_sync(&entity_id, |_, tracked| tracked.boss_bar_uuid)
             .flatten();
         if let Some(uuid) = boss {
             player.send_packet(CBossEvent::remove(uuid));

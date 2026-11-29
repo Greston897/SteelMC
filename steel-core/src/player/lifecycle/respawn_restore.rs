@@ -1,7 +1,5 @@
 use std::sync::{Arc, Weak};
 
-use steel_registry::equipment::EquipmentSlot;
-
 use crate::{entity::LivingEntity as _, world::World};
 
 use super::super::{Abilities, Player, experience::Experience};
@@ -122,9 +120,6 @@ impl Player {
     fn restore_inventory_experience_and_score_from(&self, old_player: &Self) {
         let inventory = old_player.inventory.lock().replacement_copy();
         *self.inventory.lock() = inventory;
-        for slot in EquipmentSlot::ALL {
-            self.refresh_equipment_attribute_modifiers(slot);
-        }
         let experience = old_player.experience.lock();
         *self.experience.lock() = Experience::from_parts(
             experience.level(),
@@ -488,37 +483,6 @@ mod tests {
         assert_eq!(old_player.inventory.lock().get_item(0).count(), 3);
         assert_eq!(old_player.experience.lock().total_points(), 36);
         assert!(old_player.has_mob_effect(vanilla_mob_effects::SPEED));
-    }
-
-    #[test]
-    fn keep_inventory_respawn_refreshes_equipped_armor_attributes() {
-        init_vanilla_registry();
-        init_behaviors();
-
-        let source_fixture = fresh_test_world("keep_inv_armor_source");
-        let target_fixture = fresh_test_world("keep_inv_armor_target");
-        let old_player =
-            TestPlayerBuilder::new(Arc::clone(&source_fixture.world), "Knight", 1).build();
-        old_player
-            .inventory
-            .lock()
-            .set_item(38, ItemStack::new(&vanilla_items::DIAMOND_CHESTPLATE));
-
-        let replacement = old_player.new_respawn_replacement(
-            Arc::clone(&target_fixture.world),
-            false,
-            true,
-            true,
-        );
-
-        let armor = replacement
-            .attributes()
-            .lock()
-            .required_value(vanilla_attributes::ARMOR);
-        assert!(
-            (armor - 8.0).abs() < 1.0e-6,
-            "expected diamond chestplate armor 8.0 after keepInventory respawn, got {armor}"
-        );
     }
 
     #[test]

@@ -251,10 +251,13 @@ impl AbstractSkullBlock for WitherSkullBlock {
 mod tests {
     use std::sync::Arc;
 
+    use steel_registry::blocks::block_state_ext::BlockStateExt as _;
     use steel_registry::{blocks::BlockRef, init_vanilla_registry, vanilla_blocks};
-    use steel_utils::{BlockPos, ChunkPos, types::UpdateFlags};
+    use steel_utils::types::{Difficulty, UpdateFlags};
+    use steel_utils::{BlockPos, ChunkPos};
 
     use super::WitherSkullBlock;
+    use crate::behavior::init_behaviors;
     use crate::test_support::{fresh_test_world, insert_ready_full_chunk};
     use crate::world::World;
 
@@ -265,9 +268,14 @@ mod tests {
     #[test]
     fn wither_pattern_matches_any_placed_skull_and_sideways_orientation() {
         init_vanilla_registry();
+        init_behaviors();
         let fixture = fresh_test_world("wither_pattern_3d");
         let world = &fixture.world;
         insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+
+        // Hold on Peaceful while placing so `on_place` does not consume the T
+        // before we verify pattern matching from every skull position.
+        world.set_difficulty(Difficulty::Peaceful);
 
         // Upright T with mixed soul sand / soul soil and a wall skull on the right.
         let feet = BlockPos::new(4, 64, 4);
@@ -296,8 +304,18 @@ mod tests {
         // Blocking either bottom air corner rejects the pattern.
         place(world, BlockPos::new(3, 64, 4), &vanilla_blocks::STONE);
         assert!(WitherSkullBlock::find_wither_pattern(world, skull_c).is_none());
+        place(world, BlockPos::new(3, 64, 4), &vanilla_blocks::AIR);
+
+        // Peaceful blocks spawning; Normal consumes all 7 blocks and summons the Wither.
+        assert!(!WitherSkullBlock::check_spawn(world, skull_r));
+        world.set_difficulty(Difficulty::Normal);
+        assert!(WitherSkullBlock::check_spawn(world, skull_r));
+        for pos in [feet, torso, arm_l, arm_r, skull_l, skull_c, skull_r] {
+            assert!(world.get_block_state(pos).is_air());
+        }
 
         // Sideways (+X up, Z arms) wither pattern matches as well.
+        world.set_difficulty(Difficulty::Peaceful);
         let side_feet = BlockPos::new(8, 70, 8);
         let side_torso = BlockPos::new(9, 70, 8);
         for pos in [

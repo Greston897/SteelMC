@@ -3464,8 +3464,10 @@ impl LivingEntity for Player {
             return true;
         }
 
-        if let Some(rule) = Self::disabled_damage_game_rule(source) {
-            return !world.get_game_rule(rule);
+        if let Some(rule) = Self::disabled_damage_game_rule(source)
+            && !world.get_game_rule(rule)
+        {
+            return true;
         }
 
         !self.has_client_loaded()

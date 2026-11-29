@@ -929,12 +929,16 @@ impl World {
         if !self.dragon_fight.has_nearby_players() {
             // Vanilla drops the arena ticket once nobody is watching, so the arena
             // can unload again.
-            self.chunk_map.remove_dragon_ticket();
+            if self.dragon_fight.set_dragon_ticket_active(false) {
+                self.chunk_map.remove_dragon_ticket();
+            }
             return;
         }
 
         // Vanilla keeps the `-8..=8` arena resident while the fight has players.
-        self.chunk_map.add_dragon_ticket();
+        if self.dragon_fight.set_dragon_ticket_active(true) {
+            self.chunk_map.add_dragon_ticket();
+        }
 
         // Vanilla bails out of the whole tick body until the arena is loaded.
         if !self.is_arena_loaded() {
@@ -998,6 +1002,9 @@ impl World {
     /// Collects the UUIDs of every living player in this world within vanilla's
     /// `EnderDragonFight` 192-block radius of `(origin.x, 128, origin.z)`.
     fn eligible_dragon_boss_bar_players(&self) -> Vec<Uuid> {
+        if self.players.is_empty() {
+            return Vec::new();
+        }
         let origin = dragon_fight::DragonFight::podium_pos();
         let center = DVec3::new(
             f64::from(origin.x()),

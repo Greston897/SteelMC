@@ -354,6 +354,35 @@ impl World {
         }
     }
 
+    /// Broadcasts all client-observed game rules (`advance_time`, `immediate_respawn`,
+    /// `limited_crafting`, `reduced_debug_info`) to every player in this world.
+    pub(crate) fn sync_client_game_rules(&self) {
+        self.broadcast_time_sync();
+        let immediate_respawn = self.get_game_rule(&IMMEDIATE_RESPAWN);
+        self.broadcast_to_all(CGameEvent {
+            event: GameEventType::ImmediateRespawn,
+            data: if immediate_respawn { 1.0 } else { 0.0 },
+        });
+        let limited_crafting = self.get_game_rule(&LIMITED_CRAFTING);
+        self.broadcast_to_all(CGameEvent {
+            event: GameEventType::LimitedCrafting,
+            data: if limited_crafting { 1.0 } else { 0.0 },
+        });
+        let reduced_debug_info = self.get_game_rule(&REDUCED_DEBUG_INFO);
+        let event = if reduced_debug_info {
+            EntityStatus::ReducedDebugInfo
+        } else {
+            EntityStatus::FullDebugInfo
+        };
+        self.players.iter_players(|_, player| {
+            player.send_packet(CEntityEvent {
+                entity_id: player.id(),
+                event,
+            });
+            true
+        });
+    }
+
     pub(super) fn advance_time_with_guard(&self, guard: &LevelDataManager) -> bool {
         self.get_game_rule_with_guard(&ADVANCE_TIME, guard)
     }

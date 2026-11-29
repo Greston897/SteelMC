@@ -27,6 +27,7 @@ use glam::IVec3;
 use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;
+use std::sync::atomic::{AtomicBool, Ordering};
 use steel_math::trig::cos;
 use steel_math::trig::sin;
 use steel_registry::feature::EndSpike;
@@ -149,6 +150,9 @@ pub struct DragonFight {
     boss_bar_viewers: SyncMutex<FxHashSet<Uuid>>,
     /// Last progress value sent to active boss bar viewers.
     last_sent_bar_progress: SyncMutex<f32>,
+    /// Tracks whether the `-8..=8` dragon arena chunk ticket is currently installed,
+    /// avoiding per-tick `ticket_ingress` lock traffic when the state is unchanged.
+    dragon_ticket_active: AtomicBool,
 }
 
 impl DragonFight {
@@ -214,6 +218,13 @@ impl DragonFight {
     pub fn drain_boss_bar_viewers(&self) -> Vec<Uuid> {
         *self.last_sent_bar_progress.lock() = -1.0;
         self.boss_bar_viewers.lock().drain().collect()
+    }
+
+    /// Updates the tracked dragon chunk-ticket state and returns `true` only when
+    /// it transitioned (so the caller only mutates chunk tickets on state changes).
+    #[must_use]
+    pub fn set_dragon_ticket_active(&self, active: bool) -> bool {
+        self.dragon_ticket_active.swap(active, Ordering::Relaxed) != active
     }
 
     /// Returns the current bar progress if it changed since the last broadcast.
@@ -1000,7 +1011,7 @@ mod tests {
 
         let (added, removed, current) = fight.sync_boss_bar_viewers(true, &[p1, p2]);
         assert_eq!(added, vec![p1, p2]);
-        assert!(removed.is_empty());
+        assert_eq!(removed, Vec::new());
         assert_eq!(current.len(), 2);
 
         // Progress reports once, then skips duplicate broadcasts until changed.
@@ -1009,7 +1020,7 @@ mod tests {
 
         // Leaving the radius removes only the departed player.
         let (added, removed, current) = fight.sync_boss_bar_viewers(true, &[p1]);
-        assert!(added.is_empty());
+        assert_eq!(added, Vec::new());
         assert_eq!(removed, vec![p2]);
         assert_eq!(current, vec![p1]);
 

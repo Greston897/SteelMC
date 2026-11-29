@@ -171,7 +171,10 @@ impl ItemBehavior for SpawnEggItem {
             } else {
                 spawner.set_entity_id(entity_type);
             }
-            context.inv.with_item(|item| item.shrink(1));
+            let has_infinite_materials = context.player.has_infinite_materials();
+            context
+                .inv
+                .with_item(|item| item.consume_one(has_infinite_materials));
             context.world.game_event(
                 &vanilla_game_events::BLOCK_CHANGE,
                 clicked_pos,

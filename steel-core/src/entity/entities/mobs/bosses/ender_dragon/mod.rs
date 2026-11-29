@@ -255,23 +255,21 @@ impl EnderDragonEntity {
         world.dragon_fight.alive_crystals()
     }
 
-    /// Vanilla `EnderDragonFight.getPodiumLocation(fightOrigin)`, resolved through
-    /// the `MOTION_BLOCKING_NO_LEAVES` heightmap and cached once the origin column
-    /// is loaded.
+    /// Vanilla `EnderDragonFight.getPodiumLocation(fightOrigin)`, resolved fresh
+    /// through the `MOTION_BLOCKING_NO_LEAVES` heightmap of chunk `(0, 0)` so
+    /// the dragon never locks onto a stale pre-pillar Y before the bedrock podium
+    /// is built (falling back to `64` if chunk `(0, 0)` is not yet loaded).
     #[must_use]
+    #[expect(
+        clippy::unused_self,
+        reason = "public API mirrors the vanilla signature"
+    )]
     pub fn podium_location(&self, world: &World) -> BlockPos {
-        let cached = self.phases.lock().podium_location;
-        if let Some(podium) = cached {
-            return podium;
-        }
         let origin = DragonFight::podium_pos();
-        let Some(height) = world.height_at(MotionBlockingNoLeaves, origin.x(), origin.z()) else {
-            // Do not permanently poison the cache with `y = 0` before chunk `(0, 0)` loads.
-            return BlockPos::new(origin.x(), 64, origin.z());
-        };
-        let podium = BlockPos::new(origin.x(), height, origin.z());
-        self.phases.lock().podium_location = Some(podium);
-        podium
+        let height = world
+            .height_at(MotionBlockingNoLeaves, origin.x(), origin.z())
+            .unwrap_or(64);
+        BlockPos::new(origin.x(), height, origin.z())
     }
 
     /// Clears `nearest_crystal` and returns `true` when `crystal_id` matches the
@@ -416,7 +414,9 @@ impl EnderDragonEntity {
         }
 
         let phase = self.phase();
-        self.apply_flight(phase);
+        self.enforce_arena_bounds(phase, podium);
+        let phase = self.phase();
+        self.apply_flight(phase, podium);
         Entity::apply_effects_from_blocks(self);
         self.update_parts();
         self.sweep_wings(&world, shared);
@@ -444,7 +444,7 @@ impl EnderDragonEntity {
             None
         };
         let charge_player = if phase == DragonPhase::SittingScanning {
-            self::phase_ticks::charging_player(self, world, position)
+            self::phase_ticks::charging_player(self, world, position, podium)
         } else {
             None
         };
@@ -664,17 +664,76 @@ impl EnderDragonEntity {
         }
     }
 
-    /// Vanilla `aiStep`'s flight block: steer toward the phase's fly target.
-    fn apply_flight(&self, phase: DragonPhase) {
-        let target = {
+    /// Keeps an active End dragon inside the main-island arena (`<= 96` blocks
+    /// soft return, `<= 112` blocks hard safety rail) so it never escapes into
+    /// unloaded chunks beyond the `-8..=8` dragon chunk ticket or vanishes out of
+    /// client tracking range.
+    fn enforce_arena_bounds(&self, phase: DragonPhase, podium: BlockPos) {
+        if matches!(phase, DragonPhase::Dying | DragonPhase::Hovering) || phase.is_sitting() {
+            return;
+        }
+        let center_x = f64::from(podium.x()) + 0.5;
+        let center_z = f64::from(podium.z()) + 0.5;
+        let position = Entity::position(self);
+        let dx = position.x - center_x;
+        let dz = position.z - center_z;
+        let horizontal_sqr = dx * dx + dz * dz;
+        let soft_radius = self::phase_ticks::ARENA_MAX_HORIZONTAL_RADIUS;
+        if horizontal_sqr <= soft_radius * soft_radius {
+            return;
+        }
+        let return_target = DVec3::new(center_x, f64::from(podium.y()) + 24.0, center_z);
+        if phase != DragonPhase::HoldingPattern {
+            self.set_phase(DragonPhase::HoldingPattern);
+        }
+        self.phases
+            .lock()
+            .state_for(DragonPhase::HoldingPattern)
+            .target_location = Some(return_target);
+
+        const HARD_RADIUS: f64 = 112.0;
+        if horizontal_sqr > HARD_RADIUS * HARD_RADIUS {
+            let inward = (return_target - position).normalize_or_zero();
+            Entity::set_velocity(self, inward * 1.2);
+        }
+    }
+
+    /// Resolves and clamps the flight target and max vertical acceleration for
+    /// `apply_flight`, keeping non-dying, non-hovering flight within End-island
+    /// combat altitudes and letting high-spawning dragons descend promptly.
+    fn resolve_flight_target(
+        &self,
+        phase: DragonPhase,
+        podium: BlockPos,
+        position: DVec3,
+    ) -> Option<(DVec3, f64)> {
+        let mut target = {
             let guard = self.phases.lock();
-            phase_fly_target(phase, &guard)
+            phase_fly_target(phase, &guard)?
         };
-        let Some(target) = target else {
+        let mut max_vertical = f64::from(phase.fly_speed());
+        if !matches!(phase, DragonPhase::Dying | DragonPhase::Hovering) {
+            let min_y = f64::from(podium.y()) - 12.0;
+            let max_y = f64::from(podium.y()) + 48.0;
+            target.y = target.y.clamp(min_y, max_y);
+            if position.y > max_y && target.y < position.y {
+                max_vertical = max_vertical.max(1.5);
+            }
+        }
+        Some((target, max_vertical))
+    }
+
+    /// Vanilla `aiStep`'s flight block: steer toward the phase's fly target.
+    fn apply_flight(&self, phase: DragonPhase, podium: BlockPos) {
+        if phase.is_sitting() {
+            Entity::set_velocity(self, DVec3::ZERO);
+            return;
+        }
+        let position = Entity::position(self);
+        let Some((target, max)) = self.resolve_flight_target(phase, podium, position) else {
             return;
         };
 
-        let position = Entity::position(self);
         let xdd = target.x - position.x;
         let ydd = target.y - position.y;
         let zdd = target.z - position.z;
@@ -682,7 +741,6 @@ impl EnderDragonEntity {
 
         // Vanilla clamps the vertical component to the phase's fly speed, then
         // turns the clamped value into an acceleration of `* 0.01`.
-        let max = f64::from(phase.fly_speed());
         let horizontal_dist = (xdd * xdd + zdd * zdd).sqrt();
         let mut delta_y = ydd;
         if horizontal_dist > 0.0 {

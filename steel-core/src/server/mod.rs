@@ -776,7 +776,11 @@ impl Server {
         let mut changed_rules = 0_usize;
         for (world, rules) in prepared {
             if let Some(rules) = rules {
-                changed_rules += world.level_data.write().apply_game_rules(rules);
+                let changed = world.level_data.write().apply_game_rules(rules);
+                changed_rules += changed;
+                if changed > 0 {
+                    world.sync_client_game_rules();
+                }
             }
         }
         reloaded.push(format!(

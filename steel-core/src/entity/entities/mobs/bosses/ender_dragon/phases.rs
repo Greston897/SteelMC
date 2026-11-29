@@ -35,7 +35,6 @@ use std::mem::take;
 use glam::DVec3;
 use steel_math::trig::cos;
 use steel_math::trig::sin;
-use steel_utils::BlockPos;
 
 use super::EnderDragonEntity;
 use super::flight_history::DragonFlightHistory;
@@ -310,10 +309,9 @@ impl DragonPhaseState {
         let z_target = f64::from(current.z());
         // Vanilla re-rolls until the sampled height is at least the node's own Y:
         // `while ((yTarget = (float)current.getY() + nextFloat() * 20.0f) < current.getY())`.
-        // `nextFloat()` is in `0.0..1.0`, so the sum is never below the node's Y and
-        // the loop body never runs; one draw is enough. The addition is done in
-        // `f32` first, exactly like the vanilla expression, and only then widened.
-        let y_target = f64::from(current.y() as f32 + random_offset * 20.0);
+        // Cap the random boost at Y = 112 (above the tallest Y = 103 End pillar) so
+        // ring flight stays at active combat altitude instead of hovering at Y = 130+.
+        let y_target = f64::from((current.y() as f32 + random_offset * 20.0).min(112.0));
         self.target_location = Some(DVec3::new(x_target, y_target, z_target));
     }
 }
@@ -327,8 +325,10 @@ impl DragonPhaseState {
 pub struct DragonPhaseManager {
     current: DragonPhase,
     states: Vec<DragonPhaseState>,
-    /// Vanilla `EnderDragon.nodes`, built lazily on the first lookup.
+    /// Vanilla `EnderDragon.nodes`, built lazily once the arena columns are loaded.
     nodes: Option<[DVec3; NODE_COUNT]>,
+    /// Whether every arena waypoint column was loaded when [`Self::nodes`] was built.
+    nodes_fully_loaded: bool,
     /// Vanilla `EnderDragon.subEntities`.
     pub parts: DragonParts,
     /// Vanilla `flapTime` / `oFlapTime`.
@@ -345,8 +345,6 @@ pub struct DragonPhaseManager {
     pub sitting_damage_received: f32,
     /// Vanilla `dragonDeathTime`.
     pub death_time: i32,
-    /// Vanilla `podiumLocation`, resolved from the heightmap on first use.
-    pub podium_location: Option<BlockPos>,
     /// Vanilla `flightHistory`: the dragon's recent height and yaw samples.
     pub flight_history: DragonFlightHistory,
     /// Vanilla `nearestCrystal`: the crystal currently healing the dragon.
@@ -380,6 +378,7 @@ impl DragonPhaseManager {
                 .map(|_| DragonPhaseState::default())
                 .collect(),
             nodes: None,
+            nodes_fully_loaded: false,
             parts: DragonParts::at(spawn_position),
             flap_time: 0.0,
             old_flap_time: 0.0,
@@ -387,7 +386,6 @@ impl DragonPhaseManager {
             in_wall: false,
             sitting_damage_received: 0.0,
             death_time: 0,
-            podium_location: None,
             flight_history: DragonFlightHistory::new(),
             nearest_crystal: None,
             pending_discards: Vec::new(),
@@ -481,19 +479,31 @@ impl DragonPhaseManager {
         self.sitting_damage_received = sitting_damage_received;
     }
 
-    /// Records the arena waypoints once, from the world's terrain heights.
+    /// Records the arena waypoints from the world's terrain heights, caching once
+    /// all 24 waypoint columns are loaded.
     pub fn ensure_nodes(&mut self, world: &World) -> &[DVec3; NODE_COUNT] {
-        self.nodes.get_or_insert_with(|| {
-            from_fn(|index| {
-                let (x, z, y_adjustment) = node_polar_position(index);
-                let height = world.level_height_at(MotionBlockingNoLeaves, x, z);
-                DVec3::new(
-                    f64::from(x),
-                    f64::from(73.max(height + y_adjustment)),
-                    f64::from(z),
-                )
-            })
-        })
+        if self.nodes_fully_loaded
+            && let Some(nodes) = self.nodes.as_ref()
+        {
+            return nodes;
+        }
+        let mut all_loaded = true;
+        let built = from_fn(|index| {
+            let (x, z, y_adjustment) = node_polar_position(index);
+            let height = world
+                .height_at(MotionBlockingNoLeaves, x, z)
+                .unwrap_or_else(|| {
+                    all_loaded = false;
+                    64
+                });
+            DVec3::new(
+                f64::from(x),
+                f64::from(73.max(height + y_adjustment)),
+                f64::from(z),
+            )
+        });
+        self.nodes_fully_loaded = all_loaded;
+        self.nodes.insert(built)
     }
 
     /// Vanilla `EnderDragon.findClosestNode()`.
@@ -519,14 +529,14 @@ impl DragonPhaseManager {
         let nodes = self.ensure_nodes(world);
         // Vanilla compares `Node.distanceToSqr` from the floored dragon position and
         // keeps the *first* strictly-closer waypoint, so ties keep the lower index.
-        // The waypoints are stored as `DVec3`, so the squared distance is computed
-        // from the floored target directly rather than through `Node`.
+        // Start from `start` with `f32::MAX` so when `alive_crystals == 0` (`start = 12`)
+        // a dragon >100 blocks away still picks an inner node rather than outer node `0`.
         let target = node_from_position(position);
         let target_x = f64::from(target.x);
         let target_y = f64::from(target.y);
         let target_z = f64::from(target.z);
-        let mut closest_index = 0;
-        let mut closest_dist = 10_000.0_f32;
+        let mut closest_index = start.min(NODE_COUNT - 1);
+        let mut closest_dist = f32::MAX;
         for (index, node) in nodes.iter().enumerate().skip(start) {
             let dx = (node.x - target_x) as f32;
             let dy = (node.y - target_y) as f32;
@@ -1137,5 +1147,24 @@ mod tests {
         assert_eq!(open_set.pop(), 3);
         assert_eq!(open_set.pop(), 5);
         assert_eq!(open_set.pop(), 4);
+    }
+
+    #[test]
+    fn find_closest_node_with_zero_crystals_stays_on_inner_ring_even_when_far() {
+        use crate::test_support::fresh_test_world;
+        use steel_registry::init_vanilla_registry;
+
+        init_vanilla_registry();
+        let fixture = fresh_test_world("dragon_inner_ring_far");
+        let mut manager = DragonPhaseManager::new(DVec3::new(0.0, 128.0, 0.0));
+        let index = manager.find_closest_node_with_crystals(
+            &fixture.world,
+            DVec3::new(200.0, 128.0, 0.0),
+            0,
+        );
+        assert!(
+            index >= 12,
+            "with zero crystals the closest node must stay in the inner ring (12..24), got {index}"
+        );
     }
 }

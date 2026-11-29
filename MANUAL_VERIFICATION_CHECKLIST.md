@@ -5,18 +5,19 @@ Use this checklist on a live Minecraft 26.3 client connected to SteelMC to verif
 ## 1. Ender Dragon, End Crystals & Boss Bars
 
 - [ ] **Enter The End (`minecraft:the_end`)**:
-  - Dragon spawns over the main island and circles obsidian pillars at proper altitude (`73.max(height + y_adjustment)`), not diving into the void or stuck on `y = 0`.
+  - Dragon spawns over the main island (`Y = 128`), promptly descends into combat altitude (`Y = 64..112`) rather than lingering at `Y = 128..138`, circles obsidian pillars cleanly, and descends to perch on the exit podium without getting stuck in bedrock (`podium_location` queries the live chunk `(0, 0)` heightmap).
+  - **Arena containment / no runaway flight**: fly or bridge > 96 blocks away from `(0, 0)` (including onto the `(100, 49, 0)` obsidian spawn platform or high into the sky) -> dragon aborts `StrafePlayer`/`ChargingPlayer` and returns to `HoldingPattern` over the main island; never flies past the `-8..=8` loaded arena or disappears out of tracking range.
   - **Boss bar** appears only for players within 192 blocks of `(0, 128, 0)` in The End, with boss music and world fog flags enabled.
   - **Boss bar cleanup**: leave The End through the portal, die and respawn in the Overworld, or move > 192 blocks away -> the Ender Dragon boss bar disappears immediately and never shows up in Overworld/Nether.
 - [ ] **End Crystal beams & healing**:
   - Unlinked spike crystals do **not** spam beam-target metadata at the dragon every tick; only the single nearest crystal within 32 blocks heals the dragon.
-  - Break the active healing crystal -> dragon takes 10.0 explosion head damage and switches from `HoldingPattern` to `StrafePlayer` (for Survival/Adventure players only; Creative/Spectator players are ignored).
+  - Break the active healing crystal -> dragon takes 10.0 explosion head damage and switches from `HoldingPattern` to `StrafePlayer` (only for Survival/Adventure players within the 96-block arena; Creative/Spectator/distant players are ignored).
   - Dragon wing sweep does **not** self-damage the dragon or fling Creative/invulnerable players.
   - Crystal explosions do **not** ignite fire (`fire = false`), do **not** chain-re-explode when broken by another explosion, ignore damage from the Ender Dragon, and refresh fire beneath crystals in The End.
-- [ ] **End Crystal placement**:
+- [ ] **End Crystal & Creative item placement**:
   - Placing an End Crystal on Obsidian/Bedrock requires a 1×2×1 free footprint above the base block.
-  - In **Creative** mode, placing an End Crystal, Item Frame, Glow Item Frame, or Painting does **not** decrement the held item stack.
-  - In **Survival** mode, placing consumes 1 item as expected.
+  - In **Creative** mode, using End Crystals, Item Frames, Glow Item Frames, Paintings, Boats/Rafts, Minecarts, Bone Meal, Eyes of Ender (on End Portal Frames), Firework Rockets (ground & Elytra), Honeycomb (waxing copper), Fire Charges, Spawn Eggs (on Spawners), Dyes (on Sheep), Name Tags, and Knowledge Books does **not** decrement the held item stack.
+  - In **Survival** mode, all of the above consume 1 item as expected.
 
 ## 2. Wither & 3D Multiblock Summons
 
@@ -50,7 +51,7 @@ Use this checklist on a live Minecraft 26.3 client connected to SteelMC to verif
   - In the Overworld, run `/gamerule keep_inventory true` -> travel to The Nether and The End, die, and confirm inventory, XP, score, and **equipped armor attributes** are all preserved immediately upon respawn.
   - Restart the server -> verify Nether and End still reflect the primary world's saved gamerules.
 - [ ] **Live client gamerule sync**:
-  - Toggle `/gamerule immediate_respawn true/false`, `/gamerule limited_crafting true/false`, `/gamerule reduced_debug_info true/false`, and `/gamerule advance_time true/false` while players are online in Overworld, Nether, and End -> clients update immediately without relogging.
+  - Toggle `/gamerule immediate_respawn true/false`, `/gamerule limited_crafting true/false`, `/gamerule reduced_debug_info true/false`, and `/gamerule advance_time true/false` while players are online in Overworld, Nether, and End (and via `/reload`) -> clients update immediately without relogging.
 - [ ] **PvP & team friendly-fire**:
   - Run `/gamerule pvp false` -> direct melee, arrows, tridents, splash potions, and TNT from Player A cannot damage Player B, while Player A can still damage themselves (own arrow/TNT/ender pearl).
   - With `/gamerule pvp true` and both players on a team with `friendlyFire false`, player-vs-player damage is blocked while self-damage remains allowed.
@@ -60,4 +61,4 @@ Use this checklist on a live Minecraft 26.3 client connected to SteelMC to verif
 - [ ] **Random block ticks**:
   - Plant crops (wheat/beetroot) on dry and hydrated farmland and verify natural growth/farmland dehydration proceeds uniformly across all Y levels without coordinate starvation.
 - [ ] **MSPT**:
-  - Verify tick times stay low in The End with an active Ender Dragon fight (no per-tick crystal recount in `link_to_fight`, no per-tick beam-target metadata spam, and zero extra entity clones in `get_entities_in_aabb_matching`).
+  - Verify tick times stay low in The End with an active Ender Dragon fight (no per-tick crystal recount in `link_to_fight`, no per-tick beam-target metadata spam, transition-only dragon chunk-ticket ingress updates, zero-alloc `get_entities_in_aabb_matching` in dragon/wither scans, and zero-alloc `FxHashSet`-free single-player `dirty_mob_effects` dispatch).
