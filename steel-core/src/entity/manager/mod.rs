@@ -1064,10 +1064,9 @@ impl WorldEntityManager {
         );
         Self::validate_live_entries(&state, slice::from_ref(&entry), ownership, true)?;
         Self::insert_live_entry(&mut state, entry);
+        let lifecycle = Self::apply_entity_lifecycle_after_insert(&mut state, entity_id);
         self.sync_hard_collision_count(&state);
-        Ok(Self::apply_entity_lifecycle_after_insert(
-            &mut state, entity_id,
-        ))
+        Ok(lifecycle)
     }
 
     /// Adds a related group of live entities atomically.
@@ -1110,13 +1109,13 @@ impl WorldEntityManager {
         for entry in entries {
             Self::insert_live_entry(&mut state, entry);
         }
-        self.sync_hard_collision_count(&state);
         let mut lifecycle = EntityLifecycleChanges::default();
         for entity_id in entity_ids {
             lifecycle.extend(Self::apply_entity_lifecycle_after_insert(
                 &mut state, entity_id,
             ));
         }
+        self.sync_hard_collision_count(&state);
         Ok(lifecycle)
     }
 
