@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use rustc_hash::FxHashSet;
 use steel_protocol::packet_traits::EncodedPacket;
@@ -80,12 +81,15 @@ impl World {
     /// for Vanilla behavior parity and are truncated to bytes only for the
     /// client packet.
     pub fn block_event(&self, pos: BlockPos, block: BlockRef, param_a: i32, param_b: i32) {
-        self.block_events.lock().push(BlockEventData {
+        let mut queue = self.block_events.lock();
+        if queue.push(BlockEventData {
             pos,
             block,
             param_a,
             param_b,
-        });
+        }) {
+            self.has_block_events.store(true, Ordering::Release);
+        }
     }
 
     /// Runs queued block events in Vanilla insertion order.
@@ -95,10 +99,20 @@ impl World {
     /// confirmed radius-1 Full neighborhood so the game tick never waits for
     /// chunk I/O. Deferred events retain their Vanilla retry behavior.
     pub(crate) fn run_block_events(self: &Arc<Self>) {
+        if !self.has_block_events.load(Ordering::Acquire) {
+            return;
+        }
         let mut deferred = Vec::new();
 
         loop {
-            let event = self.block_events.lock().pop_front();
+            let event = {
+                let mut queue = self.block_events.lock();
+                let next = queue.pop_front();
+                if next.is_none() {
+                    self.has_block_events.store(false, Ordering::Release);
+                }
+                next
+            };
             let Some(event) = event else {
                 break;
             };
@@ -124,6 +138,7 @@ impl World {
         for event in deferred {
             queue.push(event);
         }
+        self.has_block_events.store(true, Ordering::Release);
     }
 
     fn do_block_event(self: &Arc<Self>, event: BlockEventData) -> bool {

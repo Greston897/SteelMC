@@ -2,7 +2,10 @@
 
 use std::{
     mem,
-    sync::{Arc, Weak},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -20,18 +23,26 @@ const ENTITY_TICKING_FULL_COUNT: u8 = 25;
 #[derive(Default)]
 pub(crate) struct FullPublicationQueue {
     pending: SyncMutex<Vec<FullPublication>>,
+    has_pending: AtomicBool,
 }
 
 impl FullPublicationQueue {
     pub(crate) fn publish(&self, holder: &Arc<ChunkHolder>) {
-        self.pending.lock().push(FullPublication {
+        let mut pending = self.pending.lock();
+        pending.push(FullPublication {
             pos: holder.get_pos(),
             holder: Arc::downgrade(holder),
         });
+        self.has_pending.store(true, Ordering::Release);
     }
 
     pub(crate) fn drain(&self) -> Vec<FullPublication> {
-        mem::take(&mut *self.pending.lock())
+        if !self.has_pending.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        let mut pending = self.pending.lock();
+        self.has_pending.store(false, Ordering::Release);
+        mem::take(&mut *pending)
     }
 }
 

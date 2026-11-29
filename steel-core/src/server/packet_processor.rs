@@ -454,14 +454,16 @@ where
     fn begin_tick_drain(&self) -> Option<(u64, bool)> {
         let mut state = self.state.lock();
         let before_sequence = match state.phase {
-            PacketPhase::Stopped => None,
-            PacketPhase::Draining(before_sequence) => Some(before_sequence),
-            PacketPhase::Closed | PacketPhase::Open => {
-                let before_sequence = state.next_sequence;
-                state.phase = PacketPhase::Draining(before_sequence);
-                Some(before_sequence)
-            }
-        }?;
+            PacketPhase::Stopped => return None,
+            PacketPhase::Draining(before_sequence) => before_sequence,
+            PacketPhase::Closed | PacketPhase::Open => state.next_sequence,
+        };
+        let next_ready = Self::next_ready_sequence(&state);
+        if state.active == 0 && next_ready.is_none_or(|sequence| sequence >= before_sequence) {
+            state.phase = PacketPhase::Closed;
+            return None;
+        }
+        state.phase = PacketPhase::Draining(before_sequence);
         let should_wake = Self::select_next(&state, Some(before_sequence)).is_some();
         Some((before_sequence, should_wake))
     }

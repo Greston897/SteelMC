@@ -162,6 +162,11 @@ pub(crate) struct SourceProjectionChanges {
 }
 
 impl SourceProjectionChanges {
+    #[must_use]
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.load_positions.is_empty() && self.simulation_positions.is_empty()
+    }
+
     fn for_ticket(pos: ChunkPos, ticket: ChunkTicket) -> Self {
         let mut changes = Self::default();
         if ticket.loading_level().is_some() {
@@ -185,6 +190,8 @@ impl SourceProjectionChanges {
 pub(crate) struct ChunkTicketStorage {
     tickets: FxHashMap<ChunkPos, StoredTickets>,
     timed_generation: u64,
+    timed_ticket_count: usize,
+    keep_dimension_active_count: usize,
 }
 
 impl ChunkTicketStorage {
@@ -201,11 +208,14 @@ impl ChunkTicketStorage {
     /// `MinecraftServer` skips the "no players, no force-loaded chunks" idle
     /// check for those dimensions.
     #[must_use]
-    pub(crate) fn keeps_dimension_active(&self) -> bool {
-        self.tickets
-            .values()
-            .flatten()
-            .any(|stored| stored.ticket.ticket_type().should_keep_dimension_active())
+    pub(crate) const fn keeps_dimension_active(&self) -> bool {
+        self.keep_dimension_active_count > 0
+    }
+
+    /// Returns whether at least one timed ticket is currently tracked.
+    #[must_use]
+    pub(crate) const fn has_timed_tickets(&self) -> bool {
+        self.timed_ticket_count > 0
     }
 
     /// Loads saved tickets, starting with none if the saved data cannot be read.
@@ -253,6 +263,12 @@ impl ChunkTicketStorage {
         }
 
         tickets.push(StoredChunkTicket::new(ticket, timed_generation));
+        if timed_generation.is_some() {
+            self.timed_ticket_count += 1;
+        }
+        if ticket.ticket_type().should_keep_dimension_active() {
+            self.keep_dimension_active_count += 1;
+        }
         SourceProjectionChanges::for_ticket(pos, ticket)
     }
 
@@ -269,11 +285,17 @@ impl ChunkTicketStorage {
             return SourceProjectionChanges::default();
         };
 
-        let removed = tickets.swap_remove(index).ticket;
+        let removed = tickets.swap_remove(index);
         if tickets.is_empty() {
             self.tickets.remove(&pos);
         }
-        SourceProjectionChanges::for_ticket(pos, removed)
+        if removed.timed_generation.is_some() {
+            self.timed_ticket_count -= 1;
+        }
+        if removed.ticket.ticket_type().should_keep_dimension_active() {
+            self.keep_dimension_active_count -= 1;
+        }
+        SourceProjectionChanges::for_ticket(pos, removed.ticket)
     }
 
     /// Returns the strongest loading ticket at `pos`.
@@ -383,14 +405,25 @@ impl ChunkTicketStorage {
         self.add_ticket(pos, forced_ticket())
     }
 
+    /// Removes the `FORCED` ticket from `pos`, returning both whether a ticket
+    /// was removed and the dirty source positions that must be propagated.
+    pub(crate) fn remove_forced_ticket_with_changes(
+        &mut self,
+        pos: ChunkPos,
+    ) -> (bool, SourceProjectionChanges) {
+        let before = self.tickets.get(&pos).map_or(0, Vec::len);
+        let changes = self.remove_ticket(pos, forced_ticket());
+        let removed = self.tickets.get(&pos).map_or(0, Vec::len) != before;
+        (removed, changes)
+    }
+
     /// Removes the `FORCED` ticket from `pos`.
     ///
     /// Returns whether a ticket was actually removed, so `/forceload remove`
     /// can report the chunks it changed rather than every chunk it was given.
+    #[cfg(test)]
     pub(crate) fn remove_forced_ticket(&mut self, pos: ChunkPos) -> bool {
-        let before = self.tickets.get(&pos).map_or(0, Vec::len);
-        let _ = self.remove_ticket(pos, forced_ticket());
-        self.tickets.get(&pos).map_or(0, Vec::len) != before
+        self.remove_forced_ticket_with_changes(pos).0
     }
 
     /// Returns whether `pos` carries a `FORCED` ticket.
@@ -464,11 +497,20 @@ impl ChunkTicketStorage {
                 continue;
             }
 
-            let expired = tickets.swap_remove(index).ticket;
+            let expired = tickets.swap_remove(index);
             if tickets.is_empty() {
                 self.tickets.remove(&expiration.pos);
             }
-            changes.merge(SourceProjectionChanges::for_ticket(expiration.pos, expired));
+            if expired.timed_generation.is_some() {
+                self.timed_ticket_count -= 1;
+            }
+            if expired.ticket.ticket_type().should_keep_dimension_active() {
+                self.keep_dimension_active_count -= 1;
+            }
+            changes.merge(SourceProjectionChanges::for_ticket(
+                expiration.pos,
+                expired.ticket,
+            ));
         }
 
         changes
@@ -530,6 +572,12 @@ impl ChunkTicketStorage {
         }
 
         tickets.push(StoredChunkTicket::new(ticket, timed_generation));
+        if timed_generation.is_some() {
+            self.timed_ticket_count += 1;
+        }
+        if ticket.ticket_type().should_keep_dimension_active() {
+            self.keep_dimension_active_count += 1;
+        }
     }
 
     fn generation_for(&mut self, ticket_type: TicketTypeRef) -> Option<u64> {

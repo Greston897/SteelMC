@@ -88,6 +88,7 @@ impl Default for TickerState {
 #[derive(Default)]
 pub(crate) struct WorldBlockEntityTickers {
     state: SyncMutex<TickerState>,
+    has_tickers: AtomicBool,
 }
 
 impl WorldBlockEntityTickers {
@@ -146,6 +147,7 @@ impl WorldBlockEntityTickers {
         } else {
             state.active.push(wrapper);
         }
+        self.has_tickers.store(true, Ordering::Release);
     }
 
     /// Removes the wrapper only when it still belongs to `holder`.
@@ -195,6 +197,9 @@ impl WorldBlockEntityTickers {
         is_overloaded: bool,
         overload_ticks: u32,
     ) {
+        if !self.has_tickers.load(Ordering::Acquire) {
+            return;
+        }
         if !runs_normally {
             self.tick_phase(false, |_| {});
             return;
@@ -285,6 +290,10 @@ impl WorldBlockEntityTickers {
         debug_assert!(state.active.is_empty());
         state.active = current;
         state.ticking = false;
+        self.has_tickers.store(
+            !state.active.is_empty() || !state.pending.is_empty(),
+            Ordering::Release,
+        );
     }
 
     fn tick_binding(

@@ -70,6 +70,17 @@ impl ChunkBatchPacing {
         Some(self.batch_quota.floor() as usize)
     }
 
+    fn needs_tick(&self) -> bool {
+        if !self.accepted_feedback.is_empty() {
+            return true;
+        }
+        if self.unacknowledged_batches >= self.max_unacknowledged_batches {
+            return false;
+        }
+        let max_batch_size = self.desired_chunks_per_tick.max(1.0);
+        self.batch_quota < max_batch_size
+    }
+
     fn commit_batch(&mut self, batch_size: usize) {
         debug_assert!(batch_size > 0);
         debug_assert!(batch_size as f32 <= self.batch_quota);
@@ -178,6 +189,13 @@ pub struct ChunkSender {
 }
 
 impl ChunkSender {
+    /// Returns whether this sender has pending chunks, unapplied client ACKs,
+    /// or pacing credit that still needs to accrue on this sending tick.
+    #[must_use]
+    pub fn needs_tick(&self) -> bool {
+        !self.pending_chunks.is_empty() || self.pacing.needs_tick()
+    }
+
     /// Clears chunk membership from the previous world while preserving connection pacing.
     pub(crate) fn clear_world_chunks(&mut self) {
         self.pending_chunks.clear();
@@ -240,6 +258,56 @@ impl ChunkSender {
         })
     }
 
+    fn encode_single_chunk(
+        prepared: &PreparedChunk,
+        has_skylight: bool,
+        cached_chunks: &FxHashMap<ChunkPos, EncodedChunk>,
+        compression: Option<CompressionInfo>,
+    ) -> Option<EncodedChunk> {
+        let holder = &prepared.holder;
+        let pos = prepared.pos;
+
+        if let Some(cached) = cached_chunks.get(&pos)
+            && cached.is_current_for(prepared)
+        {
+            return Some(cached.clone());
+        }
+
+        if !prepared.readiness.is_block_ticking()
+            || holder.ticking_readiness_snapshot() != prepared.readiness
+        {
+            return None;
+        }
+        let revision_before = holder.packet_content_revision();
+        let chunk = holder.try_full_chunk()?;
+
+        let packet = EncodedPacket::from_bare(
+            CLevelChunkWithLight {
+                x: pos.0.x,
+                z: pos.0.y,
+                chunk_data: chunk.extract_chunk_data(),
+                light_data: chunk.extract_light_data(has_skylight),
+            },
+            compression,
+            ConnectionProtocol::Play,
+        )
+        .expect("Failed to encode chunk packet");
+        let revision_after = holder.packet_content_revision();
+        if revision_before != revision_after
+            || holder.ticking_readiness_snapshot() != prepared.readiness
+        {
+            return None;
+        }
+
+        Some(EncodedChunk {
+            pos,
+            packet,
+            content_revision: revision_after,
+            holder: Arc::downgrade(holder),
+            readiness: prepared.readiness,
+        })
+    }
+
     /// Phase 2: Encode chunks without holding any lock. Called between prepare and commit.
     ///
     /// Uses the dedicated encoding pool to encode chunks in parallel. A per-tick
@@ -255,57 +323,36 @@ impl ChunkSender {
         encoding_pool: &ThreadPool,
     ) -> Vec<EncodedChunk> {
         let cached_chunks = &*cache;
-        let encoded_chunks = encoding_pool.install(|| {
-            batch
-                .chunks
-                .par_iter()
-                .map(|prepared| {
-                    let holder = &prepared.holder;
-                    let pos = prepared.pos;
-
-                    if let Some(cached) = cached_chunks.get(&pos)
-                        && cached.is_current_for(prepared)
-                    {
-                        return Some(cached.clone());
-                    }
-
-                    if !prepared.readiness.is_block_ticking()
-                        || holder.ticking_readiness_snapshot() != prepared.readiness
-                    {
-                        return None;
-                    }
-                    let revision_before = holder.packet_content_revision();
-                    let chunk = holder.try_full_chunk()?;
-
-                    let packet = EncodedPacket::from_bare(
-                        CLevelChunkWithLight {
-                            x: pos.0.x,
-                            z: pos.0.y,
-                            chunk_data: chunk.extract_chunk_data(),
-                            light_data: chunk.extract_light_data(batch.has_skylight),
-                        },
-                        compression,
-                        ConnectionProtocol::Play,
-                    )
-                    .expect("Failed to encode chunk packet");
-                    let revision_after = holder.packet_content_revision();
-                    if revision_before != revision_after
-                        || holder.ticking_readiness_snapshot() != prepared.readiness
-                    {
-                        return None;
-                    }
-
-                    Some(EncodedChunk {
-                        pos,
-                        packet,
-                        content_revision: revision_after,
-                        holder: Arc::downgrade(holder),
-                        readiness: prepared.readiness,
+        let encoded_chunks: Vec<EncodedChunk> =
+            if batch.chunks.len() <= 1 || encoding_pool.current_num_threads() <= 1 {
+                batch
+                    .chunks
+                    .iter()
+                    .filter_map(|prepared| {
+                        Self::encode_single_chunk(
+                            prepared,
+                            batch.has_skylight,
+                            cached_chunks,
+                            compression,
+                        )
                     })
+                    .collect()
+            } else {
+                encoding_pool.install(|| {
+                    batch
+                        .chunks
+                        .par_iter()
+                        .filter_map(|prepared| {
+                            Self::encode_single_chunk(
+                                prepared,
+                                batch.has_skylight,
+                                cached_chunks,
+                                compression,
+                            )
+                        })
+                        .collect()
                 })
-                .collect::<Vec<_>>()
-        });
-        let encoded_chunks = encoded_chunks.into_iter().flatten().collect::<Vec<_>>();
+            };
 
         for encoded in &encoded_chunks {
             cache.insert(encoded.pos, encoded.clone());

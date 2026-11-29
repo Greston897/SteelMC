@@ -2,7 +2,7 @@
 
 use std::{
     mem,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering},
     time::Duration,
 };
 
@@ -281,6 +281,10 @@ struct ChunkSchedulingTrackers {
     simulation: SimulationTicketManager,
 }
 
+const fn pack_distances(view_distance: u8, simulation_distance: u8) -> u16 {
+    u16::from_be_bytes([view_distance, simulation_distance])
+}
+
 /// Owns authoritative ticket sources and their two propagation trackers.
 ///
 /// Gameplay submissions only lock ingress. Update propagation locks trackers
@@ -290,9 +294,21 @@ pub(crate) struct ChunkSchedulingCoordinator {
     ticket_ingress: SyncMutex<TicketOperationIngress>,
     trackers: SyncMutex<ChunkSchedulingTrackers>,
     committed_receipt: AtomicU64,
+    applied_receipt: AtomicU64,
+    last_distances: AtomicU16,
+    has_pending_updates: AtomicBool,
+    has_timed_tickets: AtomicBool,
+    kept_active: AtomicBool,
 }
 
 impl ChunkSchedulingCoordinator {
+    fn sync_storage_flags(&self, storage: &ChunkTicketStorage) {
+        self.has_timed_tickets
+            .store(storage.has_timed_tickets(), Ordering::Release);
+        self.kept_active
+            .store(storage.keeps_dimension_active(), Ordering::Release);
+    }
+
     /// Returns whether any live ticket keeps this dimension active.
     ///
     /// Vanilla's `MinecraftServer.tickChildren` skips the idle check for a
@@ -300,7 +316,19 @@ impl ChunkSchedulingCoordinator {
     /// the query that makes the flag observable.
     #[must_use]
     pub(crate) fn dimension_kept_active(&self) -> bool {
-        self.ticket_ingress.lock().storage.keeps_dimension_active()
+        self.kept_active.load(Ordering::Acquire)
+    }
+
+    /// Returns whether any timed ticket currently awaits expiration.
+    #[must_use]
+    pub(crate) fn has_timed_tickets(&self) -> bool {
+        self.has_timed_tickets.load(Ordering::Acquire)
+    }
+
+    /// Returns whether queued ticket or distance updates await propagation.
+    #[must_use]
+    pub(crate) fn has_pending_updates(&self) -> bool {
+        self.has_pending_updates.load(Ordering::Acquire)
     }
 
     pub fn new(
@@ -310,6 +338,10 @@ impl ChunkSchedulingCoordinator {
     ) -> Self {
         let initial_load_sources = ticket_storage.initial_load_sources();
         let initial_simulation_sources = ticket_storage.initial_simulation_sources();
+        let has_initial_sources =
+            !initial_load_sources.is_empty() || !initial_simulation_sources.is_empty();
+        let has_timed_tickets = ticket_storage.has_timed_tickets();
+        let kept_active = ticket_storage.keeps_dimension_active();
         let mut load = LoadTicketManager::new();
         load.apply_source_updates(initial_load_sources);
         let mut simulation = SimulationTicketManager::new();
@@ -323,6 +355,11 @@ impl ChunkSchedulingCoordinator {
             )),
             trackers: SyncMutex::new(ChunkSchedulingTrackers { load, simulation }),
             committed_receipt: AtomicU64::new(ChunkTicketReceipt::INITIAL.0),
+            applied_receipt: AtomicU64::new(ChunkTicketReceipt::INITIAL.0),
+            last_distances: AtomicU16::new(pack_distances(view_distance, simulation_distance)),
+            has_pending_updates: AtomicBool::new(has_initial_sources),
+            has_timed_tickets: AtomicBool::new(has_timed_tickets),
+            kept_active: AtomicBool::new(kept_active),
         }
     }
 
@@ -330,14 +367,22 @@ impl ChunkSchedulingCoordinator {
         &self,
         operation: PlayerTicketOperation,
     ) -> ChunkTicketReceipt {
-        self.ticket_ingress.lock().push_player(operation)
+        let mut ingress = self.ticket_ingress.lock();
+        let receipt = ingress.push_player(operation);
+        self.sync_storage_flags(&ingress.storage);
+        self.has_pending_updates.store(true, Ordering::Release);
+        receipt
     }
 
     pub(crate) fn queue_player_ticket_operations(
         &self,
         operations: impl IntoIterator<Item = PlayerTicketOperation>,
     ) -> Option<ChunkTicketReceipt> {
-        self.ticket_ingress.lock().push_player_batch(operations)
+        let mut ingress = self.ticket_ingress.lock();
+        let receipt = ingress.push_player_batch(operations)?;
+        self.sync_storage_flags(&ingress.storage);
+        self.has_pending_updates.store(true, Ordering::Release);
+        Some(receipt)
     }
 
     pub(crate) fn acquire_chunk_request_leases(
@@ -345,9 +390,11 @@ impl ChunkSchedulingCoordinator {
         positions: impl IntoIterator<Item = ChunkPos>,
         ticket_level: ChunkTicketLevel,
     ) -> Option<ChunkTicketReceipt> {
-        self.ticket_ingress
-            .lock()
-            .acquire_chunk_request_leases(positions, ticket_level)
+        let mut ingress = self.ticket_ingress.lock();
+        let receipt = ingress.acquire_chunk_request_leases(positions, ticket_level)?;
+        self.sync_storage_flags(&ingress.storage);
+        self.has_pending_updates.store(true, Ordering::Release);
+        Some(receipt)
     }
 
     pub(crate) fn release_chunk_request_leases(
@@ -355,9 +402,11 @@ impl ChunkSchedulingCoordinator {
         positions: impl IntoIterator<Item = ChunkPos>,
         ticket_level: ChunkTicketLevel,
     ) -> Option<ChunkTicketReceipt> {
-        self.ticket_ingress
-            .lock()
-            .release_chunk_request_leases(positions, ticket_level)
+        let mut ingress = self.ticket_ingress.lock();
+        let receipt = ingress.release_chunk_request_leases(positions, ticket_level)?;
+        self.sync_storage_flags(&ingress.storage);
+        self.has_pending_updates.store(true, Ordering::Release);
+        Some(receipt)
     }
 
     pub fn run_all_updates(
@@ -365,9 +414,23 @@ impl ChunkSchedulingCoordinator {
         view_distance: u8,
         simulation_distance: u8,
     ) -> ChunkSchedulingUpdateBatch {
+        let packed_distances = pack_distances(view_distance, simulation_distance);
+        if !self.has_pending_updates.load(Ordering::Acquire)
+            && self.last_distances.load(Ordering::Acquire) == packed_distances
+        {
+            return ChunkSchedulingUpdateBatch {
+                through_receipt: ChunkTicketReceipt(self.applied_receipt.load(Ordering::Acquire)),
+                load_changes: Vec::new(),
+                simulation_changes: Vec::new(),
+            };
+        }
+
         let mut trackers = self.trackers.lock();
         let projections = {
             let mut ingress = self.ticket_ingress.lock();
+            self.has_pending_updates.store(false, Ordering::Release);
+            self.last_distances
+                .store(packed_distances, Ordering::Release);
             ingress.take_source_projections(view_distance, simulation_distance)
         };
 
@@ -381,6 +444,9 @@ impl ChunkSchedulingCoordinator {
         trackers.load.run_all_updates();
         let load_changes = trackers.load.take_changes();
 
+        self.applied_receipt
+            .store(projections.through_receipt.0, Ordering::Release);
+
         ChunkSchedulingUpdateBatch {
             through_receipt: projections.through_receipt,
             load_changes,
@@ -391,19 +457,34 @@ impl ChunkSchedulingCoordinator {
     pub(crate) fn add_or_refresh_portal_ticket(&self, pos: ChunkPos) {
         let mut ingress = self.ticket_ingress.lock();
         let changes = ingress.storage.add_or_refresh_portal_ticket(pos);
+        let changed = !changes.is_empty();
         ingress.record_changes(changes);
+        self.sync_storage_flags(&ingress.storage);
+        if changed {
+            self.has_pending_updates.store(true, Ordering::Release);
+        }
     }
 
     pub(crate) fn add_or_refresh_dragon_ticket(&self, pos: ChunkPos) {
         let mut ingress = self.ticket_ingress.lock();
         let changes = ingress.storage.add_or_refresh_dragon_ticket(pos);
+        let changed = !changes.is_empty();
         ingress.record_changes(changes);
+        self.sync_storage_flags(&ingress.storage);
+        if changed {
+            self.has_pending_updates.store(true, Ordering::Release);
+        }
     }
 
     pub(crate) fn remove_dragon_ticket(&self, pos: ChunkPos) {
         let mut ingress = self.ticket_ingress.lock();
         let changes = ingress.storage.remove_dragon_ticket(pos);
+        let changed = !changes.is_empty();
         ingress.record_changes(changes);
+        self.sync_storage_flags(&ingress.storage);
+        if changed {
+            self.has_pending_updates.store(true, Ordering::Release);
+        }
     }
 
     #[must_use]
@@ -420,22 +501,39 @@ impl ChunkSchedulingCoordinator {
     pub(crate) fn add_forced_ticket(&self, pos: ChunkPos) {
         let mut ingress = self.ticket_ingress.lock();
         let changes = ingress.storage.add_forced_ticket(pos);
+        let changed = !changes.is_empty();
         ingress.record_changes(changes);
+        self.sync_storage_flags(&ingress.storage);
+        if changed {
+            self.has_pending_updates.store(true, Ordering::Release);
+        }
     }
 
     /// Removes `pos` from the force-loaded set. Returns whether it was there.
     ///
-    /// The next scheduling pass drops the projected tickets, so the caller only
-    /// needs the boolean for its feedback message.
+    /// Dirty source positions are recorded so the next scheduling pass drops
+    /// the projected loading and simulation levels cleanly.
     pub(crate) fn remove_forced_ticket(&self, pos: ChunkPos) -> bool {
         let mut ingress = self.ticket_ingress.lock();
-        ingress.storage.remove_forced_ticket(pos)
+        let (removed, changes) = ingress.storage.remove_forced_ticket_with_changes(pos);
+        let changed = !changes.is_empty();
+        ingress.record_changes(changes);
+        self.sync_storage_flags(&ingress.storage);
+        if changed {
+            self.has_pending_updates.store(true, Ordering::Release);
+        }
+        removed
     }
 
     pub(crate) fn add_or_refresh_ender_pearl_ticket(&self, pos: ChunkPos) {
         let mut ingress = self.ticket_ingress.lock();
         let changes = ingress.storage.add_or_refresh_ender_pearl_ticket(pos);
+        let changed = !changes.is_empty();
         ingress.record_changes(changes);
+        self.sync_storage_flags(&ingress.storage);
+        if changed {
+            self.has_pending_updates.store(true, Ordering::Release);
+        }
     }
 
     #[must_use]
@@ -447,9 +545,17 @@ impl ChunkSchedulingCoordinator {
     }
 
     pub(crate) fn tick_timed_tickets(&self, expirations: &[TimedTicketExpiration]) {
+        if expirations.is_empty() {
+            return;
+        }
         let mut ingress = self.ticket_ingress.lock();
         let changes = ingress.storage.tick_timed_tickets(expirations);
+        let changed = !changes.is_empty();
         ingress.record_changes(changes);
+        self.sync_storage_flags(&ingress.storage);
+        if changed {
+            self.has_pending_updates.store(true, Ordering::Release);
+        }
     }
 
     #[must_use]
@@ -463,6 +569,9 @@ impl ChunkSchedulingCoordinator {
     }
 
     pub fn recycle_update_batch(&self, batch: ChunkSchedulingUpdateBatch) {
+        if batch.load_changes.capacity() == 0 && batch.simulation_changes.capacity() == 0 {
+            return;
+        }
         let mut trackers = self.trackers.lock();
         trackers.load.recycle_changes(batch.load_changes);
         trackers
@@ -685,5 +794,42 @@ mod tests {
                 updated_distance
             ))
         );
+    }
+
+    #[test]
+    fn remove_forced_ticket_propagates_unload_and_updates_active_flag() {
+        let coordinator = coordinator(TEST_SIMULATION_DISTANCE_CHUNKS);
+        let pos = ChunkPos::new(12, -7);
+
+        coordinator.add_forced_ticket(pos);
+        assert!(coordinator.dimension_kept_active());
+        let added =
+            coordinator.run_all_updates(TEST_VIEW_DISTANCE_CHUNKS, TEST_SIMULATION_DISTANCE_CHUNKS);
+        assert!(has_load_change(
+            &added.load_changes,
+            pos,
+            Some(ChunkTicketLevel::ENTITY_TICKING_CHUNK),
+        ));
+        assert!(has_simulation_change(
+            &added.simulation_changes,
+            pos,
+            Some(ChunkTicketLevel::ENTITY_TICKING_CHUNK),
+        ));
+        coordinator.recycle_update_batch(added);
+
+        // Quiescent pass uses the lock-free fast path and produces no changes.
+        let idle =
+            coordinator.run_all_updates(TEST_VIEW_DISTANCE_CHUNKS, TEST_SIMULATION_DISTANCE_CHUNKS);
+        assert!(idle.load_changes.is_empty());
+        assert!(idle.simulation_changes.is_empty());
+        coordinator.recycle_update_batch(idle);
+
+        assert!(coordinator.remove_forced_ticket(pos));
+        assert!(!coordinator.dimension_kept_active());
+        let removed =
+            coordinator.run_all_updates(TEST_VIEW_DISTANCE_CHUNKS, TEST_SIMULATION_DISTANCE_CHUNKS);
+        assert!(has_load_change(&removed.load_changes, pos, None));
+        assert!(has_simulation_change(&removed.simulation_changes, pos, None));
+        assert_eq!(coordinator.simulation_level(pos), None);
     }
 }

@@ -13,6 +13,7 @@ struct WorldTickRequest {
 }
 
 struct WorldTickWorker {
+    world: Arc<World>,
     world_key: Arc<str>,
     requests: Option<Sender<WorldTickRequest>>,
     thread: Option<thread::JoinHandle<()>>,
@@ -21,17 +22,19 @@ struct WorldTickWorker {
 impl WorldTickWorker {
     fn spawn(index: usize, world: Arc<World>) -> io::Result<Self> {
         let world_key = Arc::<str>::from(world.key.to_string());
+        let worker_world = Arc::clone(&world);
         let (request_sender, request_receiver) = channel::bounded::<WorldTickRequest>(1);
         let thread = thread::Builder::new()
             .name(format!("world-tick-{index}"))
             .spawn(move || {
                 while let Ok(request) = request_receiver.recv() {
-                    let timings = world.tick_game(request.tick_count, request.runs_normally);
+                    let timings = worker_world.tick_game(request.tick_count, request.runs_normally);
                     let _ = request.response.send(timings);
                 }
             })?;
 
         Ok(Self {
+            world,
             world_key,
             requests: Some(request_sender),
             thread: Some(thread),
@@ -85,6 +88,11 @@ pub(super) enum WorldTickWorkerError {
     MissingResponse { world: Arc<str> },
 }
 
+enum WorldTickSlot {
+    Dispatched(oneshot::Receiver<WorldGameTickTimings>),
+    Inline(WorldGameTickTimings),
+}
+
 pub(super) struct WorldTickWorkers {
     workers: Vec<WorldTickWorker>,
 }
@@ -103,20 +111,50 @@ impl WorldTickWorkers {
         tick_count: u64,
         runs_normally: bool,
     ) -> Result<Vec<WorldGameTickTimings>, WorldTickWorkerError> {
-        let mut responses = Vec::with_capacity(self.workers.len());
-        for worker in &self.workers {
-            responses.push(worker.start_tick(tick_count, runs_normally)?);
+        // Active worlds always run on their dedicated worker threads so the main
+        // tokio runtime stays responsive for network I/O; completely idle
+        // dimensions (no players, no chunks, no ticking entities) tick inline to
+        // avoid waking sleeping OS threads 20 times per second for microsecond
+        // no-op ticks.
+        let mut slots = Vec::with_capacity(self.workers.len());
+        let mut inline_indices = Vec::new();
+        for (index, worker) in self.workers.iter().enumerate() {
+            if worker.world.is_idle_for_inline_tick() {
+                inline_indices.push(index);
+                slots.push(None);
+            } else {
+                slots.push(Some(WorldTickSlot::Dispatched(
+                    worker.start_tick(tick_count, runs_normally)?,
+                )));
+            }
         }
 
-        let mut timings = Vec::with_capacity(responses.len());
-        for (worker, response) in self.workers.iter().zip(responses) {
-            timings.push(
-                response
-                    .await
-                    .map_err(|_| WorldTickWorkerError::MissingResponse {
+        // Run idle worlds inline while any active worlds execute in parallel on
+        // their dedicated workers.
+        for index in inline_indices {
+            let timings = self.workers[index]
+                .world
+                .tick_game(tick_count, runs_normally);
+            slots[index] = Some(WorldTickSlot::Inline(timings));
+        }
+
+        let mut timings = Vec::with_capacity(slots.len());
+        for (worker, slot) in self.workers.iter().zip(slots) {
+            match slot {
+                Some(WorldTickSlot::Inline(inline_timings)) => timings.push(inline_timings),
+                Some(WorldTickSlot::Dispatched(response)) => timings.push(
+                    response
+                        .await
+                        .map_err(|_| WorldTickWorkerError::MissingResponse {
+                            world: Arc::clone(&worker.world_key),
+                        })?,
+                ),
+                None => {
+                    return Err(WorldTickWorkerError::MissingResponse {
                         world: Arc::clone(&worker.world_key),
-                    })?,
-            );
+                    });
+                }
+            }
         }
         Ok(timings)
     }

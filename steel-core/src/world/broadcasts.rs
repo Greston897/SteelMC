@@ -80,6 +80,9 @@ impl World {
 
     /// Broadcasts a packet to all players in the world.
     pub fn broadcast_to_all<P: ClientPacket>(&self, packet: P) {
+        if self.players.is_empty() {
+            return;
+        }
         let Ok(encoded) =
             EncodedPacket::from_bare(packet, self.compression, ConnectionProtocol::Play)
         else {
@@ -90,6 +93,9 @@ impl World {
 
     /// Broadcasts a packet to all players in the world except one (identified by entity ID).
     pub fn broadcast_to_all_except<P: ClientPacket>(&self, packet: P, exclude: i32) {
+        if self.players.is_empty() {
+            return;
+        }
         let Ok(encoded) =
             EncodedPacket::from_bare(packet, self.compression, ConnectionProtocol::Play)
         else {
@@ -154,12 +160,29 @@ impl World {
         packet: P,
         exclude: Option<i32>,
     ) {
+        if self.players.is_empty() {
+            return;
+        }
+        let tracking_players = self.get_packet_tracking_players(chunk);
+        if !tracking_players
+            .iter()
+            .any(|entity_id| Some(*entity_id) != exclude)
+        {
+            return;
+        }
         let Ok(encoded) =
             EncodedPacket::from_bare(packet, self.compression, ConnectionProtocol::Play)
         else {
             return;
         };
-        self.broadcast_to_nearby_encoded(chunk, encoded, exclude);
+        for entity_id in tracking_players {
+            if Some(entity_id) == exclude {
+                continue;
+            }
+            if let Some(player) = self.players.get_by_entity_id(entity_id) {
+                player.connection.send_encoded(encoded.clone());
+            }
+        }
     }
 
     /// Broadcasts an already-encoded packet to all players tracking the given chunk.
@@ -254,6 +277,12 @@ impl World {
         packet: P,
         exclude: Option<i32>,
     ) {
+        if !self
+            .entity_tracker
+            .has_tracking_players_except(entity_id, exclude)
+        {
+            return;
+        }
         let Ok(encoded) =
             EncodedPacket::from_bare(packet, self.compression, ConnectionProtocol::Play)
         else {
@@ -269,20 +298,27 @@ impl World {
         packet: P,
         excluded_player_ids: &[i32],
     ) {
+        if !self
+            .entity_tracker
+            .has_tracking_players_except_many(entity_id, excluded_player_ids)
+        {
+            return;
+        }
         let Ok(encoded) =
             EncodedPacket::from_bare(packet, self.compression, ConnectionProtocol::Play)
         else {
             return;
         };
 
-        for player_id in self.entity_tracker.tracking_player_ids(entity_id) {
-            if excluded_player_ids.contains(&player_id) {
-                continue;
-            }
-            if let Some(player) = self.players.get_by_entity_id(player_id) {
-                player.connection.send_encoded(encoded.clone());
-            }
-        }
+        self.entity_tracker
+            .for_each_tracking_player_id(entity_id, |player_id| {
+                if excluded_player_ids.contains(&player_id) {
+                    return;
+                }
+                if let Some(player) = self.players.get_by_entity_id(player_id) {
+                    player.connection.send_encoded(encoded.clone());
+                }
+            });
     }
 
     /// Broadcasts an entity movement sync packet to players currently tracking an entity.
@@ -292,6 +328,12 @@ impl World {
         packet: EntityMovementSyncPacket,
         exclude: Option<i32>,
     ) {
+        if !self
+            .entity_tracker
+            .has_tracking_players_except(entity_id, exclude)
+        {
+            return;
+        }
         let Some(encoded) = self.encode_movement_sync_packet(packet) else {
             return;
         };
@@ -305,14 +347,15 @@ impl World {
         packet: EncodedPacket,
         exclude: Option<i32>,
     ) {
-        for player_id in self.entity_tracker.tracking_player_ids(entity_id) {
-            if Some(player_id) == exclude {
-                continue;
-            }
-            if let Some(player) = self.players.get_by_entity_id(player_id) {
-                player.connection.send_encoded(packet.clone());
-            }
-        }
+        self.entity_tracker
+            .for_each_tracking_player_id(entity_id, |player_id| {
+                if Some(player_id) == exclude {
+                    return;
+                }
+                if let Some(player) = self.players.get_by_entity_id(player_id) {
+                    player.connection.send_encoded(packet.clone());
+                }
+            });
     }
 
     pub(super) fn encode_movement_sync_packet(

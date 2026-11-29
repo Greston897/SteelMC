@@ -354,6 +354,8 @@ pub struct World {
     handling_tick: AtomicBool,
     /// Ordered, duplicate-suppressing server block events awaiting execution.
     block_events: SyncMutex<BlockEventQueue>,
+    /// Lock-free mirror indicating whether `block_events` may be non-empty.
+    has_block_events: AtomicBool,
     /// Vanilla collecting neighbor updater shared by all live block mutations.
     neighbor_updater: CollectingNeighborUpdater,
     /// Central runtime entity ownership and lookup.
@@ -607,6 +609,7 @@ impl World {
                 tick_runs_normally: AtomicBool::new(true),
                 handling_tick: AtomicBool::new(false),
                 block_events: SyncMutex::new(BlockEventQueue::default()),
+                has_block_events: AtomicBool::new(false),
                 neighbor_updater: CollectingNeighborUpdater::new(max_chained_neighbor_updates),
                 entity_manager: WorldEntityManager::new(),
                 domain_entity_directory: SyncRwLock::new(None),
@@ -1544,6 +1547,16 @@ impl World {
         self.chunk_map.dimension_kept_active()
     }
 
+    /// Returns whether this world has no players, loaded/pending chunks, or
+    /// ticking entities and is therefore cheap enough to tick inline without
+    /// waking its dedicated worker thread.
+    #[must_use]
+    pub fn is_idle_for_inline_tick(&self) -> bool {
+        self.players.is_empty()
+            && self.chunk_map.is_idle()
+            && !self.entity_manager.has_ticking_entities()
+    }
+
     /// Vanilla keeps ticking removed players from their connection.
     ///
     /// Steel ticks players through the entity manager, which skips removed
@@ -1700,6 +1713,11 @@ impl World {
                         player.connection.send_encoded(encoded);
                     },
                     entity_data: |entity_id, dirty_entity_data| {
+                        let self_player = self.players.get_by_entity_id(entity_id);
+                        let has_trackers = self.entity_tracker.has_tracking_players(entity_id);
+                        if !has_trackers && self_player.is_none() {
+                            return;
+                        }
                         let packet = CSetEntityData::new(entity_id, dirty_entity_data);
                         let Ok(encoded) = EncodedPacket::from_bare(
                             packet,
@@ -1708,12 +1726,25 @@ impl World {
                         ) else {
                             return;
                         };
-                        self.broadcast_to_entity_trackers_encoded(entity_id, encoded.clone(), None);
-                        if let Some(player) = self.players.get_by_entity_id(entity_id) {
+                        if let Some(player) = self_player {
+                            if has_trackers {
+                                self.broadcast_to_entity_trackers_encoded(
+                                    entity_id,
+                                    encoded.clone(),
+                                    None,
+                                );
+                            }
                             player.connection.send_encoded(encoded);
+                        } else {
+                            self.broadcast_to_entity_trackers_encoded(entity_id, encoded, None);
                         }
                     },
                     attributes: |entity_id, dirty_attributes| {
+                        let self_player = self.players.get_by_entity_id(entity_id);
+                        let has_trackers = self.entity_tracker.has_tracking_players(entity_id);
+                        if !has_trackers && self_player.is_none() {
+                            return;
+                        }
                         let packet = CUpdateAttributes::new(entity_id, dirty_attributes);
                         let Ok(encoded) = EncodedPacket::from_bare(
                             packet,
@@ -1722,9 +1753,17 @@ impl World {
                         ) else {
                             return;
                         };
-                        self.broadcast_to_entity_trackers_encoded(entity_id, encoded.clone(), None);
-                        if let Some(player) = self.players.get_by_entity_id(entity_id) {
+                        if let Some(player) = self_player {
+                            if has_trackers {
+                                self.broadcast_to_entity_trackers_encoded(
+                                    entity_id,
+                                    encoded.clone(),
+                                    None,
+                                );
+                            }
                             player.connection.send_encoded(encoded);
+                        } else {
+                            self.broadcast_to_entity_trackers_encoded(entity_id, encoded, None);
                         }
                     },
                     mob_effects: |player_id, packet| {
@@ -1737,6 +1776,9 @@ impl World {
                         }
                     },
                     equipment: |entity_id, packet: CSetEquipment| {
+                        if !self.entity_tracker.has_tracking_players(entity_id) {
+                            return;
+                        }
                         let Ok(encoded) = EncodedPacket::from_bare(
                             packet,
                             self.compression,
@@ -1752,6 +1794,9 @@ impl World {
                         }
                     },
                     entity_link: |entity_id, packet: CSetEntityLink| {
+                        if !self.entity_tracker.has_tracking_players(entity_id) {
+                            return;
+                        }
                         let Ok(encoded) = EncodedPacket::from_bare(
                             packet,
                             self.compression,
@@ -1785,6 +1830,9 @@ impl World {
 
     /// Runs vanilla `PhantomSpawner.tick` for this world.
     pub fn tick_phantom_spawner(self: &Arc<Self>) {
+        if !self.allows_phantoms() {
+            return;
+        }
         let world = Arc::clone(self);
         let mut spawner = self.phantoms.lock();
         spawner.tick(&world);
@@ -1792,6 +1840,9 @@ impl World {
 
     /// Runs vanilla `PatrolSpawner.tick` for this world.
     pub fn tick_patrol_spawner(self: &Arc<Self>) {
+        if !self.allows_patrols() {
+            return;
+        }
         let world = Arc::clone(self);
         let mut spawner = self.patrols.lock();
         spawner.tick(&world);
@@ -1829,6 +1880,9 @@ impl World {
 
     /// Runs vanilla `WanderingTraderSpawner.tick` for this world.
     pub fn tick_wandering_trader_spawner(self: &Arc<Self>) {
+        if !self.allows_wandering_traders() {
+            return;
+        }
         // Clone the handle out of the lock so the spawner can query the world
         // (entities, heightmaps, game rules) while it holds its own state.
         let world = Arc::clone(self);

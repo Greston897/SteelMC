@@ -725,6 +725,78 @@ impl EntityTracker {
             .unwrap_or_default()
     }
 
+    /// Returns whether at least one player is currently tracking `entity_id`.
+    #[must_use]
+    pub fn has_tracking_players(&self, entity_id: i32) -> bool {
+        self.entities
+            .read_sync(&entity_id, |_, tracked| !tracked.seen_by.read().is_empty())
+            .unwrap_or(false)
+    }
+
+    /// Returns whether at least one player (other than `exclude`) is currently tracking `entity_id`.
+    #[must_use]
+    pub fn has_tracking_players_except(&self, entity_id: i32, exclude: Option<i32>) -> bool {
+        self.entities
+            .read_sync(&entity_id, |_, tracked| {
+                let seen_by = tracked.seen_by.read();
+                match exclude {
+                    None => !seen_by.is_empty(),
+                    Some(excluded) => seen_by.iter().any(|player_id| *player_id != excluded),
+                }
+            })
+            .unwrap_or(false)
+    }
+
+    /// Returns whether at least one player not in `excluded_player_ids` is tracking `entity_id`.
+    #[must_use]
+    pub fn has_tracking_players_except_many(
+        &self,
+        entity_id: i32,
+        excluded_player_ids: &[i32],
+    ) -> bool {
+        self.entities
+            .read_sync(&entity_id, |_, tracked| {
+                let seen_by = tracked.seen_by.read();
+                seen_by
+                    .iter()
+                    .any(|player_id| !excluded_player_ids.contains(player_id))
+            })
+            .unwrap_or(false)
+    }
+
+    /// Invokes `f` for each player currently tracking `entity_id` after releasing
+    /// the tracker locks, using a stack buffer to avoid heap allocation for common
+    /// viewer counts.
+    pub fn for_each_tracking_player_id(&self, entity_id: i32, mut f: impl FnMut(i32)) {
+        const INLINE_CAP: usize = 16;
+        let mut inline_buf = [0_i32; INLINE_CAP];
+        let mut inline_len = 0_usize;
+        let mut overflow = Vec::new();
+
+        let _ = self.entities.read_sync(&entity_id, |_, tracked| {
+            let seen_by = tracked.seen_by.read();
+            if seen_by.len() <= INLINE_CAP {
+                for &player_id in seen_by.iter() {
+                    inline_buf[inline_len] = player_id;
+                    inline_len += 1;
+                }
+            } else {
+                overflow.reserve(seen_by.len());
+                overflow.extend(seen_by.iter().copied());
+            }
+        });
+
+        if overflow.is_empty() {
+            for &player_id in &inline_buf[..inline_len] {
+                f(player_id);
+            }
+        } else {
+            for player_id in overflow {
+                f(player_id);
+            }
+        }
+    }
+
     fn remove_dead_entity(&self, entity_id: i32) {
         // Note: We don't send despawn packets here because the players
         // will get updated via player view changes or explicit removals.

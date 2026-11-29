@@ -773,6 +773,9 @@ pub struct WorldEntityManager {
     /// Lock-free mirror of `state.by_hard_collision_cell.len()` so movement collision
     /// queries skip acquiring `state.read()` when no hard-colliding entities exist.
     hard_collision_cell_count: AtomicUsize,
+    /// Lock-free mirror of `state.tick_list.len()` so idle-world checks and
+    /// empty `tick_entities` passes skip locking `state`.
+    ticking_entity_count: AtomicUsize,
 }
 
 impl fmt::Debug for WorldEntityManager {
@@ -795,6 +798,7 @@ impl WorldEntityManager {
         Self {
             state: SyncRwLock::new(ManagerState::default()),
             hard_collision_cell_count: AtomicUsize::new(0),
+            ticking_entity_count: AtomicUsize::new(0),
         }
     }
 
@@ -802,6 +806,21 @@ impl WorldEntityManager {
     fn sync_hard_collision_count(&self, state: &ManagerState) {
         self.hard_collision_cell_count
             .store(state.by_hard_collision_cell.len(), Ordering::Release);
+        self.ticking_entity_count
+            .store(state.tick_list.len(), Ordering::Release);
+    }
+
+    #[inline]
+    fn sync_ticking_entity_count(&self, state: &ManagerState) {
+        self.ticking_entity_count
+            .store(state.tick_list.len(), Ordering::Release);
+    }
+
+    /// Returns whether at least one entity is currently in the world's ticking set.
+    #[must_use]
+    #[inline]
+    pub fn has_ticking_entities(&self) -> bool {
+        self.ticking_entity_count.load(Ordering::Acquire) > 0
     }
 
     /// Returns whether runtime entity ownership for this chunk is loaded.
@@ -866,7 +885,9 @@ impl WorldEntityManager {
             return EntityLifecycleChanges::default();
         }
 
-        Self::apply_chunk_visibility_change(&mut state, pos, previous, visibility)
+        let lifecycle = Self::apply_chunk_visibility_change(&mut state, pos, previous, visibility);
+        self.sync_ticking_entity_count(&state);
+        lifecycle
     }
 
     fn push_unique_entity(
@@ -1365,6 +1386,7 @@ impl WorldEntityManager {
 
         if old_ticking && !new_ticking {
             state.tick_list.remove(entity_id);
+            self.sync_ticking_entity_count(&state);
         } else if !old_ticking && new_ticking {
             let ManagerState {
                 live_by_id,
@@ -1375,6 +1397,7 @@ impl WorldEntityManager {
             if let Some(entry) = live_by_id.get(entity_id) {
                 tick_list.add(&entry.entity);
             }
+            self.sync_ticking_entity_count(&state);
         }
 
         Ok(EntityMoveUpdate {
@@ -1934,6 +1957,9 @@ impl WorldEntityManager {
         is_overloaded: bool,
         overload_ticks: u32,
     ) -> FxHashSet<ChunkPos> {
+        if !self.has_ticking_entities() {
+            return FxHashSet::default();
+        }
         // Single state read snapshots ticking entities and manager-owned chunks directly,
         // avoiding a second lock and intermediate hash map allocation on the hot path.
         let tick_candidates: Vec<(SharedEntity, Option<ChunkPos>)> = {

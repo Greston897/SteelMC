@@ -223,6 +223,8 @@ pub struct ChunkMap {
     pub(crate) unloading_chunks: scc::HashMap<ChunkPos, Arc<ChunkHolder>, FxBuildHasher>,
     /// Queue of pending generation tasks.
     pub pending_generation_tasks: SyncMutex<Vec<Arc<ChunkGenerationTask>>>,
+    /// Lock-free mirror indicating whether `pending_generation_tasks` may be non-empty.
+    has_pending_generation_tasks: AtomicBool,
     /// Tracker for generation, save, and unload tasks.
     pub task_tracker: TaskTracker,
     /// Authoritative ticket storage and loading/simulation propagation.
@@ -237,6 +239,8 @@ pub struct ChunkMap {
     ticking_chunks: ArcSwap<TickingChunkSnapshot>,
     /// Final-unload callbacks waiting for the serialized lifecycle boundary.
     finalized_block_entity_unloads: SyncMutex<Vec<FinalizedBlockEntityUnload>>,
+    /// Lock-free mirror indicating whether `finalized_block_entity_unloads` may be non-empty.
+    has_finalized_block_entity_unloads: AtomicBool,
     /// The world generation context.
     pub world_gen_context: Arc<WorldGenContext>,
     /// The thread pool to use for chunk generation (throughput-oriented).
@@ -387,6 +391,7 @@ impl ChunkMap {
             chunks: scc::HashMap::with_capacity_and_hasher(2048, FxBuildHasher),
             unloading_chunks: scc::HashMap::with_capacity_and_hasher(256, FxBuildHasher),
             pending_generation_tasks: SyncMutex::new(Vec::with_capacity(32)),
+            has_pending_generation_tasks: AtomicBool::new(false),
             task_tracker: TaskTracker::new(),
             scheduling: ChunkSchedulingCoordinator::new(
                 ticket_storage,
@@ -398,6 +403,7 @@ impl ChunkMap {
             full_neighborhood: SyncMutex::new(FullNeighborhoodIndex::default()),
             ticking_chunks: ArcSwap::from_pointee(TickingChunkSnapshot::default()),
             finalized_block_entity_unloads: SyncMutex::new(Vec::new()),
+            has_finalized_block_entity_unloads: AtomicBool::new(false),
             world_gen_context: Arc::new(WorldGenContext::new(
                 generator,
                 world,
@@ -461,7 +467,12 @@ impl ChunkMap {
         self.generation_refill_cancel_token.cancel();
         self.generation_refill_notify.notify_waiters();
 
-        let pending = mem::take(&mut *self.pending_generation_tasks.lock());
+        let pending = {
+            let mut guard = self.pending_generation_tasks.lock();
+            self.has_pending_generation_tasks
+                .store(false, Ordering::Release);
+            mem::take(&mut *guard)
+        };
         for task in pending {
             task.cancel();
             task.center_holder().clear_generation_task_if_current(&task);
@@ -469,15 +480,34 @@ impl ChunkMap {
     }
 
     pub(crate) fn notify_generation_refill(&self) {
-        self.generation_refill_notify.notify_one();
+        if self.has_pending_generation_tasks.load(Ordering::Acquire) {
+            self.generation_refill_notify.notify_one();
+        }
     }
 
     fn run_or_notify_generation_refill(&self) {
+        if !self.has_pending_generation_tasks.load(Ordering::Acquire) {
+            return;
+        }
         if self.generation_refill_started.load(Ordering::Acquire) {
             self.notify_generation_refill();
         } else {
             self.run_generation_tasks_b();
         }
+    }
+
+    /// Returns whether this chunk map currently has no active/unloading chunks,
+    /// queued ticket changes, or pending light/block broadcasts.
+    #[must_use]
+    pub(crate) fn is_idle(&self) -> bool {
+        self.chunks.is_empty()
+            && self.unloading_chunks.is_empty()
+            && !self.scheduling.has_pending_updates()
+            && !self.scheduling.has_timed_tickets()
+            && !self.has_pending_light_updates.load(Ordering::Acquire)
+            && !self.has_chunks_to_broadcast.load(Ordering::Acquire)
+            && !self.has_finalized_block_entity_unloads.load(Ordering::Acquire)
+            && !self.has_pending_generation_tasks.load(Ordering::Acquire)
     }
 
     /// Executes a function with access to a fully loaded chunk.
@@ -678,7 +708,13 @@ impl ChunkMap {
 
     /// Advances eligible timed chunk tickets by one server tick.
     pub(crate) fn tick_timed_tickets(&self) {
+        if !self.scheduling.has_timed_tickets() {
+            return;
+        }
         let expirations = self.eligible_timed_ticket_expirations();
+        if expirations.is_empty() {
+            return;
+        }
         self.scheduling.tick_timed_tickets(&expirations);
     }
 
@@ -1457,7 +1493,18 @@ impl ChunkMap {
     }
 
     fn finish_block_entity_unloads(&self) {
-        let finalized = mem::take(&mut *self.finalized_block_entity_unloads.lock());
+        if !self
+            .has_finalized_block_entity_unloads
+            .load(Ordering::Acquire)
+        {
+            return;
+        }
+        let finalized = {
+            let mut guard = self.finalized_block_entity_unloads.lock();
+            self.has_finalized_block_entity_unloads
+                .store(false, Ordering::Release);
+            mem::take(&mut *guard)
+        };
         if finalized.is_empty() {
             return;
         }

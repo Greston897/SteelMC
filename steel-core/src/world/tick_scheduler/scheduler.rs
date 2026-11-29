@@ -7,6 +7,8 @@ use super::{
 
 pub(crate) struct WorldTickScheduler {
     next_sub_tick_order: AtomicI64,
+    next_block_deadline: AtomicI64,
+    next_fluid_deadline: AtomicI64,
     phase: SyncRwLock<()>,
     pub(super) state: SyncMutex<WorldTickSchedulerState>,
 }
@@ -175,9 +177,29 @@ impl WorldTickScheduler {
     pub(crate) fn new() -> Self {
         Self {
             next_sub_tick_order: AtomicI64::new(0),
+            next_block_deadline: AtomicI64::new(i64::MAX),
+            next_fluid_deadline: AtomicI64::new(i64::MAX),
             phase: SyncRwLock::new(()),
             state: SyncMutex::new(WorldTickSchedulerState::default()),
         }
+    }
+
+    #[inline]
+    fn sync_deadline_atomic(&self, state: &WorldTickSchedulerState, kind: TickKind) {
+        let next = state
+            .deadlines(kind)
+            .first()
+            .map_or(i64::MAX, |(trigger_tick, _)| *trigger_tick);
+        match kind {
+            TickKind::Block => self.next_block_deadline.store(next, AtomicOrdering::Release),
+            TickKind::Fluid => self.next_fluid_deadline.store(next, AtomicOrdering::Release),
+        }
+    }
+
+    #[inline]
+    fn sync_all_deadline_atomics(&self, state: &WorldTickSchedulerState) {
+        self.sync_deadline_atomic(state, TickKind::Block);
+        self.sync_deadline_atomic(state, TickKind::Fluid);
     }
 
     /// Allocates the world-global order before container lookup or deduplication.
@@ -266,6 +288,7 @@ impl WorldTickScheduler {
         }
         state.set_head(pos, TickKind::Block, block_head)?;
         state.set_head(pos, TickKind::Fluid, fluid_head)?;
+        self.sync_all_deadline_atomics(&state);
         Ok(())
     }
 
@@ -292,6 +315,7 @@ impl WorldTickScheduler {
                         "unloaded active fluid-tick head was absent from its deadline index"
                     );
                 }
+                self.sync_all_deadline_atomics(&state);
             }
             registered
         };
@@ -359,6 +383,7 @@ impl WorldTickScheduler {
                 );
             }
         }
+        self.sync_all_deadline_atomics(&state);
         Ok(())
     }
 
@@ -417,6 +442,7 @@ impl WorldTickScheduler {
             return Err(TickSchedulerError::ContainerMismatch(chunk.common().pos));
         }
         state.set_head(chunk.common().pos, TickKind::Block, head)?;
+        self.sync_deadline_atomic(&state, TickKind::Block);
         Ok(true)
     }
 
@@ -475,6 +501,7 @@ impl WorldTickScheduler {
             return Err(TickSchedulerError::ContainerMismatch(chunk.common().pos));
         }
         state.set_head(chunk.common().pos, TickKind::Fluid, head)?;
+        self.sync_deadline_atomic(&state, TickKind::Fluid);
         Ok(true)
     }
 
@@ -513,14 +540,23 @@ impl WorldTickScheduler {
         current_tick: i64,
         max_ticks: usize,
     ) -> ScheduledTickBatch<T> {
-        if max_ticks == 0 {
+        let next_deadline = match kind {
+            TickKind::Block => self.next_block_deadline.load(AtomicOrdering::Acquire),
+            TickKind::Fluid => self.next_fluid_deadline.load(AtomicOrdering::Acquire),
+        };
+        if max_ticks == 0 || current_tick < next_deadline {
             return ScheduledTickBatch {
                 ticks: Vec::new(),
                 changed_containers: Vec::new(),
             };
         }
         let _phase = self.phase.write();
-        let due = self.state.lock().take_due(kind, current_tick);
+        let due = {
+            let mut state = self.state.lock();
+            let due = state.take_due(kind, current_tick);
+            self.sync_deadline_atomic(&state, kind);
+            due
+        };
         if due.is_empty() {
             return ScheduledTickBatch {
                 ticks: Vec::new(),
@@ -534,6 +570,7 @@ impl WorldTickScheduler {
                 panic!("scheduled-tick head index invariant failed: {error:?}");
             }
         }
+        self.sync_deadline_atomic(&state, kind);
         batch
     }
 }

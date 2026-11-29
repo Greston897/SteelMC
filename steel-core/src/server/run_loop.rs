@@ -20,7 +20,7 @@ use std::sync::atomic::Ordering;
 use std::sync::atomic::Ordering::Relaxed;
 use steel_registry::vanilla_custom_stats;
 use steel_registry::vanilla_game_rules::COMMAND_BLOCK_OUTPUT;
-use steel_utils::threading::worker_threads_for_available;
+use steel_utils::threading::{pool_sizes_for_available, resolve_pool_threads};
 use steel_utils::translations;
 use tokio::sync::oneshot::Sender;
 
@@ -40,8 +40,12 @@ impl Server {
     /// Runs gameplay packets, game ticks, and chunk sending.
     pub async fn run(self: Arc<Self>, cancel_token: CancellationToken) {
         self.packet_processor.open_after_tick();
-        let packet_worker_count =
-            worker_threads_for_available(self.config.packet_workers, self.config.cores);
+        let pools = pool_sizes_for_available(self.config.cores);
+        let packet_worker_count = resolve_pool_threads(
+            self.config.packet_workers,
+            pools.packet_workers,
+            self.config.cores,
+        );
         let mut packet_handles = Vec::with_capacity(packet_worker_count);
         for worker_id in 0..packet_worker_count {
             let s = Arc::clone(&self);
@@ -705,12 +709,40 @@ impl Server {
                 break;
             }
 
+            if !self.has_chunk_sending_work() {
+                continue;
+            }
+
             let server = Arc::clone(&self);
             let _ = spawn_blocking(move || {
                 server.tick_chunk_sending();
             })
             .await;
         }
+    }
+
+    fn has_chunk_sending_work(&self) -> bool {
+        for world in self.worlds.values() {
+            if world.players.is_empty() {
+                continue;
+            }
+            let mut needs_work = false;
+            world.players.iter_players(|_uuid, player| {
+                let player_needs_work = player
+                    .chunk_sender()
+                    .try_lock()
+                    .is_none_or(|sender| sender.needs_tick());
+                if player_needs_work {
+                    needs_work = true;
+                    return false;
+                }
+                true
+            });
+            if needs_work {
+                return true;
+            }
+        }
+        false
     }
 
     /// Executes one chunk sending tick across all worlds and players.
@@ -753,29 +785,46 @@ impl Server {
                 continue;
             }
 
-            // `install` moves the whole scope onto the encoding pool, so the
-            // spawned players are distributed across its workers instead of
-            // running on whichever thread happens to call in.
-            encoding_pool.install(|| {
-                rayon::scope(|scope| {
-                    for (player, batch) in &prepared {
-                        scope.spawn(|_| {
-                            // MSPT/RAM имба: пре-резерв 64 чанка — до 90% хитрейта encode_batch, 0 realloc на вид дистансе 10
-                            let mut encode_cache = rustc_hash::FxHashMap::with_capacity_and_hasher(
-                                64,
-                                rustc_hash::FxBuildHasher,
-                            );
-                            Self::encode_and_commit_chunks_for_player(
-                                player,
-                                world,
-                                batch,
-                                &mut encode_cache,
-                                encoding_pool,
-                            );
-                        });
-                    }
+            if prepared.len() == 1 || encoding_pool.current_num_threads() <= 1 {
+                // MSPT/RAM имба: пре-резерв 64 чанка — до 90% хитрейта encode_batch, 0 realloc на вид дистансе 10
+                let mut encode_cache = rustc_hash::FxHashMap::with_capacity_and_hasher(
+                    64,
+                    rustc_hash::FxBuildHasher,
+                );
+                for (player, batch) in &prepared {
+                    Self::encode_and_commit_chunks_for_player(
+                        player,
+                        world,
+                        batch,
+                        &mut encode_cache,
+                        encoding_pool,
+                    );
+                }
+            } else {
+                // `install` moves the whole scope onto the encoding pool, so the
+                // spawned players are distributed across its workers instead of
+                // running on whichever thread happens to call in.
+                encoding_pool.install(|| {
+                    rayon::scope(|scope| {
+                        for (player, batch) in &prepared {
+                            scope.spawn(|_| {
+                                let mut encode_cache =
+                                    rustc_hash::FxHashMap::with_capacity_and_hasher(
+                                        64,
+                                        rustc_hash::FxBuildHasher,
+                                    );
+                                Self::encode_and_commit_chunks_for_player(
+                                    player,
+                                    world,
+                                    batch,
+                                    &mut encode_cache,
+                                    encoding_pool,
+                                );
+                            });
+                        }
+                    });
                 });
-            });
+            }
         }
 
         let elapsed = tick_start.elapsed();

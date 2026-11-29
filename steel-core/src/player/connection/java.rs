@@ -626,12 +626,15 @@ impl JavaConnection {
         }
     }
 
-    async fn write_packet_now(&self, packet: &EncodedPacket) -> Result<(), PacketError> {
+    async fn write_packet_batch(&self, packets: &[EncodedPacket]) -> Result<(), PacketError> {
         let mut network_writer = self.network_writer.lock().await;
         let Some(network_writer) = network_writer.as_mut() else {
             return Err(PacketError::ConnectionClosed);
         };
-        network_writer.write_packet(packet).await
+        for packet in packets {
+            network_writer.write_packet_buffered(packet).await?;
+        }
+        network_writer.flush().await
     }
 
     async fn finish_disconnect(&self, disconnect_packet: Option<EncodedPacket>) {
@@ -1185,6 +1188,12 @@ impl JavaConnection {
     /// Sends packets to the client.
     ///
     pub async fn sender(&self, mut sender_recv: UnboundedReceiver<OutboundPacket>) {
+        // Coalesce immediately available outbound packets into a single buffered
+        // flush so bursty game ticks (entity sync, block deltas, chunk batches)
+        // avoid one socket syscall and writer lock per packet.
+        const MAX_OUTBOUND_BATCH: usize = 64;
+        let mut batch = Vec::with_capacity(MAX_OUTBOUND_BATCH);
+
         let disconnect_packet = loop {
             select! {
                 biased;
@@ -1192,38 +1201,52 @@ impl JavaConnection {
                     break Self::take_queued_disconnect(&mut sender_recv);
                 }
                 outbound = sender_recv.recv() => {
-                    if let Some(outbound) = outbound {
-                        let (packet, close_after_write) = match outbound {
-                            OutboundPacket::Packet(packet) => (packet, false),
-                            OutboundPacket::Disconnect(packet) => (packet, true),
-                        };
+                    let Some(outbound) = outbound else {
+                        self.close();
+                        break None;
+                    };
 
-                        if close_after_write {
+                    let first_packet = match outbound {
+                        OutboundPacket::Packet(packet) => packet,
+                        OutboundPacket::Disconnect(packet) => {
                             self.close();
                             break Some(packet);
                         }
+                    };
 
-                        let write_result = self.write_packet_now(&packet);
-                        select! {
-                            biased;
-                            () = self.wait_for_close() => {
-                                break Self::take_queued_disconnect(&mut sender_recv);
-                            },
-                            result = write_result => {
-                                if let Err(err) = result {
-                                    log::warn!("Failed to send packet to client {}: {err}", self.id);
-                                    self.close();
-                                    break None;
-                                }
+                    batch.clear();
+                    batch.push(first_packet);
+                    let mut pending_disconnect = None;
+                    while batch.len() < MAX_OUTBOUND_BATCH {
+                        match sender_recv.try_recv() {
+                            Ok(OutboundPacket::Packet(next)) => batch.push(next),
+                            Ok(OutboundPacket::Disconnect(disconnect)) => {
+                                pending_disconnect = Some(disconnect);
+                                break;
+                            }
+                            Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
+                        }
+                    }
+
+                    let write_result = self.write_packet_batch(&batch);
+                    select! {
+                        biased;
+                        () = self.wait_for_close() => {
+                            break Self::take_queued_disconnect(&mut sender_recv)
+                                .or(pending_disconnect);
+                        },
+                        result = write_result => {
+                            if let Err(err) = result {
+                                log::warn!("Failed to send packet to client {}: {err}", self.id);
+                                self.close();
+                                break None;
                             }
                         }
-                    } else {
-                        //log::warn!(
-                        //    "Internal packet_sender_recv channel closed for client {}",
-                        //    self.id
-                        //);
+                    }
+
+                    if let Some(disconnect) = pending_disconnect {
                         self.close();
-                        break None;
+                        break Some(disconnect);
                     }
                 }
             }

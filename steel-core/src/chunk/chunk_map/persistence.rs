@@ -1,6 +1,6 @@
 use super::{
     Arc, Chunk, ChunkHolder, ChunkMap, ChunkSaveDependency, ChunkStatus, ChunkStorage,
-    ClearedBlockEntities, FinalizedBlockEntityUnload, FxHashSet, instrument, io, mem,
+    ClearedBlockEntities, FinalizedBlockEntityUnload, FxHashSet, Ordering, instrument, io, mem,
 };
 use crate::chunk_saver::PreparedChunkSave;
 use tokio::sync::oneshot;
@@ -192,13 +192,15 @@ impl ChunkMap {
             } else {
                 ClearedBlockEntities::default()
             };
-            self.finalized_block_entity_unloads
-                .lock()
-                .push(FinalizedBlockEntityUnload {
-                    holder: Arc::clone(&holder),
-                    lifecycle_dispatchers: cleared.lifecycle_dispatchers,
-                    positions: cleared.positions,
-                });
+            let mut unloads = self.finalized_block_entity_unloads.lock();
+            unloads.push(FinalizedBlockEntityUnload {
+                holder: Arc::clone(&holder),
+                lifecycle_dispatchers: cleared.lifecycle_dispatchers,
+                positions: cleared.positions,
+            });
+            self.has_finalized_block_entity_unloads
+                .store(true, Ordering::Release);
+            drop(unloads);
 
             world.unregister_full_chunk_ticks(pos);
             world.on_entity_chunk_unload_finalized(pos);
