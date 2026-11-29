@@ -8,20 +8,29 @@ use steel_utils::Identifier;
 use steel_utils::hash::{ComponentHasher, HashComponent, HashEntry, sort_map_entries};
 use steel_utils::serial::{ReadFrom, WriteTo};
 
-/// References to the context int/float providers that give a brewing fuel
-/// item its number of uses and brewing-speed multiplier.
-#[derive(Debug, Clone, PartialEq, Eq)]
+use crate::context_provider::{ResolvableFloat, ResolvableInt};
+
+/// Resolvable uses and brewing-speed multiplier for a brewing fuel item.
+#[derive(Debug, Clone, PartialEq)]
 pub struct BrewingFuel {
-    pub uses: Identifier,
-    pub speed_multiplier: Identifier,
+    pub uses: ResolvableInt,
+    pub speed_multiplier: ResolvableFloat,
 }
 
 impl BrewingFuel {
     #[must_use]
-    pub const fn new(uses: Identifier, speed_multiplier: Identifier) -> Self {
+    pub const fn new(uses: ResolvableInt, speed_multiplier: ResolvableFloat) -> Self {
         Self {
             uses,
             speed_multiplier,
+        }
+    }
+
+    #[must_use]
+    pub const fn from_keys(uses: Identifier, speed_multiplier: Identifier) -> Self {
+        Self {
+            uses: ResolvableInt::Reference(uses),
+            speed_multiplier: ResolvableFloat::Reference(speed_multiplier),
         }
     }
 }
@@ -36,8 +45,8 @@ impl WriteTo for BrewingFuel {
 impl ReadFrom for BrewingFuel {
     fn read(data: &mut Cursor<&[u8]>) -> Result<Self> {
         Ok(Self {
-            uses: Identifier::read(data)?,
-            speed_multiplier: Identifier::read(data)?,
+            uses: ResolvableInt::read(data)?,
+            speed_multiplier: ResolvableFloat::read(data)?,
         })
     }
 }
@@ -54,8 +63,8 @@ impl ToNbtTag for BrewingFuel {
 impl FromNbtTag for BrewingFuel {
     fn from_nbt_tag(tag: simdnbt::borrow::NbtTag) -> Option<Self> {
         let compound = tag.compound()?;
-        let uses = Identifier::from_nbt_tag(compound.get("uses")?)?;
-        let speed_multiplier = Identifier::from_nbt_tag(compound.get("speed_multiplier")?)?;
+        let uses = ResolvableInt::from_nbt_tag(compound.get("uses")?)?;
+        let speed_multiplier = ResolvableFloat::from_nbt_tag(compound.get("speed_multiplier")?)?;
         Some(Self {
             uses,
             speed_multiplier,
@@ -95,9 +104,11 @@ mod tests {
     use simdnbt::borrow::read_tag;
     use simdnbt::owned::NbtTag;
     use steel_utils::Identifier;
+    use steel_utils::hash::HashComponent as _;
     use steel_utils::serial::{ReadFrom as _, WriteTo as _};
 
     use super::BrewingFuel;
+    use crate::context_provider::{ResolvableFloat, ResolvableInt};
 
     fn parse(tag: NbtTag) -> Option<BrewingFuel> {
         let mut bytes = Vec::new();
@@ -107,19 +118,48 @@ mod tests {
     }
 
     #[test]
-    fn round_trips_both_codecs() {
-        let value = BrewingFuel::new(
-            Identifier::vanilla_static("brewing/uses_default"),
-            Identifier::vanilla_static("brewing/speed_default"),
-        );
+    fn round_trips_references_in_both_codecs() {
+        let uses_key = Identifier::vanilla_static("brewing/uses_default");
+        let speed_key = Identifier::vanilla_static("brewing/speed_default");
+        let value = BrewingFuel::from_keys(uses_key.clone(), speed_key.clone());
 
         let nbt = value.clone().to_nbt_tag();
-        assert_eq!(parse(nbt), Some(value.clone()));
+        assert_eq!(parse(nbt.clone()), Some(value.clone()));
+        assert_eq!(value.compute_hash(), nbt.compute_hash());
 
         let mut network = Vec::new();
         value.write(&mut network).expect("fuel should encode");
+        let mut expected = Vec::new();
+        false.write(&mut expected).expect("uses either flag");
+        uses_key.write(&mut expected).expect("uses key");
+        false.write(&mut expected).expect("speed flag");
+        speed_key.write(&mut expected).expect("speed key");
+        assert_eq!(network, expected);
         assert_eq!(
             BrewingFuel::read(&mut Cursor::new(network.as_slice())).expect("fuel should decode"),
+            value
+        );
+    }
+
+    #[test]
+    fn round_trips_constants_in_both_codecs() {
+        let value = BrewingFuel::new(ResolvableInt::Constant(20), ResolvableFloat::Constant(2.0));
+
+        let nbt = value.clone().to_nbt_tag();
+        assert_eq!(parse(nbt.clone()), Some(value.clone()));
+        assert_eq!(value.compute_hash(), nbt.compute_hash());
+
+        let mut network = Vec::new();
+        value.write(&mut network).expect("constant fuel encode");
+        let mut expected = Vec::new();
+        true.write(&mut expected).expect("uses either flag");
+        20_i32.write(&mut expected).expect("uses constant");
+        true.write(&mut expected).expect("speed flag");
+        2.0_f32.write(&mut expected).expect("speed constant");
+        assert_eq!(network, expected);
+        assert_eq!(
+            BrewingFuel::read(&mut Cursor::new(network.as_slice()))
+                .expect("constant fuel should decode"),
             value
         );
     }

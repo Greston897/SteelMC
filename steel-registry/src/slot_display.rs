@@ -76,7 +76,12 @@ pub enum SlotDisplay {
         target: Box<SlotDisplay>,
     },
     /// A display plus the crafting remainder of its item.
-    WithRemainder(Box<SlotDisplay>),
+    WithRemainder {
+        /// The input slot display.
+        input: Box<SlotDisplay>,
+        /// The remainder slot display.
+        remainder: Box<SlotDisplay>,
+    },
     /// Alternatives, tried in order by the client.
     Composite(Vec<SlotDisplay>),
 }
@@ -115,6 +120,9 @@ impl WriteTo for SlotDisplay {
             }
             Self::Tag(tag) => {
                 write_kind(writer, SlotDisplayKind::Tag)?;
+                // `SlotDisplay.TagSlotDisplay.STREAM_CODEC` encodes `HolderSet<Item>`:
+                // `0` selects a named tag followed by its identifier.
+                VarInt(0).write(writer)?;
                 tag.write(writer)
             }
             Self::Dyed { dye, target } => {
@@ -122,9 +130,10 @@ impl WriteTo for SlotDisplay {
                 dye.write(writer)?;
                 target.write(writer)
             }
-            Self::WithRemainder(display) => {
+            Self::WithRemainder { input, remainder } => {
                 write_kind(writer, SlotDisplayKind::WithRemainder)?;
-                display.write(writer)
+                input.write(writer)?;
+                remainder.write(writer)
             }
             Self::Composite(displays) => {
                 write_kind(writer, SlotDisplayKind::Composite)?;
@@ -312,6 +321,7 @@ fn write_item_id(writer: &mut impl Write, item: &'static Item) -> Result<()> {
 mod tests {
     use std::io::Cursor;
 
+    use steel_utils::Identifier;
     use steel_utils::codec::VarInt;
     use steel_utils::serial::ReadFrom as _;
     use steel_utils::serial::WriteTo as _;
@@ -384,5 +394,30 @@ mod tests {
             .write(&mut bytes)
             .expect("shaped display should encode");
         assert_eq!(&bytes[..4], [1, 2, 2, 4], "kind, width, height, count");
+    }
+
+    #[test]
+    fn tag_display_writes_named_holder_set() {
+        let mut bytes = Vec::new();
+        SlotDisplay::Tag(Identifier::vanilla_static("planks"))
+            .write(&mut bytes)
+            .expect("tag display should encode");
+        let mut cursor = Cursor::new(bytes.as_slice());
+        assert_eq!(VarInt::read(&mut cursor).expect("kind").0, 6);
+        assert_eq!(VarInt::read(&mut cursor).expect("tag discriminator").0, 0);
+        let tag = Identifier::read(&mut cursor).expect("tag identifier");
+        assert_eq!(tag, Identifier::vanilla_static("planks"));
+        assert_eq!(cursor.position() as usize, bytes.len());
+    }
+
+    #[test]
+    fn with_remainder_writes_input_and_remainder() {
+        let display = SlotDisplay::WithRemainder {
+            input: Box::new(SlotDisplay::Empty),
+            remainder: Box::new(SlotDisplay::AnyFuel),
+        };
+        let mut bytes = Vec::new();
+        display.write(&mut bytes).expect("with_remainder encode");
+        assert_eq!(bytes, [9, 0, 1]);
     }
 }

@@ -104,12 +104,11 @@ impl steel_utils::serial::WriteTo for Ingredient {
     /// Encodes the ingredient as a `HolderSet<Item>`.
     ///
     /// Vanilla uses zero to refer to a tag by name and `count + 1` for an inline
-    /// item list, which is why an empty or single-item ingredient still has to
-    /// write the item count.
+    /// item list, so an empty inline list writes `1` and a single item writes `2`.
     fn write(&self, writer: &mut impl std::io::Write) -> std::io::Result<()> {
         use steel_utils::codec::VarInt;
         match self {
-            Self::Empty => VarInt(0).write(writer),
+            Self::Empty => VarInt(1).write(writer),
             Self::Tag(tag) => {
                 VarInt(0).write(writer)?;
                 tag.write(writer)
@@ -132,5 +131,53 @@ impl steel_utils::serial::WriteTo for Ingredient {
                 Ok(())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use steel_utils::Identifier;
+    use steel_utils::codec::VarInt;
+    use steel_utils::serial::{ReadFrom as _, WriteTo as _};
+
+    use super::Ingredient;
+    use crate::{RegistryEntry as _, init_vanilla_registry, vanilla_items};
+
+    #[test]
+    fn ingredient_writes_valid_holder_sets() {
+        init_vanilla_registry();
+
+        let mut empty = Vec::new();
+        Ingredient::Empty
+            .write(&mut empty)
+            .expect("empty ingredient should encode");
+        assert_eq!(empty, [1], "empty inline HolderSet has length prefix 0 + 1");
+
+        let mut tag_bytes = Vec::new();
+        let planks = Identifier::vanilla_static("planks");
+        Ingredient::Tag(planks.clone())
+            .write(&mut tag_bytes)
+            .expect("tag ingredient should encode");
+        let mut cursor = Cursor::new(tag_bytes.as_slice());
+        assert_eq!(VarInt::read(&mut cursor).expect("tag discriminator").0, 0);
+        assert_eq!(
+            Identifier::read(&mut cursor).expect("tag identifier"),
+            planks
+        );
+        assert_eq!(cursor.position() as usize, tag_bytes.len());
+
+        let mut item_bytes = Vec::new();
+        Ingredient::Item(&vanilla_items::STONE)
+            .write(&mut item_bytes)
+            .expect("item ingredient should encode");
+        let mut cursor = Cursor::new(item_bytes.as_slice());
+        assert_eq!(VarInt::read(&mut cursor).expect("inline length").0, 2);
+        assert_eq!(
+            usize::try_from(VarInt::read(&mut cursor).expect("item id").0).expect("non-negative"),
+            vanilla_items::STONE.id()
+        );
+        assert_eq!(cursor.position() as usize, item_bytes.len());
     }
 }

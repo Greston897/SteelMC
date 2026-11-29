@@ -8,17 +8,25 @@ use steel_utils::Identifier;
 use steel_utils::hash::{ComponentHasher, HashComponent, HashEntry};
 use steel_utils::serial::{ReadFrom, WriteTo};
 
-/// Reference to the context int provider giving a compostable item its
-/// chance to add a compost layer.
+use crate::context_provider::ResolvableInt;
+
+/// Resolvable integer giving a compostable item its chance to add compost layers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Compostable {
-    pub layers: Identifier,
+    pub layers: ResolvableInt,
 }
 
 impl Compostable {
     #[must_use]
-    pub const fn new(layers: Identifier) -> Self {
+    pub const fn new(layers: ResolvableInt) -> Self {
         Self { layers }
+    }
+
+    #[must_use]
+    pub const fn from_key(layers: Identifier) -> Self {
+        Self {
+            layers: ResolvableInt::Reference(layers),
+        }
     }
 }
 
@@ -31,7 +39,7 @@ impl WriteTo for Compostable {
 impl ReadFrom for Compostable {
     fn read(data: &mut Cursor<&[u8]>) -> Result<Self> {
         Ok(Self {
-            layers: Identifier::read(data)?,
+            layers: ResolvableInt::read(data)?,
         })
     }
 }
@@ -47,7 +55,7 @@ impl ToNbtTag for Compostable {
 impl FromNbtTag for Compostable {
     fn from_nbt_tag(tag: simdnbt::borrow::NbtTag) -> Option<Self> {
         let compound = tag.compound()?;
-        let layers = Identifier::from_nbt_tag(compound.get("layers")?)?;
+        let layers = ResolvableInt::from_nbt_tag(compound.get("layers")?)?;
         Some(Self { layers })
     }
 }
@@ -76,9 +84,11 @@ mod tests {
     use simdnbt::borrow::read_tag;
     use simdnbt::owned::NbtTag;
     use steel_utils::Identifier;
+    use steel_utils::hash::HashComponent as _;
     use steel_utils::serial::{ReadFrom as _, WriteTo as _};
 
     use super::Compostable;
+    use crate::context_provider::ResolvableInt;
 
     fn parse(tag: NbtTag) -> Option<Compostable> {
         let mut bytes = Vec::new();
@@ -88,19 +98,47 @@ mod tests {
     }
 
     #[test]
-    fn round_trips_both_codecs() {
-        let value = Compostable::new(Identifier::vanilla_static("compostable/low"));
+    fn round_trips_reference_in_both_codecs() {
+        let key = Identifier::vanilla_static("compostable/low");
+        let value = Compostable::from_key(key.clone());
 
         let nbt = value.clone().to_nbt_tag();
-        assert_eq!(parse(nbt), Some(value.clone()));
+        assert_eq!(parse(nbt.clone()), Some(value.clone()));
+        assert_eq!(value.compute_hash(), nbt.compute_hash());
 
         let mut network = Vec::new();
         value
             .write(&mut network)
-            .expect("compostable should encode");
+            .expect("compostable reference should encode");
+        let mut expected = Vec::new();
+        false
+            .write(&mut expected)
+            .expect("either right flag should encode");
+        key.write(&mut expected).expect("key should encode");
+        assert_eq!(network, expected);
         assert_eq!(
             Compostable::read(&mut Cursor::new(network.as_slice()))
-                .expect("compostable should decode"),
+                .expect("compostable reference should decode"),
+            value
+        );
+    }
+
+    #[test]
+    fn round_trips_constant_in_both_codecs() {
+        let value = Compostable::new(ResolvableInt::Constant(2));
+
+        let nbt = value.clone().to_nbt_tag();
+        assert_eq!(parse(nbt.clone()), Some(value.clone()));
+        assert_eq!(value.compute_hash(), nbt.compute_hash());
+
+        let mut network = Vec::new();
+        value
+            .write(&mut network)
+            .expect("compostable constant should encode");
+        assert_eq!(network, vec![1, 0, 0, 0, 2]);
+        assert_eq!(
+            Compostable::read(&mut Cursor::new(network.as_slice()))
+                .expect("compostable constant should decode"),
             value
         );
     }

@@ -8,16 +8,23 @@
 //! `update_recipes` only carries the lookup tables and the stonecutter entries;
 //! the displays themselves go out in `recipe_book_add`.
 
+use std::collections::BTreeSet;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 use steel_protocol::packets::game::{
     CRecipeBookAdd, CRecipeBookRemove, CRecipeBookSettings, CUpdateRecipes, RecipeBookAddEntry,
     RecipeBookTypeSettings, StonecutterEntry,
 };
 use steel_registry::items::ItemRef;
-use steel_registry::recipe::{Ingredient, StonecuttingRecipe, display_for_recipe};
+use steel_registry::recipe::{
+    CookingRecipe, Ingredient, SmithingRecipe, StonecuttingRecipe, UntypedRecipeRef,
+    display_for_recipe,
+};
 use steel_registry::slot_display::{RecipeDisplay, SlotDisplay};
-use steel_registry::{REGISTRY, RegistryEntry as _, TaggedRegistryExt as _};
+use steel_registry::{REGISTRY, RegistryEntry as _, RegistryExt as _, vanilla_items};
 use steel_utils::Identifier;
+
+use crate::block_entity::entities::potion_brewing;
 
 /// The four recipe book tabs, in packet order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -363,30 +370,95 @@ pub fn update_recipes_packet() -> CUpdateRecipes {
     }
 }
 
-/// Item sets the client uses to filter menu inputs.
+/// Item sets the client uses to filter menu inputs (`RecipePropertySet`).
 fn property_sets() -> Vec<(Identifier, Vec<i32>)> {
-    let mut sets = Vec::new();
-    for (name, tag) in [
-        ("minecraft:furnace_input", "minecraft:furnace_input"),
-        (
-            "minecraft:blast_furnace_input",
-            "minecraft:blast_furnace_input",
-        ),
-        ("minecraft:smoker_input", "minecraft:smoker_input"),
-        ("minecraft:campfire_input", "minecraft:campfire_input"),
-        ("minecraft:furnace_fuel", "minecraft:furnace_fuel"),
-    ] {
-        let tag = Identifier::vanilla_static(tag);
-        let items = REGISTRY
-            .items
-            .get_tag(&tag)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|item| i32::try_from(item.try_id()?).ok())
-            .collect();
-        sets.push((Identifier::vanilla_static(name), items));
+    let mut smithing_base = BTreeSet::new();
+    let mut smithing_template = BTreeSet::new();
+    let mut smithing_addition = BTreeSet::new();
+    let mut furnace_input = BTreeSet::new();
+    let mut blast_furnace_input = BTreeSet::new();
+    let mut smoker_input = BTreeSet::new();
+    let mut campfire_input = BTreeSet::new();
+
+    for recipe in REGISTRY.recipes.iter() {
+        match recipe.recipe_type().key.path.as_ref() {
+            "smelting" => insert_cooking_input(&mut furnace_input, recipe),
+            "blasting" => insert_cooking_input(&mut blast_furnace_input, recipe),
+            "smoking" => insert_cooking_input(&mut smoker_input, recipe),
+            "campfire_cooking" => insert_cooking_input(&mut campfire_input, recipe),
+            "smithing" => {
+                if let Some(data) = recipe.downcast_data::<SmithingRecipe>() {
+                    match data {
+                        SmithingRecipe::Transform(transform) => {
+                            insert_ingredient_items(&mut smithing_base, &transform.base);
+                            if let Some(template) = &transform.template {
+                                insert_ingredient_items(&mut smithing_template, template);
+                            }
+                            if let Some(addition) = &transform.addition {
+                                insert_ingredient_items(&mut smithing_addition, addition);
+                            }
+                        }
+                        SmithingRecipe::Trim(trim) => {
+                            insert_ingredient_items(&mut smithing_base, &trim.base);
+                            insert_ingredient_items(&mut smithing_template, &trim.template);
+                            insert_ingredient_items(&mut smithing_addition, &trim.addition);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
     }
-    sets
+
+    let mut brewing_input = BTreeSet::new();
+    for item in [
+        &*vanilla_items::POTION,
+        &*vanilla_items::SPLASH_POTION,
+        &*vanilla_items::LINGERING_POTION,
+        &*vanilla_items::GLASS_BOTTLE,
+    ] {
+        insert_item_id(&mut brewing_input, item);
+    }
+
+    let mut brewing_reagent = BTreeSet::new();
+    for mix in potion_brewing::POTION_MIXES {
+        if let Some(item) = REGISTRY.items.by_key(&mix.ingredient) {
+            insert_item_id(&mut brewing_reagent, item);
+        }
+    }
+
+    [
+        ("smithing_base", smithing_base),
+        ("smithing_template", smithing_template),
+        ("smithing_addition", smithing_addition),
+        ("furnace_input", furnace_input),
+        ("blast_furnace_input", blast_furnace_input),
+        ("smoker_input", smoker_input),
+        ("campfire_input", campfire_input),
+        ("brewing_input", brewing_input),
+        ("brewing_reagent", brewing_reagent),
+    ]
+    .into_iter()
+    .map(|(path, items)| (Identifier::vanilla_static(path), items.into_iter().collect()))
+    .collect()
+}
+
+fn insert_cooking_input(target: &mut BTreeSet<i32>, recipe: UntypedRecipeRef) {
+    if let Some(data) = recipe.downcast_data::<CookingRecipe>() {
+        insert_ingredient_items(target, &data.ingredient);
+    }
+}
+
+fn insert_item_id(target: &mut BTreeSet<i32>, item: ItemRef) {
+    if let Some(id) = item.try_id().and_then(|id| i32::try_from(id).ok()) {
+        target.insert(id);
+    }
+}
+
+fn insert_ingredient_items(target: &mut BTreeSet<i32>, ingredient: &Ingredient) {
+    for item in ingredient.get_items() {
+        insert_item_id(target, item);
+    }
 }
 
 /// Extracts the ingredients the client needs for ghost placement.
@@ -434,7 +506,7 @@ fn ingredient_of_display(display: &SlotDisplay) -> Option<Ingredient> {
         | SlotDisplay::AnyFuel
         | SlotDisplay::ItemStack(_)
         | SlotDisplay::Dyed { .. }
-        | SlotDisplay::WithRemainder(_) => None,
+        | SlotDisplay::WithRemainder { .. } => None,
     }
 }
 
@@ -448,8 +520,14 @@ fn leak_items(items: Vec<ItemRef>) -> &'static [ItemRef] {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::io::Cursor;
+
     use steel_registry::init_vanilla_registry;
+    use steel_registry::item_stack_template::ItemStackTemplate;
+    use steel_utils::codec::VarInt;
+    use steel_utils::serial::{ReadFrom as _, WriteTo as _};
+
+    use super::*;
 
     #[test]
     fn a_new_book_is_empty_and_closed() {
@@ -536,5 +614,216 @@ mod tests {
             .count();
         assert_eq!(packet.stonecutter.len(), expected);
         assert!(expected > 0, "vanilla has stonecutting recipes");
+    }
+
+    fn read_varint(cursor: &mut Cursor<&[u8]>) -> i32 {
+        VarInt::read(cursor).expect("valid VarInt").0
+    }
+
+    fn read_valid_identifier(cursor: &mut Cursor<&[u8]>) -> Identifier {
+        let raw = String::read(cursor).expect("valid string");
+        let parsed: Identifier = raw
+            .parse()
+            .unwrap_or_else(|err| panic!("invalid wire identifier {raw:?}: {err}"));
+        assert!(
+            Identifier::validate(&parsed.namespace, &parsed.path),
+            "identifier failed validation: {parsed}"
+        );
+        parsed
+    }
+
+    fn read_holder_set(cursor: &mut Cursor<&[u8]>) {
+        let tag_or_len = read_varint(cursor);
+        if tag_or_len == 0 {
+            let _ = read_valid_identifier(cursor);
+        } else {
+            assert!(
+                tag_or_len > 0,
+                "negative HolderSet length prefix: {tag_or_len}"
+            );
+            for _ in 0..(tag_or_len - 1) {
+                let item_id = read_varint(cursor);
+                assert!(item_id >= 0, "negative item id in HolderSet: {item_id}");
+            }
+        }
+    }
+
+    fn read_slot_display(cursor: &mut Cursor<&[u8]>) {
+        match read_varint(cursor) {
+            0 | 1 => {}
+            2 => read_slot_display(cursor),
+            3 => {
+                read_slot_display(cursor);
+                let _ = read_varint(cursor);
+            }
+            4 => {
+                let item_id = read_varint(cursor);
+                assert!(item_id >= 0, "negative item id: {item_id}");
+            }
+            5 => {
+                let _ = ItemStackTemplate::read(cursor).expect("valid ItemStackTemplate");
+            }
+            6 => read_holder_set(cursor),
+            7 | 9 => {
+                read_slot_display(cursor);
+                read_slot_display(cursor);
+            }
+            10 => {
+                let count = usize::try_from(read_varint(cursor)).expect("non-negative count");
+                for _ in 0..count {
+                    read_slot_display(cursor);
+                }
+            }
+            other => panic!("unexpected SlotDisplay kind {other}"),
+        }
+    }
+
+    fn read_recipe_display(cursor: &mut Cursor<&[u8]>) {
+        match read_varint(cursor) {
+            0 => {
+                let count = usize::try_from(read_varint(cursor)).expect("non-negative count");
+                for _ in 0..count {
+                    read_slot_display(cursor);
+                }
+                read_slot_display(cursor);
+                read_slot_display(cursor);
+            }
+            1 => {
+                let width = usize::try_from(read_varint(cursor)).expect("non-negative width");
+                let height = usize::try_from(read_varint(cursor)).expect("non-negative height");
+                let count = usize::try_from(read_varint(cursor)).expect("non-negative count");
+                assert_eq!(count, width * height);
+                for _ in 0..count {
+                    read_slot_display(cursor);
+                }
+                read_slot_display(cursor);
+                read_slot_display(cursor);
+            }
+            2 => {
+                read_slot_display(cursor);
+                read_slot_display(cursor);
+                read_slot_display(cursor);
+                read_slot_display(cursor);
+                let _duration = read_varint(cursor);
+                let _experience = f32::read(cursor).expect("valid experience float");
+            }
+            3 => {
+                read_slot_display(cursor);
+                read_slot_display(cursor);
+                read_slot_display(cursor);
+            }
+            4 => {
+                read_slot_display(cursor);
+                read_slot_display(cursor);
+                read_slot_display(cursor);
+                read_slot_display(cursor);
+                read_slot_display(cursor);
+            }
+            other => panic!("unexpected RecipeDisplay kind {other}"),
+        }
+    }
+
+    #[test]
+    fn update_recipes_packet_wire_decodes_cleanly_for_26_3() {
+        init_vanilla_registry();
+        let packet = update_recipes_packet();
+
+        let mut bytes = Vec::new();
+        packet
+            .write(&mut bytes)
+            .expect("update_recipes should encode");
+        let mut cursor = Cursor::new(bytes.as_slice());
+
+        let set_count = usize::try_from(read_varint(&mut cursor)).expect("non-negative set count");
+        assert_eq!(set_count, 9, "vanilla 26.3 defines nine property sets");
+        let mut decoded_sets = FxHashMap::default();
+        for _ in 0..set_count {
+            let key = read_valid_identifier(&mut cursor);
+            let item_count =
+                usize::try_from(read_varint(&mut cursor)).expect("non-negative item count");
+            let mut items = Vec::with_capacity(item_count);
+            for _ in 0..item_count {
+                items.push(read_varint(&mut cursor));
+            }
+            assert!(
+                !items.is_empty(),
+                "property set {key} should not be empty in vanilla"
+            );
+            decoded_sets.insert(key, items);
+        }
+
+        for expected_key in [
+            "smithing_base",
+            "smithing_template",
+            "smithing_addition",
+            "furnace_input",
+            "blast_furnace_input",
+            "smoker_input",
+            "campfire_input",
+            "brewing_input",
+            "brewing_reagent",
+        ] {
+            assert!(
+                decoded_sets.contains_key(&Identifier::vanilla_static(expected_key)),
+                "missing vanilla property set minecraft:{expected_key}"
+            );
+        }
+
+        let stonecutter_count =
+            usize::try_from(read_varint(&mut cursor)).expect("non-negative stonecutter count");
+        assert_eq!(stonecutter_count, packet.stonecutter.len());
+        for _ in 0..stonecutter_count {
+            read_holder_set(&mut cursor);
+            read_slot_display(&mut cursor);
+        }
+
+        assert_eq!(
+            cursor.position() as usize,
+            bytes.len(),
+            "update_recipes must have no unread trailing bytes"
+        );
+    }
+
+    #[test]
+    fn recipe_book_add_wire_decodes_all_vanilla_recipes_for_26_3() {
+        init_vanilla_registry();
+        let mut book = ServerRecipeBook::new();
+        let added = book.add_all_registered();
+        assert!(added > 1000);
+
+        let packets = book.join_packets();
+        let mut bytes = Vec::new();
+        packets
+            .add
+            .write(&mut bytes)
+            .expect("recipe_book_add should encode");
+        let mut cursor = Cursor::new(bytes.as_slice());
+
+        let entry_count =
+            usize::try_from(read_varint(&mut cursor)).expect("non-negative entry count");
+        assert_eq!(entry_count, added);
+        for _ in 0..entry_count {
+            let _display_id = read_varint(&mut cursor);
+            read_recipe_display(&mut cursor);
+            let _opt_group = read_varint(&mut cursor);
+            let category = read_varint(&mut cursor);
+            assert!((0..=12).contains(&category), "invalid category {category}");
+            let has_requirements = bool::read(&mut cursor).expect("requirements present bool");
+            if has_requirements {
+                let req_count =
+                    usize::try_from(read_varint(&mut cursor)).expect("non-negative req count");
+                for _ in 0..req_count {
+                    read_holder_set(&mut cursor);
+                }
+            }
+            let _flags = u8::read(&mut cursor).expect("flags byte");
+        }
+        let replace = bool::read(&mut cursor).expect("replace flag");
+        assert!(replace);
+        assert_eq!(
+            cursor.position() as usize,
+            bytes.len(),
+            "recipe_book_add must have no unread trailing bytes"
+        );
     }
 }
