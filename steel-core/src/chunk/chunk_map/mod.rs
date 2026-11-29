@@ -803,8 +803,8 @@ impl ChunkMap {
             }
 
             let full_chunk = holder.try_full_chunk();
-            let may_have_block_entities = full_chunk
-                .is_none_or(|chunk| !chunk.common().block_entities.is_empty());
+            let may_have_block_entities =
+                full_chunk.is_none_or(|chunk| !chunk.common().block_entities.is_empty());
 
             // For each section with changes, send appropriate packet
             for (section_index, changed_positions) in changes_by_section {

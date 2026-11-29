@@ -6,6 +6,7 @@ use steel_registry::item_stack::ItemStack;
 use steel_registry::stat::vanilla_stat_types;
 use steel_registry::vanilla_criteria_triggers;
 use steel_registry::{DyeColor, REGISTRY, vanilla_blocks, vanilla_custom_stats};
+use steel_utils::locks::SyncMutex;
 
 use super::*;
 use crate::behavior::{BLOCK_BEHAVIORS, InventoryTickContext, MOB_EFFECT_BEHAVIORS};

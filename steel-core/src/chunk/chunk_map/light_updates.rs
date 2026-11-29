@@ -127,12 +127,9 @@ impl ChunkMap {
             let mut wave_blocked = Vec::new();
 
             for (center, task) in remaining {
-                if wave
-                    .iter()
-                    .any(|(active_center, _, _): &(ChunkPos, _, _)| {
-                        LightWorkWindowGate::windows_overlap(center, *active_center)
-                    })
-                {
+                if wave.iter().any(|(active_center, _, _): &(ChunkPos, _, _)| {
+                    LightWorkWindowGate::windows_overlap(center, *active_center)
+                }) {
                     next_remaining.push((center, task));
                     continue;
                 }

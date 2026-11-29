@@ -1137,8 +1137,8 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
             self.check_below_world();
         }
         if let Some(synced_data) = self.synced_data() {
-            let on_fire = finish.has_visual_fire
-                || (finish.remaining_fire_ticks > 0 && !self.fire_immune());
+            let on_fire =
+                finish.has_visual_fire || (finish.remaining_fire_ticks > 0 && !self.fire_immune());
             synced_data.sync_base_fire_freeze(finish.ticks_frozen, on_fire);
         }
         // Vanilla checks `this instanceof Leashable` inside `Entity.baseTick`.

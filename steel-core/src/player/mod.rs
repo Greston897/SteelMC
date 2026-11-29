@@ -1797,7 +1797,11 @@ impl Player {
     /// asked for, everyone else sees nothing.
     #[must_use]
     pub fn debug_subscriptions(&self) -> Vec<i32> {
-        if !self.has_requested_debug_subscriptions.load(Ordering::Acquire) || !self.is_operator() {
+        if !self
+            .has_requested_debug_subscriptions
+            .load(Ordering::Acquire)
+            || !self.is_operator()
+        {
             return Vec::new();
         }
         self.requested_debug_subscriptions.lock().clone()
@@ -1806,7 +1810,8 @@ impl Player {
     /// Fast allocation-free check for whether this operator subscribed to `subscription_id`.
     #[must_use]
     pub fn has_debug_subscription(&self, subscription_id: i32) -> bool {
-        self.has_requested_debug_subscriptions.load(Ordering::Acquire)
+        self.has_requested_debug_subscriptions
+            .load(Ordering::Acquire)
             && self.is_operator()
             && self
                 .requested_debug_subscriptions

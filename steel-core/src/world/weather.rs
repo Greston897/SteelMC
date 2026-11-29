@@ -133,8 +133,7 @@ impl World {
         // Broadcast weather changes to clients
         let raining_now = self.is_raining_with_guard(&weather);
         let thundering_now = self.is_thundering_with_guard(&weather);
-        self.is_raining_cached
-            .store(raining_now, Ordering::Release);
+        self.is_raining_cached.store(raining_now, Ordering::Release);
         self.is_thundering_cached
             .store(thundering_now, Ordering::Release);
         if raining_before == raining_now {
