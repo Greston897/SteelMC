@@ -1159,7 +1159,8 @@ fn mspt_probe_hundred_players_scale() {
             let offsets = [(10, 0), (18, 8), (-26, 12), (34, -18)];
             for (oi, (dx, dz)) in offsets.iter().enumerate() {
                 let etype = mob_types[(player_idx as usize + oi) % mob_types.len()];
-                if spawn_mob_at(world, etype, BlockPos::new(px as i32 + dx, 65, pz as i32 + dz)) {
+                let pos = BlockPos::new(px as i32 + dx, 65, pz as i32 + dz);
+                if spawn_mob_at(world, etype, pos) {
                     spawned_mobs += 1;
                 }
             }

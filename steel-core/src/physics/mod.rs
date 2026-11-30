@@ -90,7 +90,11 @@ fn compute_collision_state_meta(state: BlockStateId) -> u8 {
         StaticCollisionKind::StaticOther
     };
 
-    (kind as u8) | if expands_cursor { COLLISION_EXPANDS_CURSOR_BIT } else { 0 }
+    let mut meta = kind as u8;
+    if expands_cursor {
+        meta |= COLLISION_EXPANDS_CURSOR_BIT;
+    }
+    meta
 }
 
 #[inline]

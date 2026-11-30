@@ -13,6 +13,7 @@ use super::{
     command_suggestions_packet, sleep, spawn_blocking,
 };
 use crate::command::BackgroundCommandResult;
+use crate::entity::Entity;
 use crate::player::chunk_sender::PreparedBatch;
 use crate::server::schedule::ScheduleMode::Append;
 

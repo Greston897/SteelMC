@@ -143,6 +143,7 @@ use crate::{
     poi::PointOfInterestStorage,
 };
 
+pub(crate) mod activation;
 mod block_entity_ticker;
 mod block_event;
 mod block_region;
@@ -152,7 +153,6 @@ mod broadcasts;
 pub(crate) mod clock;
 mod domain_entity_directory;
 pub mod dragon_fight;
-pub(crate) mod activation;
 mod entity_management;
 mod environment;
 mod events;
@@ -183,9 +183,9 @@ mod world_entities;
 mod tests;
 
 pub use crate::config::{PerformanceConfig, WorldStorageConfig};
-use activation::{PlayerMotionTracker, WorldActivationSnapshot};
 use crate::worldgen::generators::vanilla::fuzzed_biome_at_block;
 use crate::worldgen::{ChunkGenerator, ChunkGeneratorType};
+use activation::{PlayerMotionTracker, WorldActivationSnapshot};
 use block_event::BlockEventQueue;
 pub(crate) use block_region::{BlockRegionBounds, BlockRegionRead, MAX_BLOCK_REGION_WORKSET_SLOTS};
 use block_updates::CollectingNeighborUpdater;

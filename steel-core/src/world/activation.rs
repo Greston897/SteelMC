@@ -235,6 +235,13 @@ struct PlayerAnchor {
     chunk_lead_xz: (f64, f64),
 }
 
+impl PlayerAnchor {
+    #[inline]
+    fn segment_dist_sq(self, x: f64, z: f64) -> f64 {
+        point_to_segment_dist_sq(x, z, self.x, self.z, self.pred_x, self.pred_z)
+    }
+}
+
 /// Effective activation thresholds after optional high-player-count auto-scaling.
 #[derive(Clone, Copy, Debug)]
 struct EffectiveParams {
@@ -428,8 +435,9 @@ impl WorldActivationSnapshot {
         let mut best_moving_seg = f64::INFINITY;
 
         if let Some(grid) = &self.grid {
-            let key = (fast_floor(x) >> GRID_CELL_SHIFT, fast_floor(z) >> GRID_CELL_SHIFT);
-            let Some(indices) = grid.get(&key) else {
+            let gx = fast_floor(x) >> GRID_CELL_SHIFT;
+            let gz = fast_floor(z) >> GRID_CELL_SHIFT;
+            let Some(indices) = grid.get(&(gx, gz)) else {
                 return (best_direct, best_moving_seg);
             };
             for &idx in indices {
@@ -460,14 +468,7 @@ impl WorldActivationSnapshot {
             *best_direct = direct_sq;
         }
         if anchor.is_moving {
-            let seg_sq = point_to_segment_dist_sq(
-                x,
-                z,
-                anchor.x,
-                anchor.z,
-                anchor.pred_x,
-                anchor.pred_z,
-            );
+            let seg_sq = anchor.segment_dist_sq(x, z);
             if seg_sq < *best_moving_seg {
                 *best_moving_seg = seg_sq;
             }
@@ -554,11 +555,11 @@ impl WorldActivationSnapshot {
         }
 
         let range_sq = self.activation_range_sq(entity_type);
-        let entity_phase = u64::from(entity.id().cast_unsigned());
+        let phased_tick = tick_count.wrapping_add(u64::from(entity.id().cast_unsigned()));
 
         if direct_sq > range_sq {
             let interval = self.params.inactive_interval;
-            if tick_count.wrapping_add(entity_phase).is_multiple_of(interval) {
+            if phased_tick.is_multiple_of(interval) {
                 // Periodic wakeup tick runs despawn & light housekeeping.
                 return EntityTickDecision::DabAiSkipped;
             }
@@ -572,7 +573,7 @@ impl WorldActivationSnapshot {
             let frac = ((direct_sq - self.params.dab_start_sq) / span).clamp(0.0, 1.0);
             let freq = (1.0 + frac * ((self.params.dab_max_freq - 1) as f64)).round() as u64;
             let freq = freq.clamp(1, self.params.dab_max_freq);
-            if freq > 1 && !tick_count.wrapping_add(entity_phase).is_multiple_of(freq) {
+            if freq > 1 && !phased_tick.is_multiple_of(freq) {
                 return EntityTickDecision::DabAiSkipped;
             }
         }

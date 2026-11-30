@@ -822,42 +822,38 @@ impl CollisionWorld for WorldCollisionProvider<'_> {
     ) -> Vec<WorldAabb> {
         let bounds = BlockCollisionSearchBounds::from_aabb(aabb);
         let mut collisions = Vec::new();
-        let _ = self.visit_block_collision_candidates(
-            bounds,
-            |block_pos, block_state, cursor_type| {
-                if !should_resolve_collision_shape(block_state, cursor_type) {
-                    return ControlFlow::<()>::Continue(());
+        let _ = self.visit_block_collision_candidates(bounds, |pos, state, cursor_type| {
+            if !should_resolve_collision_shape(state, cursor_type) {
+                return ControlFlow::<()>::Continue(());
+            }
+            match static_collision_kind(state) {
+                StaticCollisionKind::Empty => {}
+                StaticCollisionKind::FullCube => {
+                    let world_box = BlockLocalAabb::FULL_BLOCK.at_block(pos);
+                    if aabb.intersects(world_box) {
+                        collisions.push(world_box);
+                    }
                 }
-                match static_collision_kind(block_state) {
-                    StaticCollisionKind::Empty => {}
-                    StaticCollisionKind::FullCube => {
-                        let world_box = BlockLocalAabb::FULL_BLOCK.at_block(block_pos);
+                StaticCollisionKind::StaticOther => {
+                    for shape in state.get_static_collision_shape() {
+                        let world_box = shape.at_block(pos);
                         if aabb.intersects(world_box) {
                             collisions.push(world_box);
                         }
                     }
-                    StaticCollisionKind::StaticOther => {
-                        for shape in block_state.get_static_collision_shape() {
-                            let world_box = shape.at_block(block_pos);
-                            if aabb.intersects(world_box) {
-                                collisions.push(world_box);
-                            }
-                        }
-                    }
-                    StaticCollisionKind::Dynamic => {
-                        let collision_shape =
-                            self.get_collision_shape(block_state, block_pos, context);
-                        for shape in &collision_shape.boxes {
-                            let world_box = translate_collision_shape(shape, block_pos);
-                            if aabb.intersects(world_box) {
-                                collisions.push(world_box);
-                            }
+                }
+                StaticCollisionKind::Dynamic => {
+                    let collision_shape = self.get_collision_shape(state, pos, context);
+                    for shape in &collision_shape.boxes {
+                        let world_box = translate_collision_shape(shape, pos);
+                        if aabb.intersects(world_box) {
+                            collisions.push(world_box);
                         }
                     }
                 }
-                ControlFlow::<()>::Continue(())
-            },
-        );
+            }
+            ControlFlow::<()>::Continue(())
+        });
         collisions
     }
 
