@@ -4,6 +4,7 @@ mod pathfinder;
 
 use crate::entity::leash::{LeashData, Leashable};
 use crate::player::advancement::predicate::TriggerContext;
+use crate::world::activation::is_dab_ai_skipped;
 use crate::world::raid::is_raider_type;
 pub use pathfinder::PathfinderMob;
 use pathfinder::tick_path_navigation_target;
@@ -1862,7 +1863,7 @@ pub trait Mob: LivingEntity + Leashable {
             world.raids.try_join_raider(entity);
         }
         self.update_mob_no_action_time();
-        if !crate::world::activation::is_dab_ai_skipped() {
+        if !is_dab_ai_skipped() {
             self.mob_base().sensing().lock().tick();
             if self.tick_count() % 5 == 0 {
                 self.update_control_flags();

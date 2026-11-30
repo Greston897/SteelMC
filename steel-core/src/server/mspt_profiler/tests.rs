@@ -51,6 +51,7 @@ use crate::test_support::{
     test_runtime_config,
 };
 use crate::world::World;
+use crate::world::activation::EntityTickDecision;
 
 struct RecordingConnection {
     closed: AtomicBool,
@@ -1068,9 +1069,7 @@ fn mspt_probe_single_player_survival() {
             // Second half: player starts running east so predictive wake-up activates ahead.
             if tick > half {
                 let step = (tick - half) as f64;
-                player
-                    .base()
-                    .set_position_local(DVec3::new(0.5 + step * 0.35, 65.0, 0.5));
+                let _ = player.try_set_position(DVec3::new(0.5 + step * 0.35, 65.0, 0.5));
             }
             let t0 = Instant::now();
             server
@@ -1098,6 +1097,10 @@ fn mspt_probe_single_player_survival() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "100-player scale benchmark sets up grid, players, mobs, warmup, and profiling loop"
+)]
 fn mspt_probe_hundred_players_scale() {
     let (runtime, server, overworld, _nether, _end) = build_three_dimension_server();
     let world = &overworld.world;
@@ -1127,7 +1130,7 @@ fn mspt_probe_hundred_players_scale() {
     ];
 
     let mut players = Vec::with_capacity((grid_side * grid_side) as usize);
-    let mut _connections = Vec::with_capacity((grid_side * grid_side) as usize);
+    let mut packet_sinks = Vec::with_capacity((grid_side * grid_side) as usize);
     let mut spawned_mobs = 0usize;
     let mut player_idx = 0i32;
     for gx in 0..grid_side {
@@ -1153,7 +1156,7 @@ fn mspt_probe_hundred_players_scale() {
                 .entity_tracker()
                 .update_player(&player, &view, |_| true);
             players.push((player, px, pz, player_idx % 2 == 0));
-            _connections.push(packets);
+            packet_sinks.push(packets);
 
             // Spawn 4 mobs per player at varied distances (near, DAB, distant EAR).
             let offsets = [(10, 0), (18, 8), (-26, 12), (34, -18)];
@@ -1186,9 +1189,7 @@ fn mspt_probe_hundred_players_scale() {
             for (player, base_x, base_z, is_mover) in &players {
                 if *is_mover {
                     let offset = (tick as f64) * 0.3;
-                    player
-                        .base()
-                        .set_position_local(DVec3::new(base_x + offset, 65.0, *base_z));
+                    let _ = player.try_set_position(DVec3::new(base_x + offset, 65.0, *base_z));
                 }
             }
             let t0 = Instant::now();
@@ -1214,6 +1215,7 @@ fn mspt_probe_hundred_players_scale() {
     );
     let snap = server.mspt_profiler.snapshot(MsptSortBy::Avg, 30);
     assert_eq!(snap.sampled_ticks, ticks as u64);
+    assert_eq!(packet_sinks.len(), players.len());
 }
 
 #[test]
@@ -1270,8 +1272,7 @@ fn smart_activation_wakes_entities_predictively_on_player_movement() {
     let still_snap = world.activation_snapshot();
     let sleeping_ticks = (26..46u64)
         .filter(|&t| {
-            still_snap.entity_tick_decision(cow.as_ref(), t)
-                == crate::world::activation::EntityTickDecision::InactiveSkip
+            still_snap.entity_tick_decision(cow.as_ref(), t) == EntityTickDecision::InactiveSkip
         })
         .count();
     assert!(
@@ -1282,9 +1283,7 @@ fn smart_activation_wakes_entities_predictively_on_player_movement() {
     // Player starts moving east toward the cow: predictive wake-up activates immediately.
     runtime.block_on(async {
         for step in 1..=4u64 {
-            player
-                .base()
-                .set_position_local(DVec3::new(0.5 + (step as f64) * 0.6, 65.0, 0.5));
+            let _ = player.try_set_position(DVec3::new(0.5 + (step as f64) * 0.6, 65.0, 0.5));
             let _ = server.tick_worlds_game(&workers, 25 + step, true).await;
         }
     });
@@ -1292,7 +1291,7 @@ fn smart_activation_wakes_entities_predictively_on_player_movement() {
     let moving_snap = world.activation_snapshot();
     assert_eq!(
         moving_snap.entity_tick_decision(cow.as_ref(), 30),
-        crate::world::activation::EntityTickDecision::Full,
+        EntityTickDecision::Full,
         "expected predictive corridor to immediately wake cow ahead of moving player"
     );
 }

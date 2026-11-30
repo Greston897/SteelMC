@@ -159,15 +159,15 @@ impl PlayerMotionTracker {
         max_pred_dist: f64,
     ) -> PlayerAnchor {
         let smoothed_vel_xz = if let Some(prev) = self.samples.get_mut(&entity_id) {
-            let raw_dx = pos.x - prev.last_pos.x;
-            let raw_dz = pos.z - prev.last_pos.z;
-            let delta_sq = raw_dx.mul_add(raw_dx, raw_dz * raw_dz);
+            let dx = pos.x - prev.last_pos.x;
+            let dz = pos.z - prev.last_pos.z;
+            let delta_sq = dx.mul_add(dx, dz * dz);
             let next_vel = if delta_sq > TELEPORT_DELTA_SQ {
                 (0.0, 0.0)
             } else {
                 (
-                    prev.smoothed_vel_xz.0.mul_add(0.5, raw_dx * 0.5),
-                    prev.smoothed_vel_xz.1.mul_add(0.5, raw_dz * 0.5),
+                    prev.smoothed_vel_xz.0.mul_add(0.5, dx * 0.5),
+                    prev.smoothed_vel_xz.1.mul_add(0.5, dz * 0.5),
                 )
             };
             prev.last_pos = pos;
@@ -340,13 +340,16 @@ impl EffectiveParams {
     }
 }
 
+/// 32x32-block spatial grid mapping grid cells to indices into `WorldActivationSnapshot::anchors`.
+type ActivationSpatialGrid = FxHashMap<(i32, i32), SmallVec<[u16; 4]>>;
+
 /// Lock-free per-tick snapshot of player proximity and predictive wake-up corridors.
 #[derive(Debug)]
 pub(crate) struct WorldActivationSnapshot {
     enabled: bool,
     anchors: Vec<PlayerAnchor>,
     /// Populated only when `anchors.len() > LINEAR_ANCHOR_THRESHOLD` (O(1) lookup for 100 players).
-    grid: Option<FxHashMap<(i32, i32), SmallVec<[u16; 4]>>>,
+    grid: Option<ActivationSpatialGrid>,
     params: EffectiveParams,
 }
 
@@ -380,11 +383,8 @@ impl WorldActivationSnapshot {
         }
     }
 
-    fn build_grid(
-        anchors: &[PlayerAnchor],
-        influence_radius: f64,
-    ) -> FxHashMap<(i32, i32), SmallVec<[u16; 4]>> {
-        let mut grid: FxHashMap<(i32, i32), SmallVec<[u16; 4]>> =
+    fn build_grid(anchors: &[PlayerAnchor], influence_radius: f64) -> ActivationSpatialGrid {
+        let mut grid: ActivationSpatialGrid =
             FxHashMap::with_capacity_and_hasher(anchors.len() * 12, FxBuildHasher);
         for (idx, anchor) in anchors.iter().enumerate() {
             let Ok(anchor_idx) = u16::try_from(idx) else {
