@@ -128,17 +128,17 @@ mod tests {
         assert_eq!(added_count, 2);
 
         // Decode both added nodes directly using MC 26.3 PositionedAdvancement.STREAM_CODEC.
-        let (id0, x0, y0) = decode_positioned_advancement_26_3(&mut cursor);
-        let (expected_x0, expected_y0) = end_root_node.get_location();
-        assert_eq!(id0, Identifier::vanilla_static("end/root"));
-        assert_eq!(x0.to_bits(), expected_x0.to_bits());
-        assert_eq!(y0.to_bits(), expected_y0.to_bits());
+        let (end_root_id, end_root_x, end_root_y) = decode_positioned_advancement_26_3(&mut cursor);
+        let end_root_location = end_root_node.get_location();
+        assert_eq!(end_root_id, Identifier::vanilla_static("end/root"));
+        assert_eq!(end_root_x.to_bits(), end_root_location.0.to_bits());
+        assert_eq!(end_root_y.to_bits(), end_root_location.1.to_bits());
 
-        let (id1, x1, y1) = decode_positioned_advancement_26_3(&mut cursor);
-        let (expected_x1, expected_y1) = hidden_node.get_location();
-        assert_eq!(&id1, hidden_node.value().key());
-        assert_eq!(x1.to_bits(), expected_x1.to_bits());
-        assert_eq!(y1.to_bits(), expected_y1.to_bits());
+        let (hidden_id, hidden_x, hidden_y) = decode_positioned_advancement_26_3(&mut cursor);
+        let hidden_location = hidden_node.get_location();
+        assert_eq!(&hidden_id, hidden_node.value().key());
+        assert_eq!(hidden_x.to_bits(), hidden_location.0.to_bits());
+        assert_eq!(hidden_y.to_bits(), hidden_location.1.to_bits());
 
         assert_eq!(VarInt::read(&mut cursor).expect("removed len").0, 1);
         assert_eq!(

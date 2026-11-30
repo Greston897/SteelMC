@@ -486,7 +486,8 @@ mod tests {
         assert!(!can_flow_down_into(
             dry_waterloggable,
             FluidState::EMPTY,
-            &vanilla_fluids::WATER
+            &vanilla_fluids::WATER,
+            &vanilla_fluids::FLOWING_WATER,
         ));
     }
 
@@ -502,7 +503,8 @@ mod tests {
         assert!(can_flow_down_into(
             flowing_water,
             flowing_water.get_fluid_state(),
-            &vanilla_fluids::WATER
+            &vanilla_fluids::WATER,
+            &vanilla_fluids::FLOWING_WATER,
         ));
     }
 
