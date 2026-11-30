@@ -995,17 +995,17 @@ impl EntityBase {
         )
     }
 
-    /// Captures `(position, on_ground, was_touching_water, is_on_fire, velocity_len_sq)`
+    /// Captures `(position, on_ground, was_touching_water, velocity_len_sq, tick_count)`
     /// under one lock for proximity activation (EAR/DAB) classification.
     #[inline]
-    pub(crate) fn activation_snapshot(&self) -> (DVec3, bool, bool, bool, f64) {
+    pub(crate) fn activation_snapshot(&self) -> (DVec3, bool, bool, f64, i32) {
         let state = self.state.lock();
         (
             state.position,
             state.movement_flags.on_ground(),
             state.was_touching_water,
-            state.fire_freeze.remaining_fire_ticks() > 0,
             state.velocity.length_squared(),
+            state.tick_count,
         )
     }
 
@@ -1143,6 +1143,7 @@ impl EntityBase {
         let removed = relationships.remove_passenger_id(passenger_id);
         if relationships.passengers.is_empty() {
             self.has_passengers.store(false, Ordering::Release);
+            self.ear_sleeping.store(false, Ordering::Release);
         }
         removed
     }
@@ -1400,6 +1401,7 @@ impl EntityBase {
             let passengers = relationships.passengers();
             relationships.passengers.clear();
             self.has_passengers.store(false, Ordering::Release);
+            self.ear_sleeping.store(false, Ordering::Release);
             passengers
         };
 

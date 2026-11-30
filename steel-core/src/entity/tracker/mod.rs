@@ -41,6 +41,9 @@ const BLOCKS_PER_CHUNK: f64 = 16.0;
 pub struct EntityTracker {
     /// Maps entity ID to its tracking data.
     entities: scc::HashMap<i32, TrackedEntity>,
+    /// Compact index of `(entity_id, ear_sleeping)` for fast active-only scans without
+    /// traversing sparse `scc::HashMap` buckets every tick.
+    tracked_index: SyncMutex<Vec<(i32, Arc<AtomicBool>)>>,
     /// Reusable per-tick outbound batch buffers to avoid repeated heap churn.
     scratch: SyncMutex<SendChangesScratch>,
     /// Tick counter used to periodically sweep sleeping weak handles for dead entities.
@@ -49,6 +52,7 @@ pub struct EntityTracker {
 
 #[derive(Default)]
 struct SendChangesScratch {
+    active_ids: Vec<i32>,
     dead_entities: Vec<i32>,
     entities_to_refresh: Vec<i32>,
     passenger_packets_to_send: Vec<(i32, CSetPassengers)>,
@@ -64,6 +68,7 @@ struct SendChangesScratch {
 impl SendChangesScratch {
     fn with_initial_capacities() -> Self {
         Self {
+            active_ids: Vec::with_capacity(16),
             dead_entities: Vec::with_capacity(8),
             entities_to_refresh: Vec::with_capacity(8),
             passenger_packets_to_send: Vec::with_capacity(8),
@@ -78,6 +83,7 @@ impl SendChangesScratch {
     }
 
     fn clear(&mut self) {
+        self.active_ids.clear();
         self.dead_entities.clear();
         self.entities_to_refresh.clear();
         self.passenger_packets_to_send.clear();
@@ -185,8 +191,16 @@ impl EntityTracker {
     pub fn new() -> Self {
         Self {
             entities: scc::HashMap::with_capacity(1024),
+            tracked_index: SyncMutex::new(Vec::with_capacity(64)),
             scratch: SyncMutex::new(SendChangesScratch::with_initial_capacities()),
             sweep_counter: AtomicU32::new(0),
+        }
+    }
+
+    fn remove_from_tracked_index(&self, entity_id: i32) {
+        let mut index = self.tracked_index.lock();
+        if let Some(pos) = index.iter().position(|(id, _)| *id == entity_id) {
+            index.swap_remove(pos);
         }
     }
 
@@ -275,11 +289,13 @@ impl EntityTracker {
             seen_by: SyncRwLock::new(players_to_notify),
             ear_sleeping: entity.base().ear_sleeping_flag(),
         };
+        let ear_sleeping = Arc::clone(&tracked_entity.ear_sleeping);
 
         assert!(
             self.entities.insert_sync(entity_id, tracked_entity).is_ok(),
             "entity {entity_id} is already tracked"
         );
+        self.tracked_index.lock().push((entity_id, ear_sleeping));
 
         // Send spawn packets to all nearby players
         for player_id in player_ids_to_notify {
@@ -292,6 +308,7 @@ impl EntityTracker {
     /// Stops tracking an entity and sends despawn to all tracking players.
     pub fn remove(&self, entity_id: i32, get_player: impl Fn(i32) -> Option<Arc<Player>>) {
         if let Some((_, tracked)) = self.entities.remove_sync(&entity_id) {
+            self.remove_from_tracked_index(entity_id);
             let entity = tracked.entity.upgrade();
             // Send despawn to all tracking players
             for player_id in tracked.seen_by.read().iter() {
@@ -518,6 +535,7 @@ impl EntityTracker {
         let mut scratch = mem::take(&mut *self.scratch.lock());
         scratch.clear();
         let SendChangesScratch {
+            active_ids,
             dead_entities,
             entities_to_refresh,
             passenger_packets_to_send,
@@ -530,26 +548,23 @@ impl EntityTracker {
             entity_links_to_broadcast,
         } = &mut scratch;
 
-        self.entities.iter_sync(|entity_id, tracked| {
-            scanned_entities += 1;
-            let entity_id = *entity_id;
-
+        let mut inspect_tracked = |entity_id: i32, tracked: &TrackedEntity| {
             // Fast lock-free skip BEFORE `Weak::upgrade()` for EAR-sleeping entities:
-            // any external impulse, hurt, passenger mount, or removal clears `ear_sleeping`.
+            // any external impulse, hurt, passenger change, or removal clears `ear_sleeping`.
             if !full_sweep
                 && tracked.ear_sleeping.load(Ordering::Relaxed)
                 && !tracked.had_passengers.load(Ordering::Relaxed)
             {
-                return true;
+                return;
             }
 
             let Some(entity) = tracked.entity.upgrade() else {
                 dead_entities.push(entity_id);
-                return true;
+                return;
             };
 
             if entity.is_removed() {
-                return true;
+                return;
             }
 
             // Entities skipped by smart activation (EAR/DAB) did not tick on this
@@ -561,7 +576,7 @@ impl EntityTracker {
                 && !entity.has_passengers()
                 && !tracked.had_passengers.load(Ordering::Relaxed)
             {
-                return true;
+                return;
             }
 
             entity.update_data_before_sync();
@@ -693,9 +708,38 @@ impl EntityTracker {
                     *last_leash_holder_id = leash_holder_id;
                 }
             }
+        };
 
-            true
-        });
+        // On non-sweep ticks, scan the dense `(entity_id, ear_sleeping)` index to avoid
+        // walking 1024 sparse `scc::HashMap` slots when most entities are EAR-sleeping.
+        let use_fast_index = !full_sweep && {
+            let index = self.tracked_index.lock();
+            if index.len() == self.entities.len() {
+                scanned_entities = index.len() as u64;
+                for (entity_id, sleeping) in index.as_slice() {
+                    if !sleeping.load(Ordering::Relaxed) {
+                        active_ids.push(*entity_id);
+                    }
+                }
+                true
+            } else {
+                false
+            }
+        };
+
+        if use_fast_index {
+            for entity_id in active_ids.drain(..) {
+                let _ = self.entities.read_sync(&entity_id, |_, tracked| {
+                    inspect_tracked(entity_id, tracked);
+                });
+            }
+        } else {
+            self.entities.iter_sync(|entity_id, tracked| {
+                scanned_entities += 1;
+                inspect_tracked(*entity_id, tracked);
+                true
+            });
+        }
         if let (Some((prof, world_tag)), Some(start)) = (profiler, scan_start) {
             prof.record_world_span(
                 MsptCategory::Tracker,
@@ -1083,6 +1127,7 @@ impl EntityTracker {
         // Note: We don't send despawn packets here because the players
         // will get updated via player view changes or explicit removals.
         let _ = self.entities.remove_sync(&entity_id);
+        self.remove_from_tracked_index(entity_id);
     }
 
     fn visible_players_for_entity(

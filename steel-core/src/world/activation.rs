@@ -338,7 +338,7 @@ impl EffectiveParams {
         let active_chunk_corridor_radius = if auto_scale && player_count >= 50 {
             corridor_radius.max(18.0)
         } else {
-            corridor_radius.max(30.0)
+            corridor_radius.max(32.0)
         };
         let max_influence_radius = max_entity_range
             .max(active_chunk_radius_blocks)
@@ -671,7 +671,8 @@ impl WorldActivationSnapshot {
             return EntityTickDecision::Full;
         }
 
-        let (pos, on_ground, in_water, _, vel_sq) = entity.base().activation_snapshot();
+        let (pos, on_ground, in_water, vel_sq, entity_tick_count) =
+            entity.base().activation_snapshot();
         let (direct_sq, moving_seg_sq) = self.query_distances(pos.x, pos.z);
 
         // Fast path: inside immediate DAB-free radius or inside a moving player's
@@ -698,26 +699,24 @@ impl WorldActivationSnapshot {
             || vel_immune
             || entity.has_passengers()
             || entity.is_passenger()
-            || entity.tick_count() < NEW_ENTITY_IMMUNITY_TICKS
+            || entity_tick_count < NEW_ENTITY_IMMUNITY_TICKS
         {
             return EntityTickDecision::Full;
         }
-        if let Some(living) = entity.as_living_entity()
-            && (living.is_dead_or_dying() || living.living_base().has_recent_player_hurt())
-        {
-            return EntityTickDecision::Full;
+        if let Some(living) = entity.as_living_entity() {
+            if living.living_base().has_recent_player_hurt() {
+                return EntityTickDecision::Full;
+            }
+            if (direct_sq <= range_sq || !entity.base().is_ear_sleeping())
+                && living.is_dead_or_dying()
+            {
+                return EntityTickDecision::Full;
+            }
         }
 
         let phased_tick = tick_count.wrapping_add(u64::from(entity.id().cast_unsigned()));
-        let has_target = mob.is_some_and(|m| m.mob_base().has_target_hint());
 
         if direct_sq > range_sq {
-            if has_target && direct_sq <= range_sq * 1.25 {
-                if phased_tick.is_multiple_of(4) {
-                    return EntityTickDecision::Full;
-                }
-                return EntityTickDecision::InactiveSkip;
-            }
             let interval = self.params.inactive_interval;
             if phased_tick.is_multiple_of(interval) {
                 // Periodic wakeup tick runs despawn & light housekeeping.
@@ -729,11 +728,13 @@ impl WorldActivationSnapshot {
         // Inside activation range but beyond `dab_start_distance`: smoothly throttle
         // heavy mob AI steps proportionally to squared distance (DAB). Pursuing mobs
         // cap their DAB divisor so pursuit stays responsive until entering `dab_start`.
-        if mob.is_some() && self.params.dab_max_freq > 1 {
+        if let Some(mob) = mob
+            && self.params.dab_max_freq > 1
+        {
             let span = (range_sq - self.params.dab_start_sq).max(1.0);
             let frac = ((direct_sq - self.params.dab_start_sq) / span).clamp(0.0, 1.0);
-            let max_freq = if has_target {
-                self.params.dab_max_freq.min(4)
+            let max_freq = if mob.mob_base().has_target_hint() {
+                self.params.dab_max_freq.min(6)
             } else {
                 self.params.dab_max_freq
             };
