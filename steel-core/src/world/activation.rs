@@ -296,13 +296,13 @@ impl EffectiveParams {
             }
         };
 
-        let animals = scale_range(config.activation_range_animals, 10.0);
-        let monsters = scale_range(config.activation_range_monsters, 14.0);
+        let animals = scale_range(config.activation_range_animals, 8.0);
+        let monsters = scale_range(config.activation_range_monsters, 12.0);
         let raiders = scale_range(config.activation_range_raiders, 20.0);
-        let misc = scale_range(config.activation_range_misc, 8.0);
+        let misc = scale_range(config.activation_range_misc, 6.0);
         let max_entity_range = animals.max(monsters).max(raiders).max(misc);
 
-        let dab_start = scale_range(config.dab_start_distance, 6.0);
+        let dab_start = scale_range(config.dab_start_distance, 5.0);
         let dab_max_freq = if config.auto_scale_for_player_count && player_count > 16 {
             let bonus = ((player_count - 16) / 8) as u64;
             (u64::from(config.dab_max_tick_freq).saturating_add(bonus)).clamp(1, 16)
@@ -335,7 +335,11 @@ impl EffectiveParams {
         };
 
         let corridor_radius = f64::from(config.predictive_corridor_radius);
-        let active_chunk_corridor_radius = corridor_radius.max(32.0);
+        let active_chunk_corridor_radius = if auto_scale && player_count >= 50 {
+            corridor_radius.max(18.0)
+        } else {
+            corridor_radius.max(30.0)
+        };
         let max_influence_radius = max_entity_range
             .max(active_chunk_radius_blocks)
             .max(active_chunk_corridor_radius)

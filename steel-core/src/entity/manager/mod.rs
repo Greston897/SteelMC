@@ -1994,24 +1994,45 @@ impl WorldEntityManager {
             return FxHashSet::default();
         }
         let snapshot_start = profiler.map(|_| Instant::now());
-        // Single state read snapshots ticking entities and manager-owned chunks directly,
-        // avoiding a second lock and intermediate hash map allocation on the hot path.
-        let tick_candidates: Vec<(SharedEntity, Option<ChunkPos>)> = {
+        let activation_active = activation.filter(|snap| snap.is_active());
+        let tick_count_u64 = u64::from(tick_count.cast_unsigned());
+
+        // Single state read filters EAR-sleeping entities before cloning Arc handles,
+        // avoiding per-tick Arc churn and extra passes for distant sleeping mobs.
+        let tick_candidates: Vec<(SharedEntity, Option<ChunkPos>, EntityTickDecision)> = {
             let state = self.state.read();
             if state.tick_list.is_empty() {
                 return FxHashSet::default();
             }
-            let mut candidates = Vec::with_capacity(state.tick_list.len());
+            let cap = if activation_active.is_some() {
+                (state.tick_list.len() / 2).clamp(8, 256)
+            } else {
+                state.tick_list.len()
+            };
+            let mut candidates = Vec::with_capacity(cap);
             for entity_id in state.tick_list.order.iter() {
                 let Some(entry) = state.live_by_id.get(*entity_id) else {
                     continue;
                 };
-                if Self::has_pending_world_change_in_vehicle_chain(&entry.entity) {
+                if entry.entity.is_removed()
+                    || Self::is_entity_frozen_by_tick_rate(entry.entity.as_ref(), runs_normally)
+                    || Self::has_pending_world_change_in_vehicle_chain(&entry.entity)
+                {
                     continue;
                 }
+                let decision = match activation_active {
+                    Some(snap) => snap.entity_tick_decision(entry.entity.as_ref(), tick_count_u64),
+                    None => EntityTickDecision::Full,
+                };
+                if decision == EntityTickDecision::InactiveSkip {
+                    entry.entity.base().set_ear_sleeping(true);
+                    continue;
+                }
+                entry.entity.base().set_ear_sleeping(false);
                 candidates.push((
                     Arc::clone(&entry.entity),
                     (entry.ownership == EntityOwnership::ManagerOwned).then_some(entry.chunk),
+                    decision,
                 ));
             }
             candidates
@@ -2034,27 +2055,10 @@ impl WorldEntityManager {
         let mut despawn_batch: Option<FxHashMap<&'static str, BatchAccum>> =
             profiler.map(|_| FxHashMap::with_capacity_and_hasher(32, FxBuildHasher));
 
-        let activation_active = activation.filter(|snap| snap.is_active());
-        let tick_count_u64 = u64::from(tick_count.cast_unsigned());
-
-        for (entity, entity_chunk) in tick_candidates {
+        for (entity, entity_chunk, decision) in tick_candidates {
             if entity.is_removed() {
                 continue;
             }
-
-            if Self::is_entity_frozen_by_tick_rate(entity.as_ref(), runs_normally) {
-                continue;
-            }
-
-            let decision = match activation_active {
-                Some(snap) => snap.entity_tick_decision(entity.as_ref(), tick_count_u64),
-                None => EntityTickDecision::Full,
-            };
-            if decision == EntityTickDecision::InactiveSkip {
-                entity.base().set_ear_sleeping(true);
-                continue;
-            }
-            entity.base().set_ear_sleeping(false);
 
             let despawn_start = despawn_batch.as_ref().map(|_| Instant::now());
             entity.check_despawn();

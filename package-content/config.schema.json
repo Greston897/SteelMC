@@ -317,25 +317,25 @@
               "type": "integer",
               "description": "Horizontal activation radius (blocks) for passive/animal mobs",
               "minimum": 1,
-              "default": 14
+              "default": 12
             },
             "activation_range_monsters": {
               "type": "integer",
               "description": "Horizontal activation radius (blocks) for hostile monsters",
               "minimum": 1,
-              "default": 24
+              "default": 16
             },
             "activation_range_raiders": {
               "type": "integer",
               "description": "Horizontal activation radius (blocks) for raiders",
               "minimum": 1,
-              "default": 36
+              "default": 28
             },
             "activation_range_misc": {
               "type": "integer",
               "description": "Horizontal activation radius (blocks) for misc/item/decoration entities",
               "minimum": 1,
-              "default": 12
+              "default": 10
             },
             "inactive_entity_tick_interval": {
               "type": "integer",
@@ -347,13 +347,13 @@
               "type": "integer",
               "description": "Distance (blocks) beyond which DAB starts throttling mob AI steps",
               "minimum": 1,
-              "default": 8
+              "default": 6
             },
             "dab_max_tick_freq": {
               "type": "integer",
               "description": "Maximum DAB AI tick interval for distant active mobs",
               "minimum": 1,
-              "default": 10
+              "default": 12
             },
             "predictive_lookahead_ticks": {
               "type": "integer",
@@ -365,13 +365,13 @@
               "type": "integer",
               "description": "Maximum distance (blocks) ahead of a fast-moving player to pre-warm entities and chunks",
               "minimum": 0,
-              "default": 48
+              "default": 42
             },
             "predictive_corridor_radius": {
               "type": "integer",
               "description": "Half-width (blocks) of the predictive wake-up corridor along a player's trajectory",
               "minimum": 0,
-              "default": 12
+              "default": 8
             },
             "active_chunk_tick_radius": {
               "type": "integer",

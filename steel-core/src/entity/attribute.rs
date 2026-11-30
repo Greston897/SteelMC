@@ -635,6 +635,9 @@ impl AttributeMap {
 
     /// Drains `to_sync` and builds `AttributeSnapshot`s for `CUpdateAttributes`
     pub fn drain_dirty_sync(&mut self) -> Vec<AttributeSnapshot> {
+        if self.to_sync.is_empty() {
+            return Vec::new();
+        }
         let ids: Vec<u16> = self.to_sync.drain().collect();
         let mut snapshots = Vec::with_capacity(ids.len());
         for id in ids {
