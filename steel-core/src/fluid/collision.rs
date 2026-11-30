@@ -34,8 +34,15 @@ pub fn can_pass_through_wall(
         return false;
     }
 
+    if from_state.is_air() && to_state.is_air() {
+        return true;
+    }
+
     let from_shape = from_state.get_collision_shape_at(from);
     let to_shape = to_state.get_collision_shape_at(to);
+    if from_shape.is_empty() && to_shape.is_empty() {
+        return true;
+    }
 
     !merged_offset_face_occludes(from_shape, to_shape, direction)
 }

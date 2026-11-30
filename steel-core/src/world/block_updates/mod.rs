@@ -339,28 +339,18 @@ impl World {
         old_state: BlockStateId,
         new_state: BlockStateId,
     ) {
-        if self.navigating_mobs.is_empty() {
+        self.invalidate_path_type(pos);
+        if self.navigating_mobs.is_empty()
+            || !self.block_collision_shape_changed(pos, old_state, new_state)
+        {
             return;
         }
-        let collision_shape_changed = self.block_collision_shape_changed(pos, old_state, new_state);
         let game_time = self.game_time();
-        for entity in self.navigating_mobs.snapshot_live_mobs() {
-            let Some(pathfinder) = entity.as_pathfinder_mob() else {
-                continue;
-            };
-            let request = {
-                let mut navigation = pathfinder.mob_base().navigation().lock();
-                navigation.invalidate_path_type(pos);
-                if collision_shape_changed
-                    && !navigation.is_done()
-                    && navigation.should_recompute_path(pos, pathfinder.position())
-                {
-                    navigation.request_recompute_path(game_time, pathfinder.can_update_path())
-                } else {
-                    None
-                }
-            };
-            if let Some(request) = request {
+        let pending = self
+            .navigating_mobs
+            .collect_recompute_requests(pos, game_time);
+        for (entity, request) in pending {
+            if let Some(pathfinder) = entity.as_pathfinder_mob() {
                 pathfinder.recompute_path(request);
             }
         }
@@ -384,8 +374,15 @@ impl World {
     }
 
     pub(super) fn block_collision_shape(&self, pos: BlockPos, state: BlockStateId) -> VoxelShape {
+        let block = state.get_block();
+        if block != &vanilla_blocks::SCAFFOLDING
+            && block != &vanilla_blocks::POWDER_SNOW
+            && block != &vanilla_blocks::HONEY_BLOCK
+        {
+            return state.get_static_collision_shape();
+        }
         BLOCK_BEHAVIORS
-            .get_behavior(state.get_block())
+            .get_behavior(block)
             .get_collision_shape(state, self, pos, BlockCollisionContext::empty())
     }
 

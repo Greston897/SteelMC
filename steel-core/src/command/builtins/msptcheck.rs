@@ -102,7 +102,7 @@ fn show_page(
     let page = (requested_page.max(1) as usize).min(total_pages);
 
     let message = build_page_component(&snapshot, page, total_pages, clipboard_report);
-    context.source().send_success(&message, false);
+    context.source().send_system_message(&message);
     Ok(total_entries as i32)
 }
 
@@ -126,7 +126,7 @@ fn dump_report(context: &SteelCommandContext<CommandSource>) -> Result<i32, Comm
         .add_child(TextComponent::plain("\n"))
         .add_child(copy_report_button(clipboard_report, snapshot.entries.len()));
 
-    context.source().send_success(&message, false);
+    context.source().send_system_message(&message);
     Ok(snapshot.entries.len() as i32)
 }
 
@@ -138,7 +138,7 @@ fn reset_profiler(context: &SteelCommandContext<CommandSource>) -> Result<i32, C
     context.source().server().mspt_profiler.reset();
     let msg = TextComponent::plain("MSPT profiler counters reset. Collecting fresh samples...")
         .color(Color::Green);
-    context.source().send_success(&msg, false);
+    context.source().send_system_message(&msg);
     Ok(1)
 }
 
@@ -157,7 +157,7 @@ fn set_profiler_enabled(
         TextComponent::plain("MSPT profiler paused. Use /msptcheck on to resume.")
             .color(Color::Yellow)
     };
-    context.source().send_success(&msg, false);
+    context.source().send_system_message(&msg);
     Ok(i32::from(enabled))
 }
 

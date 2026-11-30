@@ -1,6 +1,7 @@
 use std::env;
-use std::fs::OpenOptions;
+use std::fs::{self, OpenOptions};
 use std::io::{Cursor, Write as _};
+use std::path::Path;
 use std::slice;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -113,7 +114,30 @@ fn stress_ticks(default_release: usize, default_debug: usize) -> usize {
     }
 }
 
-fn emit_ci_report_section(section_title: &str, body: &str) {
+fn emit_ci_report_section(slug: &str, section_title: &str, body: &str) {
+    if let Ok(dir) = env::var("STEEL_MSPT_REPORT_DIR")
+        && !dir.is_empty()
+    {
+        let _ = fs::create_dir_all(&dir);
+        let file_path = Path::new(&dir).join(format!("{slug}.txt"));
+        if let Ok(mut file) = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&file_path)
+        {
+            let _ = writeln!(
+                file,
+                "============================================================"
+            );
+            let _ = writeln!(file, "SCENARIO: {section_title}");
+            let _ = writeln!(
+                file,
+                "============================================================"
+            );
+            let _ = writeln!(file, "{body}");
+        }
+    }
     if let Ok(path) = env::var("STEEL_MSPT_REPORT_PATH")
         && !path.is_empty()
         && let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path)
@@ -319,9 +343,10 @@ fn msptcheck_command_pagination_sort_and_clipboard_export() {
         .connection(conn)
         .server(&server)
         .build();
-    let _ = overworld
-        .world
-        .add_player(Arc::clone(&player), ResetReason::InitialJoin);
+    let world = &overworld.world;
+    assert!(server.online_players.insert(Arc::clone(&player)));
+    assert!(world.add_player(Arc::clone(&player), ResetReason::InitialJoin));
+    let _ = player.mark_joined_world();
 
     // Seed 115 distinct synthetic processes across 20 ticks to test TOP-100 cap and 10-page navigation.
     server.mspt_profiler.reset();
@@ -610,7 +635,9 @@ fn mspt_probe_real_mixed_server_workload_top_100() {
         .server(&server)
         .build();
     player.base().set_position_local(DVec3::new(0.5, 65.0, 0.5));
+    assert!(server.online_players.insert(Arc::clone(&player)));
     assert!(world.add_player(Arc::clone(&player), ResetReason::InitialJoin));
+    let _ = player.mark_joined_world();
     let view = PlayerChunkView::new(ChunkPos::new(0, 0), 4);
     world
         .entity_tracker()
@@ -668,6 +695,7 @@ fn mspt_probe_real_mixed_server_workload_top_100() {
         .mspt_profiler
         .format_full_report(MsptSortBy::Avg, Some(&ctx));
     emit_ci_report_section(
+        "04_mixed_workload",
         &format!(
             "Mixed Server Workload (49 chunks, {spawned} entities across {} types, {placed_be} block entities, {ticks} ticks)",
             entity_roster.len()
@@ -758,7 +786,9 @@ fn mspt_probe_entity_crowd_collision_and_ai() {
         .server(&server)
         .build();
     player.base().set_position_local(DVec3::new(0.5, 65.0, 0.5));
-    let _ = world.add_player(Arc::clone(&player), ResetReason::InitialJoin);
+    assert!(server.online_players.insert(Arc::clone(&player)));
+    assert!(world.add_player(Arc::clone(&player), ResetReason::InitialJoin));
+    let _ = player.mark_joined_world();
     let view = PlayerChunkView::new(ChunkPos::new(0, 0), 3);
     world
         .entity_tracker()
@@ -784,6 +814,7 @@ fn mspt_probe_entity_crowd_collision_and_ai() {
         .mspt_profiler
         .format_full_report(MsptSortBy::Avg, Some(&ctx));
     emit_ci_report_section(
+        "02_entity_crowd",
         &format!("Entity Crowd Stress ({spawned} packed mobs in 16x16, {ticks} ticks)"),
         &report,
     );
@@ -860,6 +891,7 @@ fn mspt_probe_chunk_random_ticks_fluids_and_block_entities() {
         .mspt_profiler
         .format_full_report(MsptSortBy::Avg, Some(&ctx));
     emit_ci_report_section(
+        "03_random_ticks_be",
         &format!("Chunk Random Ticks (speed=12) + {be_count} Block Entities ({ticks} ticks)"),
         &report,
     );
@@ -895,6 +927,7 @@ fn mspt_probe_idle_dimensions_baseline() {
         .mspt_profiler
         .format_full_report(MsptSortBy::Avg, Some(&ctx));
     emit_ci_report_section(
+        "01_idle",
         &format!("Idle 3-Dimension Baseline ({ticks} ticks)"),
         &report,
     );

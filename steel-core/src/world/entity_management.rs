@@ -1,6 +1,7 @@
 use std::sync::atomic::AtomicUsize;
 
 use rustc_hash::{FxBuildHasher, FxHashMap};
+use smallvec::SmallVec;
 
 use super::{
     AddEntityError, Arc, BLOCK_DROPS, BlockPos, ChunkPos, ChunkStatus, DVec3, Direction, Entity,
@@ -12,7 +13,8 @@ use super::{
 };
 
 use crate::entity::{
-    EntityCollisionCandidates, ThrowableProjectile, WeakEntity, selector::EntitySelector,
+    EntityCollisionCandidates, ThrowableProjectile, WeakEntity,
+    ai::navigation::NavigationRecomputeRequest, selector::EntitySelector,
 };
 
 use steel_protocol::packets::game::CProjectilePower;
@@ -65,21 +67,40 @@ impl NavigatingMobTracker {
         self.mobs.lock().keys().copied().collect()
     }
 
-    pub(super) fn snapshot_live_mobs(&self) -> Vec<SharedEntity> {
+    pub(super) fn collect_recompute_requests(
+        &self,
+        pos: BlockPos,
+        game_time: i64,
+    ) -> SmallVec<[(SharedEntity, NavigationRecomputeRequest); 4]> {
         let mut mobs = self.mobs.lock();
-        let mut live = Vec::with_capacity(mobs.len());
+        let mut requests = SmallVec::new();
         mobs.retain(|_, weak| {
             let Some(entity) = weak.upgrade() else {
                 return false;
             };
-            if entity.is_removed() || entity.as_pathfinder_mob().is_none() {
+            if entity.is_removed() {
                 return false;
             }
-            live.push(entity);
+            let Some(pathfinder) = entity.as_pathfinder_mob() else {
+                return false;
+            };
+            let request = {
+                let mut navigation = pathfinder.mob_base().navigation().lock();
+                if !navigation.is_done()
+                    && navigation.should_recompute_path(pos, pathfinder.position())
+                {
+                    navigation.request_recompute_path(game_time, pathfinder.can_update_path())
+                } else {
+                    None
+                }
+            };
+            if let Some(request) = request {
+                requests.push((entity, request));
+            }
             true
         });
         self.count.store(mobs.len(), Ordering::Release);
-        live
+        requests
     }
 }
 

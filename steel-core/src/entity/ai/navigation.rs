@@ -48,7 +48,7 @@ pub struct NavigationRecomputeRequest {
 pub struct PathNavigation {
     path: Option<Path>,
     path_finder: PathFinder,
-    path_type_cache: PathTypeCache,
+    fallback_path_type_cache: Option<Box<PathTypeCache>>,
     direct_target: Option<DVec3>,
     target_pos: Option<BlockPos>,
     speed_modifier: f64,
@@ -75,11 +75,11 @@ pub struct PathNavigation {
 
 impl PathNavigation {
     #[must_use]
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             path: None,
             path_finder: PathFinder::new(0),
-            path_type_cache: PathTypeCache::new(),
+            fallback_path_type_cache: None,
             direct_target: None,
             target_pos: None,
             speed_modifier: 0.0,
@@ -225,7 +225,9 @@ impl PathNavigation {
     }
 
     pub fn invalidate_path_type(&mut self, pos: BlockPos) {
-        self.path_type_cache.invalidate(pos);
+        if let Some(cache) = self.fallback_path_type_cache.as_deref_mut() {
+            cache.invalidate(pos);
+        }
     }
 
     pub fn stop(&mut self) {
@@ -245,6 +247,12 @@ impl PathNavigation {
         self.path_finder.set_max_visited_nodes(max_visited_nodes);
     }
 
+    /// Returns a clone of the active path if it already targets one of `targets`.
+    #[must_use]
+    pub fn reusable_current_path_clone(&self, targets: &[BlockPos]) -> Option<Path> {
+        self.reusable_current_path(targets).cloned()
+    }
+
     pub fn create_path(
         &mut self,
         evaluator: &mut WalkNodeEvaluator,
@@ -259,8 +267,42 @@ impl PathNavigation {
             return Some(path.clone());
         }
 
+        let cache = self
+            .fallback_path_type_cache
+            .get_or_insert_with(|| Box::new(PathTypeCache::new()));
+        let mut context = PathfindingContext::with_cache(level, request.mob_position, cache);
+        let path = self.path_finder.find_path(
+            evaluator,
+            &mut context,
+            collision,
+            PathRequest {
+                targets: request.targets,
+                max_path_length: request.max_path_length,
+                reach_range: request.reach_range,
+                max_visited_nodes_multiplier: self.max_visited_nodes_multiplier,
+            },
+        )?;
+        self.target_pos = Some(path.target());
+        self.reach_range = request.reach_range;
+        self.reset_stuck_timeout();
+        Some(path)
+    }
+
+    /// Creates a path using a caller-provided shared `PathTypeCache` (such as the world's cache).
+    pub fn create_path_with_cache(
+        &mut self,
+        evaluator: &mut WalkNodeEvaluator,
+        level: &dyn LevelReader,
+        path_type_cache: &mut PathTypeCache,
+        collision: &mut impl WalkNodeCollision,
+        request: NavigationPathRequest<'_>,
+    ) -> Option<Path> {
+        if let Some(path) = self.reusable_current_path(request.targets) {
+            return Some(path.clone());
+        }
+
         let mut context =
-            PathfindingContext::with_cache(level, request.mob_position, &mut self.path_type_cache);
+            PathfindingContext::with_cache(level, request.mob_position, path_type_cache);
         let path = self.path_finder.find_path(
             evaluator,
             &mut context,

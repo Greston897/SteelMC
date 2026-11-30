@@ -17,6 +17,8 @@ use crate::chunk::light::{
     LightLayer, LightSectionEmptinessChange, MAX_LIGHT_LEVEL, has_different_light_properties,
 };
 use crate::chunk::status::ChunkStatus;
+use crate::entity::ai::path::PathTypeCache;
+use crate::entity::ai::walk::{MobPathSettings, WalkNodeEvaluator};
 use crate::entity::damage::DamageHistory;
 use crate::entity::damage::DamageSource;
 use crate::entity::entities::EndCrystalEntity;
@@ -287,6 +289,25 @@ pub struct WorldConfig {
     pub difficulty: Difficulty,
 }
 
+/// World-shared pathfinding cache and reusable node-evaluator scratch storage.
+///
+/// Mirrors vanilla `ServerLevel.pathTypesByPosCache` so every mob in the world shares one
+/// warm direct-mapped `PathTypeCache` (saving ~36 KB per mob) and avoids reallocating
+/// `WalkNodeEvaluator` hash maps on every A* search.
+struct WorldPathfindingScratch {
+    path_type_cache: PathTypeCache,
+    evaluator: Option<WalkNodeEvaluator>,
+}
+
+impl WorldPathfindingScratch {
+    fn new() -> Self {
+        Self {
+            path_type_cache: PathTypeCache::new(),
+            evaluator: None,
+        }
+    }
+}
+
 /// A struct that represents a world.
 pub struct World {
     pub(crate) damage_history: Weak<DamageHistory>,
@@ -374,6 +395,9 @@ pub struct World {
     entity_tracker: EntityTracker,
     /// Runtime IDs for pathfinder mobs currently visible to the active world.
     navigating_mobs: NavigatingMobTracker,
+    /// World-shared path-type cache (vanilla `ServerLevel.pathTypesByPosCache`) and reusable
+    /// walk node evaluator scratch buffers shared across mob pathfinding calls.
+    pathfinding_scratch: SyncMutex<WorldPathfindingScratch>,
     /// Weather Data needed for animating starting and stopping of rain clientside
     pub weather: SyncMutex<Weather>,
     /// Lock-free mirror of [`Self::is_raining`].
@@ -626,6 +650,7 @@ impl World {
                 game_event_listener_count: GameEventListenerCount::shared(),
                 entity_tracker: EntityTracker::new(),
                 navigating_mobs: NavigatingMobTracker::new(),
+                pathfinding_scratch: SyncMutex::new(WorldPathfindingScratch::new()),
                 weather: SyncMutex::new(weather),
                 is_raining_cached: AtomicBool::new(is_raining_cached),
                 is_thundering_cached: AtomicBool::new(is_thundering_cached),
@@ -640,6 +665,38 @@ impl World {
                 has_pending_world_changes: AtomicBool::new(false),
             }
         }))
+    }
+
+    /// Invalidates a single block position in the world-shared `PathTypeCache`.
+    pub(crate) fn invalidate_path_type(&self, pos: BlockPos) {
+        self.pathfinding_scratch
+            .lock()
+            .path_type_cache
+            .invalidate(pos);
+    }
+
+    /// Runs a pathfinding search using the world-shared `PathTypeCache` and reusable
+    /// `WalkNodeEvaluator` scratch buffers.
+    pub(crate) fn with_pathfinding_scratch<R>(
+        &self,
+        settings: MobPathSettings,
+        f: impl FnOnce(&mut PathTypeCache, &mut WalkNodeEvaluator) -> R,
+    ) -> R {
+        let mut scratch = self.pathfinding_scratch.lock();
+        let WorldPathfindingScratch {
+            path_type_cache,
+            evaluator,
+        } = &mut *scratch;
+        let mut active = match evaluator.take() {
+            Some(mut existing) => {
+                existing.reset_for_settings(settings);
+                existing
+            }
+            None => WalkNodeEvaluator::new(settings),
+        };
+        let result = f(path_type_cache, &mut active);
+        *evaluator = Some(active);
+        result
     }
 
     /// Vanilla `ServerLevel.save`: writes `level.dat`, the saved-data sets, and

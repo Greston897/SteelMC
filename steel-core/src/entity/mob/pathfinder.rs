@@ -12,7 +12,7 @@ use crate::entity::ai::navigation::{
     NavigationPathRequest, NavigationRecomputeRequest, NavigationTickContext,
 };
 use crate::entity::ai::path::Path;
-use crate::entity::ai::walk::{MobPathSettings, WalkNodeEvaluator};
+use crate::entity::ai::walk::MobPathSettings;
 use crate::entity::{Entity, LivingEntity, SharedEntity};
 use crate::physics::WorldCollisionProvider;
 use crate::world::{LevelReader, World};
@@ -378,13 +378,15 @@ pub trait PathfinderMob: Mob {
             .required_value(vanilla_attributes::FOLLOW_RANGE);
         let max_path_length = {
             let mut navigation = self.mob_base().navigation().lock();
+            if let Some(reused) = navigation.reusable_current_path_clone(targets) {
+                return Some(reused);
+            }
             navigation.update_pathfinder_max_visited_nodes(follow_range);
             navigation.max_path_length(follow_range)
         };
 
         let mob_position = self.block_position();
         let settings = MobPathSettings::from_mob(self);
-        let mut evaluator = WalkNodeEvaluator::new(settings);
         let collision_world =
             WorldCollisionProvider::for_path_navigation(world, self.as_entity_event_source());
         let mut collision = |aabb| {
@@ -395,17 +397,23 @@ pub trait PathfinderMob: Mob {
             )
         };
 
-        self.mob_base().navigation().lock().create_path(
-            &mut evaluator,
-            world.as_ref(),
-            &mut collision,
-            NavigationPathRequest {
-                mob_position,
-                targets,
-                max_path_length,
-                reach_range,
-            },
-        )
+        world.with_pathfinding_scratch(settings, |path_type_cache, evaluator| {
+            self.mob_base()
+                .navigation()
+                .lock()
+                .create_path_with_cache(
+                    evaluator,
+                    world.as_ref(),
+                    path_type_cache,
+                    &mut collision,
+                    NavigationPathRequest {
+                        mob_position,
+                        targets,
+                        max_path_length,
+                        reach_range,
+                    },
+                )
+        })
     }
 }
 
