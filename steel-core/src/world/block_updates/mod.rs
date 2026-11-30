@@ -1,5 +1,6 @@
 use super::*;
 use crate::chunk::{Chunk, gameplay_chunk_lookup_cache::LocalFullChunkHolderCache};
+use crate::physics::{StaticCollisionKind, static_collision_kind};
 
 mod neighbor_updater;
 
@@ -364,6 +365,22 @@ impl World {
     ) -> bool {
         if old_state == new_state {
             return false;
+        }
+        let old_kind = static_collision_kind(old_state);
+        let new_kind = static_collision_kind(new_state);
+        if matches!(
+            (old_kind, new_kind),
+            (StaticCollisionKind::Empty, StaticCollisionKind::Empty)
+                | (StaticCollisionKind::FullCube, StaticCollisionKind::FullCube)
+        ) {
+            return false;
+        }
+        if matches!(
+            (old_kind, new_kind),
+            (StaticCollisionKind::Empty, StaticCollisionKind::FullCube)
+                | (StaticCollisionKind::FullCube, StaticCollisionKind::Empty)
+        ) {
+            return true;
         }
         let old_shape = self.block_collision_shape(pos, old_state);
         let new_shape = self.block_collision_shape(pos, new_state);

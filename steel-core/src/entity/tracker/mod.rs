@@ -6,7 +6,7 @@
 
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU32, Ordering},
 };
 use std::time::Instant;
 
@@ -94,6 +94,8 @@ struct TrackedEntity {
     registered_chunk: ChunkPos,
     /// Players currently tracking this entity (interior mutable for concurrent access).
     seen_by: SyncRwLock<FxHashSet<i32>>,
+    /// Lock-free mirror of `seen_by.len()` so out-of-view checks skip lock acquisition.
+    seen_count: AtomicU32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -209,6 +211,7 @@ impl EntityTracker {
             }),
             tracking_range,
             registered_chunk,
+            seen_count: AtomicU32::new(players_to_notify.len() as u32),
             seen_by: SyncRwLock::new(players_to_notify),
         };
 
@@ -269,14 +272,36 @@ impl EntityTracker {
 
         self.entities.iter_sync(|entity_id, tracked| {
             let entity_id = *entity_id;
+            if entity_id == player_id {
+                return true;
+            }
+
+            // Fast path for entities outside this player's chunk view: avoid
+            // upgrading the Weak<Entity> or taking a write lock when the player
+            // was not already tracking this entity (the 99% case with 100 players).
+            let in_view = view.contains(tracked.registered_chunk);
+            if !in_view {
+                if tracked.seen_count.load(Ordering::Relaxed) == 0 {
+                    if tracked.entity.strong_count() == 0 {
+                        dead_entities.push(entity_id);
+                    }
+                    return true;
+                }
+                if !tracked.seen_by.read().contains(&player_id) {
+                    if tracked.entity.strong_count() == 0 {
+                        dead_entities.push(entity_id);
+                    }
+                    return true;
+                }
+            }
+
             let Some(entity) = tracked.entity.upgrade() else {
                 dead_entities.push(entity_id);
                 return true;
             };
 
-            let visible = !entity.is_removed()
-                && entity_id != player_id
-                && view.contains(tracked.registered_chunk)
+            let visible = in_view
+                && !entity.is_removed()
                 && is_chunk_sent(tracked.registered_chunk)
                 && entity.broadcast_to_player(player)
                 && is_within_tracking_distance(
@@ -286,14 +311,31 @@ impl EntityTracker {
                     player_view_distance,
                 );
 
+            // Read-first check avoids exclusive write-lock contention on every
+            // movement step when visibility has not changed.
+            let currently_seen = if tracked.seen_count.load(Ordering::Relaxed) == 0 {
+                false
+            } else {
+                tracked.seen_by.read().contains(&player_id)
+            };
+            if visible == currently_seen {
+                return true;
+            }
+
             let mut despawn = false;
             {
                 let mut seen_by = tracked.seen_by.write();
                 if visible {
                     if seen_by.insert(player_id) {
+                        tracked
+                            .seen_count
+                            .store(seen_by.len() as u32, Ordering::Relaxed);
                         entities_to_spawn.push(Arc::clone(&entity));
                     }
                 } else if seen_by.remove(&player_id) {
+                    tracked
+                        .seen_count
+                        .store(seen_by.len() as u32, Ordering::Relaxed);
                     despawn = true;
                 }
             }
@@ -699,8 +741,14 @@ impl EntityTracker {
         let mut dead_entities = Vec::with_capacity(4);
 
         self.entities.iter_sync(|entity_id, tracked| {
-            if tracked.seen_by.write().remove(&player_id) {
-                entities_to_despawn.push(*entity_id);
+            if tracked.seen_count.load(Ordering::Relaxed) > 0 {
+                let mut seen_by = tracked.seen_by.write();
+                if seen_by.remove(&player_id) {
+                    tracked
+                        .seen_count
+                        .store(seen_by.len() as u32, Ordering::Relaxed);
+                    entities_to_despawn.push(*entity_id);
+                }
             }
             if tracked.entity.strong_count() == 0 {
                 dead_entities.push(*entity_id);
@@ -755,6 +803,9 @@ impl EntityTracker {
             let mut seen_by = tracked.seen_by.write();
             players_to_remove.extend(seen_by.difference(&new_seen_by).copied());
             players_to_add.extend(new_seen_by.difference(&seen_by).copied());
+            tracked
+                .seen_count
+                .store(new_seen_by.len() as u32, Ordering::Relaxed);
             *seen_by = new_seen_by;
             entity_to_spawn = Some(entity);
         });
@@ -809,6 +860,9 @@ impl EntityTracker {
             let mut seen_by = tracked.seen_by.write();
             players_to_remove.extend(seen_by.difference(&new_seen_by).copied());
             players_to_add.extend(new_seen_by.difference(&seen_by).copied());
+            tracked
+                .seen_count
+                .store(new_seen_by.len() as u32, Ordering::Relaxed);
             *seen_by = new_seen_by;
             entity_to_spawn = Some(entity);
         });
@@ -855,7 +909,9 @@ impl EntityTracker {
     #[must_use]
     pub fn has_tracking_players(&self, entity_id: i32) -> bool {
         self.entities
-            .read_sync(&entity_id, |_, tracked| !tracked.seen_by.read().is_empty())
+            .read_sync(&entity_id, |_, tracked| {
+                tracked.seen_count.load(Ordering::Relaxed) > 0
+            })
             .unwrap_or(false)
     }
 
@@ -864,10 +920,18 @@ impl EntityTracker {
     pub fn has_tracking_players_except(&self, entity_id: i32, exclude: Option<i32>) -> bool {
         self.entities
             .read_sync(&entity_id, |_, tracked| {
-                let seen_by = tracked.seen_by.read();
+                let count = tracked.seen_count.load(Ordering::Relaxed);
+                if count == 0 {
+                    return false;
+                }
                 match exclude {
-                    None => !seen_by.is_empty(),
-                    Some(excluded) => seen_by.iter().any(|player_id| *player_id != excluded),
+                    None => true,
+                    Some(_) if count > 1 => true,
+                    Some(excluded) => tracked
+                        .seen_by
+                        .read()
+                        .iter()
+                        .any(|player_id| *player_id != excluded),
                 }
             })
             .unwrap_or(false)

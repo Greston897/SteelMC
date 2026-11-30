@@ -4,7 +4,8 @@ use steel_core::{
     chunk::chunk_ticket_manager::MAX_SUPPORTED_VIEW_DISTANCE,
     config::{
         CompressionInfo, DEFAULT_MAX_CHAINED_NEIGHBOR_UPDATES, DEFAULT_SPAM_THRESHOLD_SECONDS,
-        RconConfig, ResourcePackConfig, RuntimeConfig, ServerLinks, validate_login_security,
+        PerformanceConfig, RconConfig, ResourcePackConfig, RuntimeConfig, ServerLinks,
+        validate_login_security,
     },
 };
 use steel_utils::threading::{available_worker_threads, effective_cores};
@@ -96,6 +97,9 @@ pub struct ServerConfig {
     /// Remote-console settings.
     #[serde(default)]
     pub rcon: RconSettings,
+    /// Smart proximity ticking, DAB, EAR, predictive wake-up, and high-player scaling.
+    #[serde(default)]
+    pub performance: PerformanceConfig,
     /// The number of minutes required for a player to be idle for them to be kicked (timed out) from the server.
     /// If this is equal to 0, no kicking will happen.
     #[serde(default)]
@@ -138,6 +142,7 @@ impl ServerConfig {
             chunk_generation_threads: self.threads.chunk_generation,
             chunk_encoding_threads: self.threads.chunk_encoding,
             rcon: self.rcon.into_runtime(),
+            performance: self.performance,
         }
     }
 }

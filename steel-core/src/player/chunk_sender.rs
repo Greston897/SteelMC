@@ -185,6 +185,9 @@ pub struct ChunkSender {
     pub pending_chunks: FxHashSet<ChunkPos>,
     /// Chunks whose initial chunk packet has been queued for this client.
     sent_chunks: FxHashSet<ChunkPos>,
+    /// Cached shared snapshot of `sent_chunks`, invalidated on mutation so
+    /// movement updates avoid cloning hundreds of `ChunkPos` entries per tick.
+    cached_sent_snapshot: Option<Arc<FxHashSet<ChunkPos>>>,
     pacing: ChunkBatchPacing,
 }
 
@@ -200,24 +203,30 @@ impl ChunkSender {
     pub(crate) fn clear_world_chunks(&mut self) {
         self.pending_chunks.clear();
         self.sent_chunks.clear();
+        self.cached_sent_snapshot = None;
     }
 
     /// Marks a chunk as pending to be sent to the client.
     pub fn mark_chunk_pending_to_send(&mut self, pos: ChunkPos) {
-        self.sent_chunks.remove(&pos);
+        if self.sent_chunks.remove(&pos) {
+            self.cached_sent_snapshot = None;
+        }
         self.pending_chunks.insert(pos);
     }
 
     /// Drops a chunk from the client's view.
     pub fn drop_chunk(&mut self, connection: &PlayerConnection, pos: ChunkPos) {
         self.pending_chunks.remove(&pos);
-        if self.sent_chunks.remove(&pos) && !connection.closed() {
-            Self::send_packet(
-                connection,
-                CForgetLevelChunk {
-                    pos: PackedChunkPos::from(pos),
-                },
-            );
+        if self.sent_chunks.remove(&pos) {
+            self.cached_sent_snapshot = None;
+            if !connection.closed() {
+                Self::send_packet(
+                    connection,
+                    CForgetLevelChunk {
+                        pos: PackedChunkPos::from(pos),
+                    },
+                );
+            }
         }
     }
 
@@ -239,12 +248,30 @@ impl ChunkSender {
         player_chunk_pos: ChunkPos,
         chunk_send_epoch: &SyncMutex<u32>,
     ) -> Option<PreparedBatch> {
+        self.prepare_batch_predictive(world, player_chunk_pos, (0.0, 0.0), chunk_send_epoch)
+    }
+
+    /// Predictive variant of [`Self::prepare_batch`] that prioritizes pending chunks
+    /// along the player's horizontal movement lead offset `(lead_chunks_x, lead_chunks_z)`
+    /// once the immediate 2-chunk ring around the player is filled.
+    pub fn prepare_batch_predictive(
+        &mut self,
+        world: &Arc<World>,
+        player_chunk_pos: ChunkPos,
+        predictive_lead_chunks: (f64, f64),
+        chunk_send_epoch: &SyncMutex<u32>,
+    ) -> Option<PreparedBatch> {
         let max_batch_size = self.pacing.begin_prepare()?;
         if max_batch_size == 0 || self.pending_chunks.is_empty() {
             return None;
         }
 
-        let holders = self.collect_candidates(world, player_chunk_pos, max_batch_size);
+        let holders = self.collect_candidates(
+            world,
+            player_chunk_pos,
+            predictive_lead_chunks,
+            max_batch_size,
+        );
         if holders.is_empty() {
             return None;
         }
@@ -407,6 +434,9 @@ impl ChunkSender {
             self.sent_chunks.insert(encoded.pos);
             sent_chunks.push(encoded.pos);
         }
+        if !sent_chunks.is_empty() {
+            self.cached_sent_snapshot = None;
+        }
         sent_chunks
     }
 
@@ -444,11 +474,22 @@ impl ChunkSender {
         &mut self,
         world: &Arc<World>,
         player_chunk_pos: ChunkPos,
+        predictive_lead_chunks: (f64, f64),
         max_batch_size: usize,
     ) -> Vec<PreparedChunk> {
         let mut candidates: Vec<ChunkPos> = self.pending_chunks.iter().copied().collect();
 
-        candidates.sort_by_key(|pos| Self::chunk_distance_squared(*pos, player_chunk_pos));
+        let lead_len_sq = predictive_lead_chunks.0.mul_add(
+            predictive_lead_chunks.0,
+            predictive_lead_chunks.1 * predictive_lead_chunks.1,
+        );
+        if lead_len_sq > 0.04 {
+            candidates.sort_by_key(|pos| {
+                Self::predictive_chunk_sort_key(*pos, player_chunk_pos, predictive_lead_chunks)
+            });
+        } else {
+            candidates.sort_by_key(|pos| Self::chunk_distance_squared(*pos, player_chunk_pos));
+        }
 
         let mut chunks_to_send = Vec::new();
 
@@ -482,6 +523,26 @@ impl ChunkSender {
         dx.saturating_mul(dx).saturating_add(dz.saturating_mul(dz))
     }
 
+    /// Predictive chunk priority key: always keeps the immediate 2-chunk ring around
+    /// the player highest priority, then prefers chunks ahead along the player's
+    /// predicted travel vector so terrain and entities warm up before arrival.
+    pub(crate) fn predictive_chunk_sort_key(
+        pos: ChunkPos,
+        player_chunk_pos: ChunkPos,
+        lead_chunks: (f64, f64),
+    ) -> (u8, u64) {
+        let base_dist_sq = Self::chunk_distance_squared(pos, player_chunk_pos);
+        if base_dist_sq <= 4 {
+            return (0, base_dist_sq);
+        }
+        let pdx = f64::from(pos.0.x - player_chunk_pos.0.x) - lead_chunks.0;
+        let pdz = f64::from(pos.0.y - player_chunk_pos.0.y) - lead_chunks.1;
+        let pred_dist_sq = pdx.mul_add(pdx, pdz * pdz);
+        // Scale by 16 for deterministic fixed-point integer ordering.
+        let weighted = (pred_dist_sq * 16.0).clamp(0.0, u64::MAX as f64) as u64;
+        (1, weighted)
+    }
+
     /// Queues accepted client rate feedback for the next prepare boundary.
     pub fn on_chunk_batch_received_by_client(&mut self, desired_chunks_per_tick: f32) -> bool {
         self.pacing.record_feedback(desired_chunks_per_tick)
@@ -491,6 +552,20 @@ impl ChunkSender {
     #[must_use]
     pub fn is_chunk_sent(&self, pos: ChunkPos) -> bool {
         self.sent_chunks.contains(&pos)
+    }
+
+    /// Returns a cached shared snapshot of all sent chunks for this player.
+    ///
+    /// Reuses an `Arc` across movement updates whenever `sent_chunks` has not changed,
+    /// avoiding per-step `FxHashSet` clones under high player counts.
+    #[must_use]
+    pub fn sent_chunks_shared(&mut self) -> Arc<FxHashSet<ChunkPos>> {
+        if let Some(cached) = &self.cached_sent_snapshot {
+            return Arc::clone(cached);
+        }
+        let snapshot = Arc::new(self.sent_chunks.clone());
+        self.cached_sent_snapshot = Some(Arc::clone(&snapshot));
+        snapshot
     }
 
     /// Returns a snapshot of all sent chunks for this player.
@@ -503,6 +578,7 @@ impl ChunkSender {
     pub(crate) fn mark_chunk_sent_for_test(&mut self, pos: ChunkPos) {
         self.pending_chunks.remove(&pos);
         self.sent_chunks.insert(pos);
+        self.cached_sent_snapshot = None;
     }
 
     #[cfg(test)]

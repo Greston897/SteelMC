@@ -7,6 +7,7 @@ use std::sync::Arc;
 use crate::behavior::BlockStateBehaviorExt;
 use crate::behavior::{BLOCK_BEHAVIORS, FLUID_BEHAVIORS};
 use crate::physics::shapes::merged_offset_face_occludes;
+use crate::physics::{StaticCollisionKind, static_collision_kind};
 use crate::world::World;
 use steel_registry::blocks::BlockRef;
 use steel_registry::blocks::block_state_ext::BlockStateExt;
@@ -34,7 +35,9 @@ pub fn can_pass_through_wall(
         return false;
     }
 
-    if from_state.is_air() && to_state.is_air() {
+    if static_collision_kind(from_state) == StaticCollisionKind::Empty
+        && static_collision_kind(to_state) == StaticCollisionKind::Empty
+    {
         return true;
     }
 

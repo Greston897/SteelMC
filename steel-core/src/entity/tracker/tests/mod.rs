@@ -166,6 +166,7 @@ fn track_entity_for_player(tracker: &EntityTracker, entity: &SharedEntity, playe
             entity.entity_type().client_tracking_range,
         ),
         registered_chunk: ChunkPos::from_entity_pos(pos),
+        seen_count: AtomicU32::new(seen_by.len() as u32),
         seen_by: SyncRwLock::new(seen_by),
     };
     assert!(
@@ -178,7 +179,11 @@ fn track_entity_for_player(tracker: &EntityTracker, entity: &SharedEntity, playe
 
 fn mark_seen_by_player(tracker: &EntityTracker, entity_id: i32, player_id: i32) {
     tracker.entities.update_sync(&entity_id, |_, tracked| {
-        tracked.seen_by.write().insert(player_id);
+        let mut seen_by = tracked.seen_by.write();
+        seen_by.insert(player_id);
+        tracked
+            .seen_count
+            .store(seen_by.len() as u32, Ordering::Relaxed);
     });
 }
 

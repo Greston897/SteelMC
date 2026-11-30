@@ -5,7 +5,7 @@ use std::{
     ops::{Deref, DerefMut},
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -103,6 +103,8 @@ pub struct SectionHolder {
     section: SyncRwLock<ChunkSection>,
     /// Shared lock-free random-tick section index.
     randomly_ticking_sections: Arc<RandomTickSectionBits>,
+    /// Lock-free mirror of `ChunkSection::has_fluid()`.
+    has_fluid: AtomicBool,
     section_index: usize,
 }
 
@@ -120,9 +122,11 @@ impl SectionHolder {
         section_index: usize,
     ) -> Self {
         let randomly_ticking = section.is_randomly_ticking();
+        let has_fluid = section.has_fluid();
         let result = Self {
             section: SyncRwLock::new(section),
             randomly_ticking_sections,
+            has_fluid: AtomicBool::new(has_fluid),
             section_index,
         };
         if randomly_ticking {
@@ -140,6 +144,17 @@ impl SectionHolder {
     #[must_use]
     pub fn is_randomly_ticking(&self) -> bool {
         self.randomly_ticking_sections.contains(self.section_index)
+    }
+
+    /// Returns true if this section contains any fluid block states.
+    ///
+    /// Lock-free mirror updated whenever a [`SectionWriteGuard`] drops, matching
+    /// [`Self::is_randomly_ticking`]. Eliminates per-entity section read locks
+    /// during fluid-contact scans on dry sections.
+    #[inline]
+    #[must_use]
+    pub fn has_fluid(&self) -> bool {
+        self.has_fluid.load(Ordering::Relaxed)
     }
 
     /// Acquires a read lock on the section.
@@ -160,6 +175,7 @@ impl SectionHolder {
         SectionWriteGuard::new(
             self.section.write(),
             &self.randomly_ticking_sections,
+            &self.has_fluid,
             self.section_index,
         )
     }
@@ -168,7 +184,12 @@ impl SectionHolder {
     #[inline]
     pub fn try_write(&self) -> Option<SectionWriteGuard<'_>> {
         self.section.try_write().map(|guard| {
-            SectionWriteGuard::new(guard, &self.randomly_ticking_sections, self.section_index)
+            SectionWriteGuard::new(
+                guard,
+                &self.randomly_ticking_sections,
+                &self.has_fluid,
+                self.section_index,
+            )
         })
     }
 }
@@ -177,22 +198,28 @@ impl SectionHolder {
 pub struct SectionWriteGuard<'a> {
     guard: RwLockWriteGuard<'a, ChunkSection>,
     randomly_ticking_sections: &'a RandomTickSectionBits,
+    has_fluid: &'a AtomicBool,
     section_index: usize,
     was_randomly_ticking: bool,
+    was_has_fluid: bool,
 }
 
 impl<'a> SectionWriteGuard<'a> {
     fn new(
         guard: RwLockWriteGuard<'a, ChunkSection>,
         randomly_ticking_sections: &'a RandomTickSectionBits,
+        has_fluid: &'a AtomicBool,
         section_index: usize,
     ) -> Self {
         let was_randomly_ticking = guard.is_randomly_ticking();
+        let was_has_fluid = guard.has_fluid();
         Self {
             guard,
             randomly_ticking_sections,
+            has_fluid,
             section_index,
             was_randomly_ticking,
+            was_has_fluid,
         }
     }
 
@@ -256,6 +283,10 @@ impl Drop for SectionWriteGuard<'_> {
         if is_randomly_ticking != self.was_randomly_ticking {
             self.randomly_ticking_sections
                 .set(self.section_index, is_randomly_ticking);
+        }
+        let is_has_fluid = self.guard.has_fluid();
+        if is_has_fluid != self.was_has_fluid {
+            self.has_fluid.store(is_has_fluid, Ordering::Relaxed);
         }
     }
 }

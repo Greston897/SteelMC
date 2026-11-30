@@ -53,6 +53,25 @@ port = 25575
 # Shared secret every RCON client must authenticate with. Empty disables RCON.
 password = ""
 
+# Smart proximity ticking (EAR + DAB + Predictive Wake-up + Adaptive Chunk Ticking).
+# Entities and chunks near players or ahead of a moving player's trajectory always
+# run at full 20 TPS; distant unattended entities/chunks sleep or throttle smoothly.
+[server.performance]
+smart_ticking = true
+activation_range_animals = 24
+activation_range_monsters = 32
+activation_range_raiders = 48
+activation_range_misc = 16
+inactive_entity_tick_interval = 20
+dab_start_distance = 12
+dab_max_tick_freq = 8
+predictive_lookahead_ticks = 25
+predictive_max_distance = 48
+predictive_corridor_radius = 20
+active_chunk_tick_radius = 4
+distant_chunk_tick_interval = 4
+auto_scale_for_player_count = true
+
 # Optional worker counts for server thread pools. 0 or omitted uses each pool's automatic default.
 [server.threads]
 # CPU cores this server may use. 0 detects the real limit: the smaller of the

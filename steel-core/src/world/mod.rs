@@ -152,6 +152,7 @@ mod broadcasts;
 pub(crate) mod clock;
 mod domain_entity_directory;
 pub mod dragon_fight;
+pub(crate) mod activation;
 mod entity_management;
 mod environment;
 mod events;
@@ -181,7 +182,8 @@ mod world_entities;
 #[cfg(test)]
 mod tests;
 
-pub use crate::config::WorldStorageConfig;
+pub use crate::config::{PerformanceConfig, WorldStorageConfig};
+use activation::{PlayerMotionTracker, WorldActivationSnapshot};
 use crate::worldgen::generators::vanilla::fuzzed_biome_at_block;
 use crate::worldgen::{ChunkGenerator, ChunkGeneratorType};
 use block_event::BlockEventQueue;
@@ -338,6 +340,12 @@ pub struct World {
     mspt_profiler: ArcSwapOption<MsptProfiler>,
     /// Pre-interned `"domain:world"` scope string for zero-alloc profiler samples.
     profiler_world_tag: Arc<str>,
+    /// Smart proximity ticking, DAB, EAR, and predictive wake-up settings.
+    performance_config: ArcSwap<PerformanceConfig>,
+    /// Tracks per-player horizontal motion across ticks for predictive wake-up corridors.
+    motion_tracker: SyncMutex<PlayerMotionTracker>,
+    /// Lock-free per-tick snapshot of player proximity and predictive wake-up corridors.
+    activation_snapshot: ArcSwap<WorldActivationSnapshot>,
     /// Loaded world identifier (`domain:world`).
     pub key: Identifier,
     /// Vanilla dimension type for this loaded world.
@@ -623,6 +631,9 @@ impl World {
                 server: OnceLock::new(),
                 mspt_profiler: ArcSwapOption::empty(),
                 profiler_world_tag,
+                performance_config: ArcSwap::from_pointee(PerformanceConfig::default()),
+                motion_tracker: SyncMutex::new(PlayerMotionTracker::new()),
+                activation_snapshot: ArcSwap::from_pointee(WorldActivationSnapshot::bypass()),
                 key,
                 dimension_type,
                 game_time: level_data.game_time_handle(),
@@ -836,6 +847,31 @@ impl World {
     #[must_use]
     pub(crate) const fn profiler_world_tag(&self) -> &Arc<str> {
         &self.profiler_world_tag
+    }
+
+    /// Updates the smart proximity ticking, DAB, EAR, and predictive wake-up configuration.
+    pub fn set_performance_config(&self, config: PerformanceConfig) {
+        self.performance_config.store(Arc::new(config));
+    }
+
+    /// Returns the current smart proximity ticking configuration.
+    #[must_use]
+    pub fn performance_config(&self) -> PerformanceConfig {
+        **self.performance_config.load()
+    }
+
+    /// Returns the lock-free proximity/predictive activation snapshot for the current tick.
+    #[must_use]
+    pub(crate) fn activation_snapshot(&self) -> Arc<WorldActivationSnapshot> {
+        self.activation_snapshot.load_full()
+    }
+
+    /// Returns the predictive chunk lead vector `(dx_chunks, dz_chunks)` for a player.
+    #[must_use]
+    pub(crate) fn player_predictive_chunk_lead(&self, player_entity_id: i32) -> (f64, f64) {
+        self.activation_snapshot
+            .load()
+            .player_predictive_chunk_lead(player_entity_id)
     }
 
     /// Returns the owning server, if this world has been attached to one.
@@ -1702,6 +1738,19 @@ impl World {
 
         let random_tick_speed = self.get_game_rule(&RANDOM_TICK_SPEED) as u32;
 
+        // Refresh per-tick player proximity + predictive wake-up corridors (O(players),
+        // lock-free reads for ChunkMap, WorldEntityManager, and ChunkSender).
+        let activation = {
+            let perf = **self.performance_config.load();
+            let snapshot = Arc::new(self.motion_tracker.lock().build_snapshot(
+                &self.players,
+                perf,
+                tick_count,
+            ));
+            self.activation_snapshot.store(Arc::clone(&snapshot));
+            snapshot
+        };
+
         let early_lookup_stats = lookup_cache_scope.finish();
         if let (Some(prof), Some(start)) = (profiler.as_deref(), env_start) {
             prof.record_world_span(
@@ -1792,6 +1841,7 @@ impl World {
                 runs_normally,
                 is_overloaded,
                 overload_ticks,
+                Some(activation.as_ref()),
                 profiler_arg,
             );
             let dirty_start = profiler.as_ref().map(|_| Instant::now());

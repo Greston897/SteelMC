@@ -12,7 +12,10 @@ use pathfinder::{find_ground_path_target_surface, path_end_node_can_reach_target
 use steel_registry::vanilla_criteria_triggers::THROWN_ITEM_PICKED_UP_BY_ENTITY;
 use steel_registry::vanilla_criteria_triggers::THROWN_ITEM_PICKED_UP_BY_PLAYER;
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicI32, Ordering},
+};
 
 use glam::DVec3;
 use simdnbt::borrow::NbtCompound as BorrowedNbtCompoundView;
@@ -177,21 +180,23 @@ pub struct MobBase {
     goal_selector: SyncMutex<GoalSelector>,
     target_selector: SyncMutex<GoalSelector>,
     target: SyncMutex<Option<WeakEntity>>,
+    has_target: AtomicBool,
     sensing: SyncMutex<Sensing>,
     controls: SyncMutex<MobControls>,
     navigation: SyncMutex<PathNavigation>,
     pathfinding_malus: SyncMutex<PathfindingMalus>,
-    persistence_required: SyncMutex<bool>,
-    can_join_raid: SyncMutex<bool>,
+    persistence_required: AtomicBool,
+    can_join_raid: AtomicBool,
     saved_raid: SyncMutex<Option<(i32, i32, bool)>>,
-    can_pick_up_loot: SyncMutex<bool>,
+    has_saved_raid: AtomicBool,
+    can_pick_up_loot: AtomicBool,
     drop_chances: SyncMutex<DropChances>,
     home_restriction: SyncMutex<MobHomeRestriction>,
     death_loot_table: SyncMutex<Option<Identifier>>,
     death_loot_table_seed: SyncMutex<i64>,
     leash_data: SyncMutex<Option<LeashData>>,
-    ambient_sound_time: SyncMutex<i32>,
-    xp_reward: SyncMutex<i32>,
+    ambient_sound_time: AtomicI32,
+    xp_reward: AtomicI32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,21 +220,23 @@ impl MobBase {
             goal_selector: SyncMutex::new(GoalSelector::new()),
             target_selector: SyncMutex::new(GoalSelector::new()),
             target: SyncMutex::new(None),
+            has_target: AtomicBool::new(false),
             sensing: SyncMutex::new(Sensing::new()),
             controls: SyncMutex::new(MobControls::new()),
             navigation: SyncMutex::new(PathNavigation::new()),
             pathfinding_malus: SyncMutex::new(PathfindingMalus::new()),
-            persistence_required: SyncMutex::new(false),
-            can_join_raid: SyncMutex::new(false),
+            persistence_required: AtomicBool::new(false),
+            can_join_raid: AtomicBool::new(false),
             saved_raid: SyncMutex::new(None),
-            can_pick_up_loot: SyncMutex::new(false),
+            has_saved_raid: AtomicBool::new(false),
+            can_pick_up_loot: AtomicBool::new(false),
             drop_chances: SyncMutex::new(DropChances::DEFAULT),
             home_restriction: SyncMutex::new(MobHomeRestriction::none()),
             death_loot_table: SyncMutex::new(None),
             death_loot_table_seed: SyncMutex::new(0),
             leash_data: SyncMutex::new(None),
-            ambient_sound_time: SyncMutex::new(0),
-            xp_reward: SyncMutex::new(0),
+            ambient_sound_time: AtomicI32::new(0),
+            xp_reward: AtomicI32::new(0),
         }
     }
 
@@ -248,11 +255,22 @@ impl MobBase {
         &self.sensing
     }
 
+    /// Lock-free hint indicating whether this mob currently tracks a combat target.
+    #[inline]
+    #[must_use]
+    pub(crate) fn has_target_hint(&self) -> bool {
+        self.has_target.load(Ordering::Acquire)
+    }
+
     #[must_use]
     pub fn target(&self, is_valid: impl Fn(&dyn LivingEntity) -> bool) -> Option<SharedEntity> {
+        if !self.has_target.load(Ordering::Acquire) {
+            return None;
+        }
         let mut target = self.target.lock();
         let Some(upgraded) = target.as_ref().and_then(WeakEntity::upgrade) else {
             *target = None;
+            self.has_target.store(false, Ordering::Release);
             return None;
         };
         let living_target = upgraded.as_living_entity()?;
@@ -268,7 +286,9 @@ impl MobBase {
         is_valid: impl Fn(&dyn LivingEntity) -> bool,
     ) -> bool {
         let Some(target) = target else {
-            *self.target.lock() = None;
+            if self.has_target.swap(false, Ordering::AcqRel) {
+                *self.target.lock() = None;
+            }
             return true;
         };
         if !target.is_living_entity() {
@@ -278,11 +298,14 @@ impl MobBase {
             return false;
         };
         if !is_valid(living_target) {
-            *self.target.lock() = None;
+            if self.has_target.swap(false, Ordering::AcqRel) {
+                *self.target.lock() = None;
+            }
             return false;
         }
 
         *self.target.lock() = Some(Arc::downgrade(target));
+        self.has_target.store(true, Ordering::Release);
         true
     }
 
@@ -301,13 +324,41 @@ impl MobBase {
         &self.pathfinding_malus
     }
 
+    #[inline]
     #[must_use]
-    pub const fn persistence_required(&self) -> &SyncMutex<bool> {
-        &self.persistence_required
+    pub fn is_persistence_required(&self) -> bool {
+        self.persistence_required.load(Ordering::Relaxed)
     }
 
-    pub const fn can_pick_up_loot(&self) -> &SyncMutex<bool> {
-        &self.can_pick_up_loot
+    #[inline]
+    pub fn set_persistence_required(&self, value: bool) {
+        self.persistence_required.store(value, Ordering::Relaxed);
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn can_pick_up_loot(&self) -> bool {
+        self.can_pick_up_loot.load(Ordering::Relaxed)
+    }
+
+    #[inline]
+    pub fn set_can_pick_up_loot(&self, value: bool) {
+        self.can_pick_up_loot.store(value, Ordering::Relaxed);
+    }
+
+    fn take_saved_raid(&self) -> Option<(i32, i32, bool)> {
+        if !self.has_saved_raid.load(Ordering::Acquire) {
+            return None;
+        }
+        let saved = self.saved_raid.lock().take();
+        self.has_saved_raid.store(false, Ordering::Release);
+        saved
+    }
+
+    fn set_saved_raid(&self, value: Option<(i32, i32, bool)>) {
+        let is_some = value.is_some();
+        *self.saved_raid.lock() = value;
+        self.has_saved_raid.store(is_some, Ordering::Release);
     }
 
     const fn drop_chances(&self) -> &SyncMutex<DropChances> {
@@ -330,29 +381,32 @@ impl MobBase {
         &self.leash_data
     }
 
+    #[inline]
     #[must_use]
     pub fn ambient_sound_time(&self) -> i32 {
-        *self.ambient_sound_time.lock()
+        self.ambient_sound_time.load(Ordering::Relaxed)
     }
 
+    #[inline]
     pub fn set_ambient_sound_time(&self, ambient_sound_time: i32) {
-        *self.ambient_sound_time.lock() = ambient_sound_time;
+        self.ambient_sound_time
+            .store(ambient_sound_time, Ordering::Relaxed);
     }
 
+    #[inline]
     fn get_and_increment_ambient_sound_time(&self) -> i32 {
-        let mut ambient_sound_time = self.ambient_sound_time.lock();
-        let previous = *ambient_sound_time;
-        *ambient_sound_time += 1;
-        previous
+        self.ambient_sound_time.fetch_add(1, Ordering::Relaxed)
     }
 
+    #[inline]
     #[must_use]
     pub fn xp_reward(&self) -> i32 {
-        *self.xp_reward.lock()
+        self.xp_reward.load(Ordering::Relaxed)
     }
 
+    #[inline]
     pub fn set_xp_reward(&self, xp_reward: i32) {
-        *self.xp_reward.lock() = xp_reward;
+        self.xp_reward.store(xp_reward, Ordering::Relaxed);
     }
 }
 
@@ -531,15 +585,12 @@ pub trait Mob: LivingEntity + Leashable {
     fn base_tick_mob(&self) {
         self.base_tick_living_entity();
         // Reattach saved membership even when NoAI disables serverAiStep.
-        let has_saved_raid = self.mob_base().saved_raid.lock().is_some();
-        if has_saved_raid
+        if self.mob_base().has_saved_raid.load(Ordering::Acquire)
             && let Some(world) = self.level()
             && let Some(entity) = world.get_entity_by_uuid(&self.uuid())
+            && let Some((id, wave, leader)) = self.mob_base().take_saved_raid()
         {
-            let saved = self.mob_base().saved_raid.lock().take();
-            if let Some((id, wave, leader)) = saved {
-                world.raids.restore_raider(&entity, id, wave, leader);
-            }
+            world.raids.restore_raider(&entity, id, wave, leader);
         }
         self.mob_base_tick();
     }
@@ -801,20 +852,22 @@ pub trait Mob: LivingEntity + Leashable {
 
     /// Vanilla Raider.CanJoinRaid; natural witches are excluded at spawn time.
     fn can_join_raid(&self) -> bool {
-        *self.mob_base().can_join_raid.lock()
+        self.mob_base().can_join_raid.load(Ordering::Relaxed)
     }
 
     /// Updates the persisted vanilla `CanJoinRaid` flag.
     fn set_can_join_raid(&self, eligible: bool) {
-        *self.mob_base().can_join_raid.lock() = eligible;
+        self.mob_base()
+            .can_join_raid
+            .store(eligible, Ordering::Relaxed);
     }
 
     fn is_persistence_required(&self) -> bool {
-        *self.mob_base().persistence_required().lock()
+        self.mob_base().is_persistence_required()
     }
 
     fn set_persistence_required(&self) {
-        *self.mob_base().persistence_required().lock() = true;
+        self.mob_base().set_persistence_required(true);
     }
 
     /// Returns whether this mob can be leashed, before its leash state is considered.
@@ -824,11 +877,11 @@ pub trait Mob: LivingEntity + Leashable {
 
     /// Returns whether this mob is allowed to pick up dropped items.
     fn can_pick_up_loot(&self) -> bool {
-        *self.mob_base().can_pick_up_loot().lock()
+        self.mob_base().can_pick_up_loot()
     }
 
     fn set_can_pick_up_loot(&self, can_pick_up_loot: bool) {
-        *self.mob_base().can_pick_up_loot().lock() = can_pick_up_loot;
+        self.mob_base().set_can_pick_up_loot(can_pick_up_loot);
     }
 
     fn equipment_drop_chance(&self, slot: EquipmentSlot) -> f32 {
@@ -1315,21 +1368,23 @@ pub trait Mob: LivingEntity + Leashable {
             nbt.byte_value("CanJoinRaid")
                 .is_some_and(|value| value != 0),
         );
-        *self.mob_base().saved_raid.lock() = nbt.int_value("RaidId").map(|id| {
-            (
-                id,
-                nbt.int_value("Wave").unwrap_or(0),
-                nbt.byte_value("PatrolLeader")
-                    .is_some_and(|value| value != 0),
-            )
-        });
+        self.mob_base()
+            .set_saved_raid(nbt.int_value("RaidId").map(|id| {
+                (
+                    id,
+                    nbt.int_value("Wave").unwrap_or(0),
+                    nbt.byte_value("PatrolLeader")
+                        .is_some_and(|value| value != 0),
+                )
+            }));
         self.set_can_pick_up_loot(
             nbt.byte_value("CanPickUpLoot")
                 .is_some_and(|value| value != 0),
         );
-        *self.mob_base().persistence_required().lock() = nbt
-            .byte_value("PersistenceRequired")
-            .is_some_and(|value| value != 0);
+        self.mob_base().set_persistence_required(
+            nbt.byte_value("PersistenceRequired")
+                .is_some_and(|value| value != 0),
+        );
         *self.mob_base().drop_chances().lock() = DropChances::load(nbt);
         *self.mob_base().leash_data().lock() = LeashData::load(nbt);
         let home_radius = nbt.int_value("home_radius").unwrap_or(-1);
@@ -1794,8 +1849,7 @@ pub trait Mob: LivingEntity + Leashable {
     }
 
     fn mob_server_ai_step(&self, entity: &SharedEntity) {
-        let saved_raid = self.mob_base().saved_raid.lock().take();
-        if let Some((id, wave, leader)) = saved_raid
+        if let Some((id, wave, leader)) = self.mob_base().take_saved_raid()
             && let Some(world) = self.level()
         {
             world.raids.restore_raider(entity, id, wave, leader);
@@ -1808,13 +1862,15 @@ pub trait Mob: LivingEntity + Leashable {
             world.raids.try_join_raider(entity);
         }
         self.update_mob_no_action_time();
-        self.mob_base().sensing().lock().tick();
-        if self.tick_count() % 5 == 0 {
-            self.update_control_flags();
+        if !crate::world::activation::is_dab_ai_skipped() {
+            self.mob_base().sensing().lock().tick();
+            if self.tick_count() % 5 == 0 {
+                self.update_control_flags();
+            }
+            self.tick_goal_selectors(entity);
+            self.tick_path_navigation();
+            self.custom_server_ai_step();
         }
-        self.tick_goal_selectors(entity);
-        self.tick_path_navigation();
-        self.custom_server_ai_step();
         self.tick_move_control();
         self.tick_look_control();
         self.tick_jump_control();

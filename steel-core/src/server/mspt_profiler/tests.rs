@@ -160,12 +160,36 @@ fn emit_ci_report_section(slug: &str, section_title: &str, body: &str) {
 }
 
 fn insert_entity_ticking_chunk(world: &Arc<World>, pos: ChunkPos) -> Arc<ChunkHolder> {
+    insert_entity_ticking_chunk_with_floor(world, pos, false)
+}
+
+fn insert_entity_ticking_chunk_with_floor(
+    world: &Arc<World>,
+    pos: ChunkPos,
+    with_floor: bool,
+) -> Arc<ChunkHolder> {
     let min_y = world.get_min_y();
     let height = world.get_height();
-    let sections = (0..height / 16)
+    let mut sections = (0..height / 16)
         .map(|_| ChunkSection::new_empty())
         .collect::<Vec<_>>()
         .into_boxed_slice();
+    if with_floor {
+        let stone = vanilla_blocks::STONE.default_state();
+        let dirt = vanilla_blocks::DIRT.default_state();
+        let grass = vanilla_blocks::GRASS_BLOCK.default_state();
+        for (y, state) in [(62i32, stone), (63i32, dirt), (64i32, grass)] {
+            let sec_idx = ((y - min_y) / 16) as usize;
+            let local_y = (y - min_y).rem_euclid(16) as usize;
+            if let Some(section) = sections.get_mut(sec_idx) {
+                for lx in 0..16 {
+                    for lz in 0..16 {
+                        section.set_block_state(lx, local_y, lz, state);
+                    }
+                }
+            }
+        }
+    }
     let proto = Chunk::new(
         Sections::from_owned(sections),
         pos,
@@ -963,6 +987,313 @@ fn mspt_probe_idle_dimensions_baseline() {
             snap.avg_tick_ms
         );
     }
+}
+
+#[test]
+fn mspt_probe_single_player_survival() {
+    let (runtime, server, overworld, _nether, _end) = build_three_dimension_server();
+    let world = &overworld.world;
+
+    // 11x11 = 121 loaded chunks around one survival player with flat terrain floor.
+    let radius_chunks = if cfg!(debug_assertions) { 3 } else { 5 };
+    for cx in -radius_chunks..=radius_chunks {
+        for cz in -radius_chunks..=radius_chunks {
+            let _ = insert_entity_ticking_chunk_with_floor(world, ChunkPos::new(cx, cz), true);
+        }
+    }
+    world.chunk_map.rebuild_ticking_chunk_snapshot();
+
+    // Realistic survival mob distribution: a few close, some in DAB ring, most distant (EAR).
+    let mob_types: &[EntityTypeRef] = &[
+        &vanilla_entities::COW,
+        &vanilla_entities::SHEEP,
+        &vanilla_entities::PIG,
+        &vanilla_entities::CHICKEN,
+        &vanilla_entities::ZOMBIE,
+        &vanilla_entities::SKELETON,
+        &vanilla_entities::CREEPER,
+        &vanilla_entities::SPIDER,
+        &vanilla_entities::VILLAGER,
+    ];
+    let mob_count_target = if cfg!(debug_assertions) { 18 } else { 60 };
+    let mut spawned = 0usize;
+    for i in 0..mob_count_target {
+        let etype = mob_types[i % mob_types.len()];
+        // Ring distances: 10% close (10 blocks), 25% DAB (20 blocks), 65% distant (44-76 blocks).
+        let ring = if i % 10 == 0 {
+            10.0
+        } else if i % 4 == 0 {
+            20.0
+        } else {
+            44.0 + ((i % 4) as f64) * 10.0
+        };
+        let angle = (i as f64) * 2.399_963;
+        let x = (ring * angle.cos()).round() as i32;
+        let z = (ring * angle.sin()).round() as i32;
+        if spawn_mob_at(world, etype, BlockPos::new(x, 65, z)) {
+            spawned += 1;
+        }
+    }
+
+    let (conn, _packets) = RecordingConnection::pair();
+    let player = TestPlayerBuilder::new(Arc::clone(world), "SoloPlayer", 30_001)
+        .connection(conn)
+        .server(&server)
+        .build();
+    player.base().set_position_local(DVec3::new(0.5, 65.0, 0.5));
+    assert!(server.online_players.insert(Arc::clone(&player)));
+    assert!(world.add_player(Arc::clone(&player), ResetReason::InitialJoin));
+    let _ = player.mark_joined_world();
+    let view = PlayerChunkView::new(ChunkPos::new(0, 0), radius_chunks as u8);
+    world
+        .entity_tracker()
+        .update_player(&player, &view, |_| true);
+
+    let workers =
+        WorldTickWorkers::spawn(server.worlds.values()).expect("world tick workers should start");
+
+    // Warmup 25 ticks so fresh-spawn immunity (20 ticks) settles into realistic steady state.
+    let warmup_ticks = if cfg!(debug_assertions) { 4 } else { 25 };
+    runtime.block_on(async {
+        for warmup in 1..=warmup_ticks {
+            let _ = server.tick_worlds_game(&workers, warmup, true).await;
+        }
+    });
+    server.mspt_profiler.reset();
+
+    let ticks = stress_ticks(80, 6);
+    let half = (ticks / 2).max(1) as u64;
+    runtime.block_on(async {
+        for tick in 1..=ticks as u64 {
+            // Second half: player starts running east so predictive wake-up activates ahead.
+            if tick > half {
+                let step = (tick - half) as f64;
+                player
+                    .base()
+                    .set_position_local(DVec3::new(0.5 + step * 0.35, 65.0, 0.5));
+            }
+            let t0 = Instant::now();
+            server
+                .tick_worlds_game(&workers, warmup_ticks + tick, true)
+                .await
+                .expect("solo survival tick should succeed");
+            server.mspt_profiler.record_tick_total(t0.elapsed());
+        }
+    });
+
+    let ctx = server.mspt_server_context();
+    let report = server
+        .mspt_profiler
+        .format_full_report(MsptSortBy::Avg, Some(&ctx));
+    let chunk_count = (radius_chunks * 2 + 1) * (radius_chunks * 2 + 1);
+    emit_ci_report_section(
+        "05_single_player_survival",
+        &format!(
+            "Single-Player Survival ({chunk_count} chunks, {spawned} mobs, 1 player stationary+moving, {ticks} ticks)"
+        ),
+        &report,
+    );
+    let snap = server.mspt_profiler.snapshot(MsptSortBy::Avg, 30);
+    assert_eq!(snap.sampled_ticks, ticks as u64);
+}
+
+#[test]
+fn mspt_probe_hundred_players_scale() {
+    let (runtime, server, overworld, _nether, _end) = build_three_dimension_server();
+    let world = &overworld.world;
+
+    // 100 players in release/evidence (16 in debug) across a 10x10 grid spaced 48 blocks apart.
+    let grid_side: i32 = if cfg!(debug_assertions) { 4 } else { 10 };
+    let spacing = 48i32;
+    let half_span = (grid_side * spacing) / 2;
+    let min_chunk = (-half_span - 32).div_euclid(16);
+    let max_chunk = (half_span + 32).div_euclid(16);
+    let mut chunk_count = 0usize;
+    for cx in min_chunk..=max_chunk {
+        for cz in min_chunk..=max_chunk {
+            let _ = insert_entity_ticking_chunk_with_floor(world, ChunkPos::new(cx, cz), true);
+            chunk_count += 1;
+        }
+    }
+    world.chunk_map.rebuild_ticking_chunk_snapshot();
+
+    let mob_types: &[EntityTypeRef] = &[
+        &vanilla_entities::COW,
+        &vanilla_entities::SHEEP,
+        &vanilla_entities::PIG,
+        &vanilla_entities::ZOMBIE,
+        &vanilla_entities::SKELETON,
+        &vanilla_entities::VILLAGER,
+    ];
+
+    let mut players = Vec::with_capacity((grid_side * grid_side) as usize);
+    let mut _connections = Vec::with_capacity((grid_side * grid_side) as usize);
+    let mut spawned_mobs = 0usize;
+    let mut player_idx = 0i32;
+    for gx in 0..grid_side {
+        for gz in 0..grid_side {
+            let px = f64::from(-half_span + gx * spacing + 24);
+            let pz = f64::from(-half_span + gz * spacing + 24);
+            let (conn, packets) = RecordingConnection::pair();
+            let player = TestPlayerBuilder::new(
+                Arc::clone(world),
+                format!("Player{player_idx:03}"),
+                40_000 + player_idx,
+            )
+            .connection(conn)
+            .server(&server)
+            .build();
+            player.base().set_position_local(DVec3::new(px, 65.0, pz));
+            assert!(server.online_players.insert(Arc::clone(&player)));
+            assert!(world.add_player(Arc::clone(&player), ResetReason::InitialJoin));
+            let _ = player.mark_joined_world();
+            let cpos = ChunkPos::from_entity_pos(DVec3::new(px, 65.0, pz));
+            let view = PlayerChunkView::new(cpos, 3);
+            world
+                .entity_tracker()
+                .update_player(&player, &view, |_| true);
+            players.push((player, px, pz, player_idx % 2 == 0));
+            _connections.push(packets);
+
+            // Spawn 4 mobs per player at varied distances (near, DAB, distant EAR).
+            let offsets = [(10, 0), (18, 8), (-26, 12), (34, -18)];
+            for (oi, (dx, dz)) in offsets.iter().enumerate() {
+                let etype = mob_types[(player_idx as usize + oi) % mob_types.len()];
+                if spawn_mob_at(world, etype, BlockPos::new(px as i32 + dx, 65, pz as i32 + dz)) {
+                    spawned_mobs += 1;
+                }
+            }
+            player_idx += 1;
+        }
+    }
+
+    let workers =
+        WorldTickWorkers::spawn(server.worlds.values()).expect("world tick workers should start");
+
+    let warmup_ticks = if cfg!(debug_assertions) { 4 } else { 25 };
+    runtime.block_on(async {
+        for warmup in 1..=warmup_ticks {
+            let _ = server.tick_worlds_game(&workers, warmup, true).await;
+        }
+    });
+    server.mspt_profiler.reset();
+
+    let ticks = stress_ticks(60, 4);
+    runtime.block_on(async {
+        for tick in 1..=ticks as u64 {
+            // Half the players actively move each tick to exercise predictive corridors + spatial grid.
+            for (player, base_x, base_z, is_mover) in &players {
+                if *is_mover {
+                    let offset = (tick as f64) * 0.3;
+                    player
+                        .base()
+                        .set_position_local(DVec3::new(base_x + offset, 65.0, *base_z));
+                }
+            }
+            let t0 = Instant::now();
+            server
+                .tick_worlds_game(&workers, warmup_ticks + tick, true)
+                .await
+                .expect("100-player tick should succeed");
+            server.mspt_profiler.record_tick_total(t0.elapsed());
+        }
+    });
+
+    let ctx = server.mspt_server_context();
+    let report = server
+        .mspt_profiler
+        .format_full_report(MsptSortBy::Avg, Some(&ctx));
+    emit_ci_report_section(
+        "06_hundred_players_scale",
+        &format!(
+            "100-Player Scale Test ({} players, {chunk_count} chunks, {spawned_mobs} mobs, {ticks} ticks)",
+            players.len()
+        ),
+        &report,
+    );
+    let snap = server.mspt_profiler.snapshot(MsptSortBy::Avg, 30);
+    assert_eq!(snap.sampled_ticks, ticks as u64);
+}
+
+#[test]
+fn smart_activation_wakes_entities_predictively_on_player_movement() {
+    let (runtime, server, overworld, _nether, _end) = build_three_dimension_server();
+    let world = &overworld.world;
+    for cx in -4..=5 {
+        for cz in -2..=2 {
+            let _ = insert_entity_ticking_chunk_with_floor(world, ChunkPos::new(cx, cz), true);
+        }
+    }
+    world.chunk_map.rebuild_ticking_chunk_snapshot();
+
+    // Spawn a cow 40 blocks east (outside animal activation range 24, inside predictive reach 48).
+    let cow = spawn_entity(
+        world,
+        EntitySpawnRequest {
+            entity_type: &vanilla_entities::COW,
+            placement: EntitySpawnPlacement::Block {
+                pos: BlockPos::new(40, 65, 0),
+                try_move_down: false,
+                moved_up: false,
+            },
+            reason: EntitySpawnReason::Natural,
+            finalize_spawn: true,
+            play_ambient_sound: false,
+            item_stack: None,
+            user_is_operator: true,
+        },
+    )
+    .expect("cow should spawn");
+
+    let (conn, _packets) = RecordingConnection::pair();
+    let player = TestPlayerBuilder::new(Arc::clone(world), "MoverPlayer", 31_001)
+        .connection(conn)
+        .server(&server)
+        .build();
+    player.base().set_position_local(DVec3::new(0.5, 65.0, 0.5));
+    assert!(server.online_players.insert(Arc::clone(&player)));
+    assert!(world.add_player(Arc::clone(&player), ResetReason::InitialJoin));
+    let _ = player.mark_joined_world();
+
+    let workers =
+        WorldTickWorkers::spawn(server.worlds.values()).expect("world tick workers should start");
+
+    // Advance 25 ticks while player stands still so the cow passes its 20-tick spawn immunity.
+    runtime.block_on(async {
+        for tick in 1..=25u64 {
+            let _ = server.tick_worlds_game(&workers, tick, true).await;
+        }
+    });
+
+    // Stationary player: distant cow should sleep on most ticks (19 out of 20).
+    let still_snap = world.activation_snapshot();
+    let sleeping_ticks = (26..46u64)
+        .filter(|&t| {
+            still_snap.entity_tick_decision(cow.as_ref(), t)
+                == crate::world::activation::EntityTickDecision::InactiveSkip
+        })
+        .count();
+    assert!(
+        sleeping_ticks >= 18,
+        "expected distant cow to sleep while player is still, sleeping_ticks={sleeping_ticks}"
+    );
+
+    // Player starts moving east toward the cow: predictive wake-up activates immediately.
+    runtime.block_on(async {
+        for step in 1..=4u64 {
+            player
+                .base()
+                .set_position_local(DVec3::new(0.5 + (step as f64) * 0.6, 65.0, 0.5));
+            let _ = server.tick_worlds_game(&workers, 25 + step, true).await;
+        }
+    });
+
+    let moving_snap = world.activation_snapshot();
+    assert_eq!(
+        moving_snap.entity_tick_decision(cow.as_ref(), 30),
+        crate::world::activation::EntityTickDecision::Full,
+        "expected predictive corridor to immediately wake cow ahead of moving player"
+    );
 }
 
 #[test]

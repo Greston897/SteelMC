@@ -35,6 +35,7 @@ use super::{
     tick_vehicle_passengers_if,
 };
 use crate::server::mspt_profiler::{BatchAccum, MsptCategory, MsptProfiler};
+use crate::world::activation::{DabAiSkipGuard, EntityTickDecision, WorldActivationSnapshot};
 
 // Vanilla treats four blocks as the largest ordinary entity search extent.
 const ENTITY_SPATIAL_CELL_SIZE: f64 = 4.0;
@@ -1971,13 +1972,14 @@ impl WorldEntityManager {
             is_overloaded,
             overload_ticks,
             None,
+            None,
         )
     }
 
     /// Ticks live entities while optionally recording per-entity-type MSPT samples.
     #[expect(
         clippy::too_many_lines,
-        reason = "entity ticking loop keeps vanilla despawn, overload deferral, and per-type profiling together"
+        reason = "entity ticking loop keeps vanilla despawn, proximity activation, overload deferral, and per-type profiling together"
     )]
     pub(crate) fn tick_entities_profiled(
         &self,
@@ -1985,6 +1987,7 @@ impl WorldEntityManager {
         runs_normally: bool,
         is_overloaded: bool,
         overload_ticks: u32,
+        activation: Option<&WorldActivationSnapshot>,
         profiler: Option<(&MsptProfiler, &Arc<str>)>,
     ) -> FxHashSet<ChunkPos> {
         if !self.has_ticking_entities() {
@@ -2031,12 +2034,23 @@ impl WorldEntityManager {
         let mut despawn_batch: Option<FxHashMap<&'static str, BatchAccum>> =
             profiler.map(|_| FxHashMap::with_capacity_and_hasher(32, FxBuildHasher));
 
+        let activation_active = activation.filter(|snap| snap.is_active());
+        let tick_count_u64 = u64::from(tick_count.cast_unsigned());
+
         for (entity, entity_chunk) in tick_candidates {
             if entity.is_removed() {
                 continue;
             }
 
             if Self::is_entity_frozen_by_tick_rate(entity.as_ref(), runs_normally) {
+                continue;
+            }
+
+            let decision = match activation_active {
+                Some(snap) => snap.entity_tick_decision(entity.as_ref(), tick_count_u64),
+                None => EntityTickDecision::Full,
+            };
+            if decision == EntityTickDecision::InactiveSkip {
                 continue;
             }
 
@@ -2070,7 +2084,12 @@ impl WorldEntityManager {
             // Vanilla deliberately has no same-tick de-duplication here. A relationship change
             // may make an entity tick once as a passenger and once from its later root-list slot.
             let entity_start = tick_batch.as_ref().map(|_| Instant::now());
-            self.tick_non_passenger(&entity, entity_chunk, &mut dirty_chunks);
+            if decision == EntityTickDecision::DabAiSkipped {
+                let _dab_guard = DabAiSkipGuard::enter();
+                self.tick_non_passenger(&entity, entity_chunk, &mut dirty_chunks);
+            } else {
+                self.tick_non_passenger(&entity, entity_chunk, &mut dirty_chunks);
+            }
             if let (Some(map), Some(start)) = (tick_batch.as_mut(), entity_start) {
                 let type_name: &'static str = &entity.entity_type().key.path;
                 map.entry(type_name).or_default().add(start.elapsed());

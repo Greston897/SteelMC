@@ -1151,10 +1151,14 @@ impl ChunkMap {
                 let mut precip_calls = 0u64;
                 let mut random_dur = Duration::ZERO;
                 let mut random_chunk_calls = 0u64;
+                let activation = world.activation_snapshot();
                 for &index in &tickable_chunks.random_chunk_indices {
                     // Vanilla random chunk ticks use the entity-ticking range but only
                     // require the same confirmed block-ticking chunk used by scheduled ticks.
                     let tickable_chunk = &tickable_chunks.block[index];
+                    if !activation.should_tick_chunk_random(tickable_chunk.pos, tick_count) {
+                        continue;
+                    }
                     if let Some(chunk) = tickable_chunk.holder.try_full_chunk() {
                         // Precipitation samples the column height once per chunk with
                         // vanilla's 1/48 chance (`Level.random.nextInt(48) == 0`),

@@ -1056,6 +1056,7 @@ impl Server {
                 .initialize_spawn_if_needed()
                 .await
                 .map_err(|e| format!("failed to initialize spawn for {}: {e}", world_entry.key))?;
+            world.set_performance_config(config.performance);
             Ok(world)
         };
         for domain in &resolved_worlds.domains {

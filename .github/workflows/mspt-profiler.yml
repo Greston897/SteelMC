@@ -29,6 +29,7 @@ jobs:
           if [ -d /tmp/mspt-reports ]; then
             cat /tmp/mspt-reports/01_idle.txt /tmp/mspt-reports/02_entity_crowd.txt /tmp/mspt-reports/03_random_ticks_be.txt > /tmp/mspt-part1.txt 2>/dev/null || true
             cat /tmp/mspt-reports/04_mixed_workload.txt > /tmp/mspt-part2.txt 2>/dev/null || true
+            cat /tmp/mspt-reports/05_single_player_survival.txt /tmp/mspt-reports/06_hundred_players_scale.txt > /tmp/mspt-part3.txt 2>/dev/null || true
             {
               echo "## SteelMC MSPT Profiler Top-100 Report"
               for f in /tmp/mspt-reports/*.txt; do
@@ -49,6 +50,9 @@ jobs:
           fi
           if [ -s /tmp/mspt-part2.txt ]; then
             python3 .ci/report.py 'MSPT Profiler Report (Mixed Server Workload TOP-100)' /tmp/mspt-part2.txt
+          fi
+          if [ -s /tmp/mspt-part3.txt ]; then
+            python3 .ci/report.py 'MSPT Profiler Report (1-Player Survival + 100-Player Scale)' /tmp/mspt-part3.txt
           elif [ ! -s /tmp/mspt-part1.txt ] && [ -f /tmp/mspt-test.log ]; then
             python3 .ci/report.py 'MSPT Profiler Failure Log' /tmp/mspt-test.log
           fi

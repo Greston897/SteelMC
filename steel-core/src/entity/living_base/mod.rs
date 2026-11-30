@@ -5,7 +5,13 @@
 //! embed this struct and expose it via `LivingEntity::living_base()`, just like
 //! `EntityBase` is used for core `Entity` fields.
 
-use std::{array, mem, sync::Arc};
+use std::{
+    array, mem,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+};
 
 use glam::DVec3;
 use rustc_hash::FxHashMap;
@@ -772,10 +778,18 @@ pub struct LivingEntityBase {
     state: SyncMutex<LivingEntityState>,
     attributes: SyncMutex<AttributeMap>,
     active_mob_effects: SyncMutex<FxHashMap<MobEffectRef, ActiveMobEffect>>,
+    /// Lock-free mirror of `!active_mob_effects.is_empty()`.
+    has_active_mob_effects: AtomicBool,
     dirty_mob_effects: SyncMutex<Vec<MobEffectSyncChange>>,
+    /// Lock-free mirror of `!dirty_mob_effects.is_empty()`.
+    has_dirty_mob_effects: AtomicBool,
     equipment: Shared<dyn EntityEquipment>,
+    /// Last observed `EntityEquipment::change_revision()` (`u64::MAX` = unverified).
+    last_equipment_revision: AtomicU64,
     last_equipment_items: SyncMutex<[ItemStack; EquipmentSlot::ALL.len()]>,
     pending_equipment_changes: SyncMutex<[Option<ItemStack>; EquipmentSlot::ALL.len()]>,
+    /// Lock-free mirror of whether any slot in `pending_equipment_changes` is `Some`.
+    has_pending_equipment_changes: AtomicBool,
     equipment_attribute_modifiers:
         SyncMutex<[Vec<EquipmentAttributeModifierKey>; EquipmentSlot::ALL.len()]>,
 }
@@ -814,15 +828,26 @@ impl LivingEntityBase {
         equipment: Shared<dyn EntityEquipment>,
     ) -> Self {
         let speed = attributes.required_value(vanilla_attributes::MOVEMENT_SPEED) as f32;
+        let initial_equipment_revision = {
+            let eq = equipment.lock();
+            match eq.change_revision() {
+                Some(rev) if eq.is_all_empty() => rev,
+                _ => u64::MAX,
+            }
+        };
 
         Self {
             state: SyncMutex::new(LivingEntityState::new(speed)),
             attributes: SyncMutex::new(attributes),
             active_mob_effects: SyncMutex::new(FxHashMap::default()),
+            has_active_mob_effects: AtomicBool::new(false),
             dirty_mob_effects: SyncMutex::new(Vec::new()),
+            has_dirty_mob_effects: AtomicBool::new(false),
             equipment,
+            last_equipment_revision: AtomicU64::new(initial_equipment_revision),
             last_equipment_items: SyncMutex::new(array::from_fn(|_| ItemStack::empty())),
             pending_equipment_changes: SyncMutex::new(array::from_fn(|_| None)),
+            has_pending_equipment_changes: AtomicBool::new(false),
             equipment_attribute_modifiers: SyncMutex::new(array::from_fn(|_| Vec::new())),
         }
     }
@@ -853,17 +878,30 @@ impl LivingEntityBase {
 
     /// Collects equipment changes against Vanilla's previous-tick snapshots.
     pub fn collect_equipment_changes(&self) -> Vec<(EquipmentSlot, ItemStack, ItemStack)> {
-        let current_items = self.equipment.lock().snapshot();
+        let equipment = self.equipment.lock();
+        let revision = equipment.change_revision();
+        if let Some(rev) = revision
+            && self.last_equipment_revision.load(Ordering::Relaxed) == rev
+        {
+            return Vec::new();
+        }
+
         let mut last_items = self.last_equipment_items.lock();
         let mut changes = Vec::new();
 
         for slot in EquipmentSlot::ALL {
             let index = slot.index();
-            if ItemStack::matches(&last_items[index], &current_items[index]) {
+            let current = equipment.get_ref(slot);
+            if ItemStack::matches(&last_items[index], current) {
                 continue;
             }
-            let previous = mem::replace(&mut last_items[index], current_items[index].clone());
-            changes.push((slot, previous, current_items[index].clone()));
+            let current_cloned = current.clone();
+            let previous = mem::replace(&mut last_items[index], current_cloned.clone());
+            changes.push((slot, previous, current_cloned));
+        }
+
+        if let Some(rev) = revision {
+            self.last_equipment_revision.store(rev, Ordering::Relaxed);
         }
         changes
     }
@@ -874,14 +912,25 @@ impl LivingEntityBase {
         changes: impl IntoIterator<Item = (EquipmentSlot, ItemStack)>,
     ) {
         let mut pending = self.pending_equipment_changes.lock();
+        let mut queued_any = false;
         for (slot, item_stack) in changes {
             pending[slot.index()] = Some(item_stack);
+            queued_any = true;
+        }
+        if queued_any {
+            self.has_pending_equipment_changes
+                .store(true, Ordering::Release);
         }
     }
 
     /// Drains equipment changes detected by the living tick.
     pub fn drain_equipment_changes(&self) -> Vec<(EquipmentSlot, ItemStack)> {
+        if !self.has_pending_equipment_changes.load(Ordering::Acquire) {
+            return Vec::new();
+        }
         let mut pending = self.pending_equipment_changes.lock();
+        self.has_pending_equipment_changes
+            .store(false, Ordering::Relaxed);
         EquipmentSlot::ALL
             .into_iter()
             .filter_map(|slot| pending[slot.index()].take().map(|item| (slot, item)))
@@ -1137,20 +1186,32 @@ impl LivingEntityBase {
     }
 
     /// Returns whether this living entity has an active vanilla mob effect.
+    #[inline]
     #[must_use]
     pub fn has_mob_effect(&self, effect: MobEffectRef) -> bool {
+        if !self.has_active_mob_effects.load(Ordering::Acquire) {
+            return false;
+        }
         self.active_mob_effects.lock().contains_key(&effect)
     }
 
     /// Returns active vanilla mob-effect state.
+    #[inline]
     #[must_use]
     pub fn mob_effect(&self, effect: MobEffectRef) -> Option<ActiveMobEffect> {
+        if !self.has_active_mob_effects.load(Ordering::Acquire) {
+            return None;
+        }
         self.active_mob_effects.lock().get(&effect).cloned()
     }
 
     /// Returns all active vanilla mob effects.
+    #[inline]
     #[must_use]
     pub fn active_mob_effects(&self) -> Vec<ActiveMobEffect> {
+        if !self.has_active_mob_effects.load(Ordering::Acquire) {
+            return Vec::new();
+        }
         self.active_mob_effects.lock().values().cloned().collect()
     }
 
@@ -1170,6 +1231,7 @@ impl LivingEntityBase {
                 }
             } else {
                 effects.insert(effect_key, effect.clone());
+                self.has_active_mob_effects.store(true, Ordering::Release);
                 existing_effect = Some(effect);
             }
         }
@@ -1213,7 +1275,17 @@ impl LivingEntityBase {
 
     /// Removes active vanilla mob-effect state.
     pub fn remove_mob_effect(&self, effect: MobEffectRef) -> bool {
-        let removed = self.active_mob_effects.lock().remove(&effect);
+        if !self.has_active_mob_effects.load(Ordering::Acquire) {
+            return false;
+        }
+        let removed = {
+            let mut effects = self.active_mob_effects.lock();
+            let removed = effects.remove(&effect);
+            if effects.is_empty() {
+                self.has_active_mob_effects.store(false, Ordering::Release);
+            }
+            removed
+        };
         let Some(removed) = removed else {
             return false;
         };
@@ -1237,7 +1309,13 @@ impl LivingEntityBase {
                         (downgraded || effect.duration() % 600 == 0).then(|| effect.clone());
                     (updated, None)
                 }
-                MobEffectTickResult::Expired => (None, effects.remove(&effect_key)),
+                MobEffectTickResult::Expired => {
+                    let removed = effects.remove(&effect_key);
+                    if effects.is_empty() {
+                        self.has_active_mob_effects.store(false, Ordering::Release);
+                    }
+                    (None, removed)
+                }
             }
         };
 
@@ -1261,7 +1339,12 @@ impl LivingEntityBase {
 
     /// Drains pending mob-effect packet changes.
     pub fn drain_dirty_mob_effects(&self) -> Vec<MobEffectSyncChange> {
-        self.dirty_mob_effects.lock().drain(..).collect()
+        if !self.has_dirty_mob_effects.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        let mut dirty = self.dirty_mob_effects.lock();
+        self.has_dirty_mob_effects.store(false, Ordering::Relaxed);
+        dirty.drain(..).collect()
     }
 
     /// Returns whether synchronized effect entity data should be recomputed.
@@ -1330,6 +1413,7 @@ impl LivingEntityBase {
 
     fn queue_mob_effect_sync(&self, change: MobEffectSyncChange) {
         self.dirty_mob_effects.lock().push(change);
+        self.has_dirty_mob_effects.store(true, Ordering::Release);
     }
 
     /// Marks synchronized effect visibility data for recomputation.

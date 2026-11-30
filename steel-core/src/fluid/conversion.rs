@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use crate::behavior::FLUID_BEHAVIORS;
+use crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache;
 use crate::fluid::can_pass_through_wall;
 use crate::fluid::collision::{
     can_hold_fluid, can_hold_specific_fluid, can_pass_horizontally_internal,
@@ -25,6 +26,20 @@ pub fn get_new_liquid(
     fluid_id: FluidRef,
     drop_off: u8,
 ) -> FluidState {
+    let mut chunk_cache = LocalFullChunkHolderCache::new();
+    get_new_liquid_cached(world, pos, state, fluid_id, drop_off, &mut chunk_cache)
+}
+
+/// Calculates the new fluid state at a position using a caller-owned chunk holder cache.
+#[must_use]
+pub(crate) fn get_new_liquid_cached(
+    world: &Arc<World>,
+    pos: BlockPos,
+    state: BlockStateId,
+    fluid_id: FluidRef,
+    drop_off: u8,
+    chunk_cache: &mut LocalFullChunkHolderCache,
+) -> FluidState {
     let behavior = FLUID_BEHAVIORS.get_behavior(fluid_id);
     let mut max_incoming_amount = 0u8;
     let mut source_count = 0u8;
@@ -36,7 +51,8 @@ pub fn get_new_liquid(
         Direction::West,
     ] {
         let neighbor_pos = direction.relative(pos);
-        let neighbor_state = world.get_block_state(neighbor_pos);
+        let neighbor_state =
+            world.get_block_state_with_local_holder_cache(neighbor_pos, chunk_cache);
         let neighbor_fluid = neighbor_state.get_fluid_state();
 
         if !behavior.is_same(neighbor_fluid.fluid_id) {
@@ -60,7 +76,7 @@ pub fn get_new_liquid(
     // encapsulates the game rule check (WATER/LAVA_SOURCE_CONVERSION).
     if source_count >= 2 && behavior.can_convert_to_source(world) {
         let below_pos = pos.below();
-        let below_state = world.get_block_state(below_pos);
+        let below_state = world.get_block_state_with_local_holder_cache(below_pos, chunk_cache);
         let below_fluid = below_state.get_fluid_state();
         if below_state.is_solid()
             || (behavior.is_same(below_fluid.fluid_id) && below_fluid.is_source())
@@ -71,7 +87,7 @@ pub fn get_new_liquid(
 
     // Check above for falling fluid
     let above_pos = pos.above();
-    let above_state = world.get_block_state(above_pos);
+    let above_state = world.get_block_state_with_local_holder_cache(above_pos, chunk_cache);
     let above_fluid = above_state.get_fluid_state();
     if behavior.is_same(above_fluid.fluid_id)
         && can_pass_through_wall(world, pos, state, above_pos, above_state, Direction::Up)

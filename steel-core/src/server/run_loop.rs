@@ -944,8 +944,9 @@ impl Server {
         world: &Arc<World>,
     ) -> Option<PreparedBatch> {
         let chunk_pos = *player.last_chunk_pos.lock();
+        let lead = world.player_predictive_chunk_lead(player.id());
         let mut sender = player.chunk_sender().lock();
-        sender.prepare_batch(world, chunk_pos, &player.chunk_send_epoch)
+        sender.prepare_batch_predictive(world, chunk_pos, lead, &player.chunk_send_epoch)
     }
 
     fn encode_and_commit_chunks_for_player(
@@ -980,7 +981,7 @@ impl Server {
             return;
         }
 
-        let sent_chunks = player.chunk_sender().lock().sent_chunks_snapshot();
+        let sent_chunks = player.chunk_sender().lock().sent_chunks_shared();
         world
             .entity_tracker()
             .update_player(player, &view, |chunk| sent_chunks.contains(&chunk));

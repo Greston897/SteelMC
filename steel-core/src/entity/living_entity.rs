@@ -2046,10 +2046,32 @@ pub trait LivingEntity: Entity {
 
     /// Ticks every equipped item.
     fn tick_equipment(&self) {
+        let mut non_empty: [Option<EquipmentSlot>; EquipmentSlot::ALL.len()] =
+            [None; EquipmentSlot::ALL.len()];
+        let mut count = 0usize;
+        {
+            let equipment = self.living_base().equipment().lock();
+            if equipment.is_all_empty() {
+                return;
+            }
+            for slot in EquipmentSlot::ALL {
+                if !equipment.get_ref(slot).is_empty() {
+                    non_empty[count] = Some(slot);
+                    count += 1;
+                }
+            }
+        }
+        if count == 0 {
+            return;
+        }
         let (Some(world), Some(owner)) = (self.level(), self.as_living_entity()) else {
             return;
         };
-        InventoryTickContext::tick_equipment(&world, owner, EquipmentSlot::ALL);
+        InventoryTickContext::tick_equipment(
+            &world,
+            owner,
+            non_empty[..count].iter().copied().flatten(),
+        );
     }
 
     /// Mutates the item in a vanilla living-entity equipment slot.

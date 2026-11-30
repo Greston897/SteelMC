@@ -943,6 +943,20 @@ impl EntityBase {
         )
     }
 
+    /// Captures `(position, on_ground, was_touching_water, is_on_fire, velocity_len_sq)`
+    /// under one lock for proximity activation (EAR/DAB) classification.
+    #[inline]
+    pub(crate) fn activation_snapshot(&self) -> (DVec3, bool, bool, bool, f64) {
+        let state = self.state.lock();
+        (
+            state.position,
+            state.movement_flags.on_ground(),
+            state.was_touching_water,
+            state.fire_freeze.remaining_fire_ticks() > 0,
+            state.velocity.length_squared(),
+        )
+    }
+
     /// Captures collision state for `update_no_physics_from_current_collision` in one lock.
     #[inline]
     pub(crate) fn no_physics_collision_snapshot(&self) -> NoPhysicsCollisionSnapshot {
