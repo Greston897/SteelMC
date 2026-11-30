@@ -1490,6 +1490,13 @@ pub trait Mob: LivingEntity + Leashable {
             return;
         }
 
+        // Fast path for non-despawning passive mobs (cows, sheep, pigs, villagers, etc.):
+        // once `no_action_time` is zero, neither despawn branch can trigger and
+        // `no_action_time` cannot be reduced further.
+        if self.no_action_time() == 0 && !self.remove_when_far_away(f64::MAX) {
+            return;
+        }
+
         let Some(nearest_player_dist_sqr) = self.nearest_player_distance_sqr() else {
             return;
         };

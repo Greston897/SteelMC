@@ -758,6 +758,19 @@ impl World {
         max_distance: f64,
         mut predicate: impl FnMut(&Player) -> bool,
     ) -> Option<Arc<Player>> {
+        let player_count = self.players.len();
+        if player_count == 0 {
+            return None;
+        }
+        let activation = self.activation_snapshot();
+        if player_count > 1
+            && activation.player_count() == player_count
+            && let Some(result) =
+                activation.nearest_player_matching(position, max_distance, &mut predicate)
+        {
+            return result;
+        }
+
         let max_distance_sqr = max_distance * max_distance;
         let mut nearest: Option<(Arc<Player>, f64)> = None;
         self.players.iter_players(|_, player| {
@@ -779,6 +792,15 @@ impl World {
     /// Gets the squared distance to the nearest player, if any player is present.
     #[must_use]
     pub fn nearest_player_distance_sqr(&self, position: DVec3) -> Option<f64> {
+        let player_count = self.players.len();
+        if player_count == 0 {
+            return None;
+        }
+        let activation = self.activation_snapshot();
+        if player_count > 1 && activation.player_count() == player_count {
+            return activation.nearest_non_spectator_dist_sq_3d(position);
+        }
+
         let mut nearest = None;
         self.players.iter_players(|_, player| {
             if player.is_spectator() {

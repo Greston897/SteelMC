@@ -68,8 +68,8 @@ dab_max_tick_freq = 10
 predictive_lookahead_ticks = 80
 predictive_max_distance = 48
 predictive_corridor_radius = 20
-active_chunk_tick_radius = 2
-distant_chunk_tick_interval = 4
+active_chunk_tick_radius = 1
+distant_chunk_tick_interval = 0
 auto_scale_for_player_count = true
 
 # Optional worker counts for server thread pools. 0 or omitted uses each pool's automatic default.

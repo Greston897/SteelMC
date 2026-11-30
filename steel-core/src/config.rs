@@ -181,8 +181,8 @@ impl Default for PerformanceConfig {
             predictive_lookahead_ticks: 80,
             predictive_max_distance: 48,
             predictive_corridor_radius: 20,
-            active_chunk_tick_radius: 2,
-            distant_chunk_tick_interval: 4,
+            active_chunk_tick_radius: 1,
+            distant_chunk_tick_interval: 0,
             auto_scale_for_player_count: true,
         }
     }
@@ -204,8 +204,8 @@ impl PerformanceConfig {
             predictive_lookahead_ticks: 80,
             predictive_max_distance: 48,
             predictive_corridor_radius: 20,
-            active_chunk_tick_radius: 2,
-            distant_chunk_tick_interval: 4,
+            active_chunk_tick_radius: 1,
+            distant_chunk_tick_interval: 0,
             auto_scale_for_player_count: true,
         }
     }

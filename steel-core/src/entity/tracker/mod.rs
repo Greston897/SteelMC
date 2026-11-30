@@ -481,9 +481,15 @@ impl EntityTracker {
                 return true;
             }
 
-            // Entities skipped by smart activation (EAR) that no player is tracking
-            // did not mutate state on this tick; avoid per-entity mutex locks.
-            if tracked.seen_count.load(Ordering::Relaxed) == 0 && entity.base().is_ear_sleeping() {
+            // Entities skipped by smart activation (EAR/DAB) did not tick on this
+            // game tick; unless an external impulse or passenger change occurred,
+            // skip all per-entity mutex locks regardless of observer count.
+            if entity.base().is_ear_sleeping()
+                && !entity.base().needs_velocity_sync()
+                && !entity.base().hurt_marked()
+                && !entity.has_passengers()
+                && !tracked.had_passengers.load(Ordering::Relaxed)
+            {
                 return true;
             }
 

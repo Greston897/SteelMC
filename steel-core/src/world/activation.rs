@@ -9,6 +9,7 @@
 //! budget auto-scaling.
 
 use std::cell::Cell;
+use std::sync::Arc;
 
 use glam::DVec3;
 use rustc_hash::{FxBuildHasher, FxHashMap};
@@ -20,6 +21,7 @@ use steel_utils::ChunkPos;
 
 use crate::config::PerformanceConfig;
 use crate::entity::Entity;
+use crate::player::Player;
 use crate::world::PlayerMap;
 
 /// Linear scan threshold before switching to the O(1) 32x32-block spatial grid.
@@ -123,15 +125,22 @@ impl PlayerMotionTracker {
             return WorldActivationSnapshot::bypass();
         }
 
-        let mut anchors = Vec::with_capacity(players.len().max(4));
-        let max_pred_dist = f64::from(config.predictive_max_distance);
+        let player_count = players.len();
+        let mut anchors = Vec::with_capacity(player_count.max(4));
+        let raw_max_pred = f64::from(config.predictive_max_distance);
+        let max_pred_dist = if config.auto_scale_for_player_count && player_count >= 50 {
+            raw_max_pred.min(28.0)
+        } else {
+            raw_max_pred
+        };
         let lookahead_ticks = f64::from(config.predictive_lookahead_ticks);
 
         players.iter_players(|_, player| {
             let entity_id = player.id();
             let pos = player.position();
             let (yaw_deg, _) = player.rotation();
-            let anchor = self.sample_player(
+            let is_spectator = player.is_spectator();
+            let mut anchor = self.sample_player(
                 entity_id,
                 pos,
                 yaw_deg,
@@ -139,6 +148,8 @@ impl PlayerMotionTracker {
                 lookahead_ticks,
                 max_pred_dist,
             );
+            anchor.is_spectator = is_spectator;
+            anchor.player = Some(Arc::clone(player));
             anchors.push(anchor);
             true
         });
@@ -161,13 +172,13 @@ impl PlayerMotionTracker {
         let smoothed_vel_xz = if let Some(prev) = self.samples.get_mut(&entity_id) {
             let dx = pos.x - prev.last_pos.x;
             let dz = pos.z - prev.last_pos.z;
-            let delta_sq = dx.mul_add(dx, dz * dz);
+            let delta_sq = dx * dx + dz * dz;
             let next_vel = if delta_sq > TELEPORT_DELTA_SQ {
                 (0.0, 0.0)
             } else {
                 (
-                    prev.smoothed_vel_xz.0.mul_add(0.5, dx * 0.5),
-                    prev.smoothed_vel_xz.1.mul_add(0.5, dz * 0.5),
+                    prev.smoothed_vel_xz.0 * 0.5 + dx * 0.5,
+                    prev.smoothed_vel_xz.1 * 0.5 + dz * 0.5,
                 )
             };
             prev.last_pos = pos;
@@ -186,9 +197,8 @@ impl PlayerMotionTracker {
             (0.0, 0.0)
         };
 
-        let speed_sq = smoothed_vel_xz
-            .0
-            .mul_add(smoothed_vel_xz.0, smoothed_vel_xz.1 * smoothed_vel_xz.1);
+        let speed_sq =
+            smoothed_vel_xz.0 * smoothed_vel_xz.0 + smoothed_vel_xz.1 * smoothed_vel_xz.1;
         let (is_moving, pred_x, pred_z, chunk_lead_xz) =
             if speed_sq > MOVING_SPEED_SQ_THRESHOLD && max_pred_dist > 0.0 && lookahead_ticks > 0.0
             {
@@ -200,8 +210,8 @@ impl PlayerMotionTracker {
                 let lead_chunks = (lookahead / 16.0).clamp(1.0, 3.0);
                 (
                     true,
-                    dir_x.mul_add(lookahead, pos.x),
-                    dir_z.mul_add(lookahead, pos.z),
+                    pos.x + dir_x * lookahead,
+                    pos.z + dir_z * lookahead,
                     (dir_x * lead_chunks, dir_z * lead_chunks),
                 )
             } else {
@@ -214,25 +224,31 @@ impl PlayerMotionTracker {
         PlayerAnchor {
             entity_id,
             x: pos.x,
+            y: pos.y,
             z: pos.z,
             pred_x,
             pred_z,
             is_moving,
+            is_spectator: false,
             chunk_lead_xz,
+            player: None,
         }
     }
 }
 
 /// Snapshot of a single player's live position and predictive movement segment.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct PlayerAnchor {
     entity_id: i32,
     x: f64,
+    y: f64,
     z: f64,
     pred_x: f64,
     pred_z: f64,
     is_moving: bool,
+    is_spectator: bool,
     chunk_lead_xz: (f64, f64),
+    player: Option<Arc<Player>>,
 }
 
 impl PlayerAnchor {
@@ -298,14 +314,14 @@ impl EffectiveParams {
             inactive_base
         };
 
-        let active_chunk_radius = if config.auto_scale_for_player_count && player_count >= 50 {
-            config.active_chunk_tick_radius.min(1)
-        } else if config.auto_scale_for_player_count && player_count >= 25 {
-            config.active_chunk_tick_radius.min(2)
+        let auto_scale = config.auto_scale_for_player_count;
+        let active_chunk_radius_blocks = if auto_scale && player_count >= 50 {
+            (f64::from(config.active_chunk_tick_radius.min(1)) * 16.0 + 12.0).min(20.0)
+        } else if auto_scale && player_count >= 25 {
+            f64::from(config.active_chunk_tick_radius.min(2)) * 16.0 + 12.0
         } else {
-            config.active_chunk_tick_radius
+            f64::from(config.active_chunk_tick_radius) * 16.0 + 12.0
         };
-        let active_chunk_radius_blocks = f64::from(active_chunk_radius) * 16.0 + 12.0;
 
         let distant_chunk_interval = if config.distant_chunk_tick_interval == 0 {
             0
@@ -417,6 +433,100 @@ impl WorldActivationSnapshot {
         self.enabled && !self.anchors.is_empty()
     }
 
+    /// Returns the number of player anchors captured in this snapshot.
+    #[inline]
+    #[must_use]
+    pub(crate) const fn player_count(&self) -> usize {
+        self.anchors.len()
+    }
+
+    /// Computes exact 3D squared distance to the nearest non-spectator player using the O(1) grid.
+    #[must_use]
+    pub(crate) fn nearest_non_spectator_dist_sq_3d(&self, pos: DVec3) -> Option<f64> {
+        if let Some(grid) = &self.grid {
+            let gx = fast_floor(pos.x) >> GRID_CELL_SHIFT;
+            let gz = fast_floor(pos.z) >> GRID_CELL_SHIFT;
+            if let Some(indices) = grid.get(&(gx, gz)) {
+                let mut best = f64::INFINITY;
+                for &idx in indices {
+                    let anchor = &self.anchors[usize::from(idx)];
+                    if anchor.is_spectator {
+                        continue;
+                    }
+                    let dx = pos.x - anchor.x;
+                    let dy = pos.y - anchor.y;
+                    let dz = pos.z - anchor.z;
+                    let d2 = dx * dx + dy * dy + dz * dz;
+                    if d2 < best {
+                        best = d2;
+                    }
+                }
+                let safe_radius = self.params.max_influence_radius;
+                if best <= safe_radius * safe_radius {
+                    return Some(best);
+                }
+            }
+        }
+
+        let mut nearest: Option<f64> = None;
+        for anchor in &self.anchors {
+            if anchor.is_spectator {
+                continue;
+            }
+            let dx = pos.x - anchor.x;
+            let dy = pos.y - anchor.y;
+            let dz = pos.z - anchor.z;
+            let d2 = dx * dx + dy * dy + dz * dz;
+            if nearest.is_none_or(|cur| d2 < cur) {
+                nearest = Some(d2);
+            }
+        }
+        nearest
+    }
+
+    /// Finds the nearest player matching `predicate` within `max_distance` using the O(1) grid.
+    ///
+    /// Returns `None` when live `Arc<Player>` handles are not attached (caller falls back).
+    pub(crate) fn nearest_player_matching(
+        &self,
+        pos: DVec3,
+        max_distance: f64,
+        predicate: &mut impl FnMut(&Player) -> bool,
+    ) -> Option<Option<Arc<Player>>> {
+        let max_dist_sq = max_distance * max_distance;
+        let mut best: Option<(Arc<Player>, f64)> = None;
+        if max_distance >= 0.0
+            && max_distance <= self.params.max_influence_radius
+            && let Some(grid) = &self.grid
+        {
+            let gx = fast_floor(pos.x) >> GRID_CELL_SHIFT;
+            let gz = fast_floor(pos.z) >> GRID_CELL_SHIFT;
+            let Some(indices) = grid.get(&(gx, gz)) else {
+                return Some(None);
+            };
+            for &idx in indices {
+                if !check_player_anchor(
+                    &self.anchors[usize::from(idx)],
+                    pos,
+                    max_distance,
+                    max_dist_sq,
+                    &mut best,
+                    predicate,
+                ) {
+                    return None;
+                }
+            }
+            return Some(best.map(|(player, _)| player));
+        }
+
+        for anchor in &self.anchors {
+            if !check_player_anchor(anchor, pos, max_distance, max_dist_sq, &mut best, predicate) {
+                return None;
+            }
+        }
+        Some(best.map(|(player, _)| player))
+    }
+
     /// Returns the predictive chunk lead `(lead_chunks_x, lead_chunks_z)` for a player.
     #[must_use]
     pub(crate) fn player_predictive_chunk_lead(&self, player_entity_id: i32) -> (f64, f64) {
@@ -461,7 +571,7 @@ impl WorldActivationSnapshot {
     ) {
         let dx = x - anchor.x;
         let dz = z - anchor.z;
-        let direct_sq = dx.mul_add(dx, dz * dz);
+        let direct_sq = dx * dx + dz * dz;
         if direct_sq < *best_direct {
             *best_direct = direct_sq;
         }
@@ -531,13 +641,13 @@ impl WorldActivationSnapshot {
 
         let range_sq = self.activation_range_sq(entity_type);
 
-        // Dynamic gameplay immunities so combat, falling, water, vehicles,
+        // Dynamic gameplay immunities so player combat, falling, water, vehicles,
         // and freshly spawned entities never appear frozen. Distant daylight-burning
-        // undead only retain fire immunity near the activation perimeter so far-off
-        // zombies/skeletons do not defeat EAR in daytime.
+        // undead only retain fire/hurt immunity inside the activation perimeter so
+        // far-off zombies/skeletons do not defeat EAR in daytime.
         if !on_ground
             || in_water
-            || (on_fire && direct_sq <= range_sq * 1.5)
+            || (on_fire && direct_sq <= range_sq)
             || vel_sq > MOVING_ENTITY_IMMUNITY_VEL_SQ
             || entity.has_passengers()
             || entity.is_passenger()
@@ -546,7 +656,9 @@ impl WorldActivationSnapshot {
             return EntityTickDecision::Full;
         }
         if let Some(living) = entity.as_living_entity()
-            && (living.hurt_time() > 0 || living.is_dead_or_dying())
+            && (living.is_dead_or_dying()
+                || living.living_base().has_recent_player_hurt()
+                || (direct_sq <= range_sq && living.hurt_time() > 0))
         {
             return EntityTickDecision::Full;
         }
@@ -568,13 +680,18 @@ impl WorldActivationSnapshot {
         }
 
         // Inside activation range but beyond `dab_start_distance`: smoothly throttle
-        // heavy mob AI steps proportionally to squared distance (DAB).
+        // heavy mob AI steps proportionally to squared distance (DAB). Still idle mobs
+        // resting on the ground skip the full tick on throttled ticks; moving mobs run
+        // smooth physics with heavy AI skipped.
         if entity.as_mob().is_some() && self.params.dab_max_freq > 1 {
             let span = (range_sq - self.params.dab_start_sq).max(1.0);
             let frac = ((direct_sq - self.params.dab_start_sq) / span).clamp(0.0, 1.0);
             let freq = (1.0 + frac * ((self.params.dab_max_freq - 1) as f64)).round() as u64;
             let freq = freq.clamp(1, self.params.dab_max_freq);
             if freq > 1 && !phased_tick.is_multiple_of(freq) {
+                if vel_sq <= 0.002 {
+                    return EntityTickDecision::InactiveSkip;
+                }
                 return EntityTickDecision::DabAiSkipped;
             }
         }
@@ -598,6 +715,35 @@ impl WorldActivationSnapshot {
             MobCategory::Misc => self.params.misc_sq,
         }
     }
+}
+
+/// Tests one player anchor against `(pos, max_distance, predicate)` and updates `best`.
+#[inline]
+fn check_player_anchor(
+    anchor: &PlayerAnchor,
+    pos: DVec3,
+    max_distance: f64,
+    max_dist_sq: f64,
+    best: &mut Option<(Arc<Player>, f64)>,
+    predicate: &mut impl FnMut(&Player) -> bool,
+) -> bool {
+    let Some(player) = anchor.player.as_ref() else {
+        return false;
+    };
+    let dx = pos.x - anchor.x;
+    let dy = pos.y - anchor.y;
+    let dz = pos.z - anchor.z;
+    let d2 = dx * dx + dy * dy + dz * dz;
+    if max_distance >= 0.0 && d2 >= max_dist_sq {
+        return true;
+    }
+    if best.as_ref().is_some_and(|(_, cur)| d2 >= *cur) {
+        return true;
+    }
+    if predicate(player) {
+        *best = Some((Arc::clone(player), d2));
+    }
+    true
 }
 
 /// Entity types that must always tick at full 20 TPS regardless of distance.
@@ -629,16 +775,16 @@ fn point_to_segment_dist_sq(px: f64, pz: f64, ax: f64, az: f64, bx: f64, bz: f64
     let abz = bz - az;
     let apx = px - ax;
     let apz = pz - az;
-    let ab_len_sq = abx.mul_add(abx, abz * abz);
+    let ab_len_sq = abx * abx + abz * abz;
     if ab_len_sq <= 1.0e-9 {
-        return apx.mul_add(apx, apz * apz);
+        return apx * apx + apz * apz;
     }
-    let t = (apx.mul_add(abx, apz * abz) / ab_len_sq).clamp(0.0, 1.0);
-    let cx = abx.mul_add(t, ax);
-    let cz = abz.mul_add(t, az);
+    let t = ((apx * abx + apz * abz) / ab_len_sq).clamp(0.0, 1.0);
+    let cx = ax + abx * t;
+    let cz = az + abz * t;
     let dx = px - cx;
     let dz = pz - cz;
-    dx.mul_add(dx, dz * dz)
+    dx * dx + dz * dz
 }
 
 /// Deterministic chunk hash used to phase-stagger distant chunk ticks evenly across ticks.
@@ -670,16 +816,28 @@ mod tests {
             f64::from(cfg.predictive_max_distance),
         );
         assert!(!anchor_still.is_moving);
-        let snap_still = WorldActivationSnapshot::from_anchors(vec![anchor_still], cfg);
-        // Chunk (6, 0) is ~104 blocks east (> active_chunk_tick_radius = 4 chunks = 76 blocks)
+        let snap_still = WorldActivationSnapshot::from_anchors(vec![anchor_still.clone()], cfg);
+        // Chunk (6, 0) is ~104 blocks east (> active_chunk_tick_radius = 1 chunk = 28 blocks)
         let ahead_chunk = ChunkPos::new(6, 0);
-        // On non-staggered ticks it should not always tick when still
+        // With default distant_chunk_tick_interval=0, unattended distant chunks pause completely.
         let active_count_still = (0..4)
             .filter(|&t| snap_still.should_tick_chunk_random(ahead_chunk, t))
             .count();
-        assert_eq!(active_count_still, 1);
+        assert_eq!(active_count_still, 0);
 
-        // Tick 2-4: player starts sprinting east (+0.3 blocks/tick on +X)
+        // With distant_chunk_tick_interval=4, distant chunks tick on staggered 1-in-4 ticks.
+        let staggered_cfg = PerformanceConfig {
+            distant_chunk_tick_interval: 4,
+            ..cfg
+        };
+        let snap_staggered =
+            WorldActivationSnapshot::from_anchors(vec![anchor_still.clone()], staggered_cfg);
+        let active_count_staggered = (0..4)
+            .filter(|&t| snap_staggered.should_tick_chunk_random(ahead_chunk, t))
+            .count();
+        assert_eq!(active_count_staggered, 1);
+
+        // Tick 2-4: player starts sprinting east (+0.5 blocks/tick on +X)
         let mut anchor_moving = anchor_still;
         for step in 1..=6u64 {
             anchor_moving = tracker.sample_player(
@@ -715,11 +873,14 @@ mod tests {
             anchors.push(PlayerAnchor {
                 entity_id: i + 1,
                 x: f64::from(gx),
+                y: 65.0,
                 z: f64::from(gz),
                 pred_x: f64::from(gx) + 32.0,
                 pred_z: f64::from(gz),
                 is_moving: i % 2 == 0,
+                is_spectator: false,
                 chunk_lead_xz: (2.0, 0.0),
+                player: None,
             });
         }
         let snap = WorldActivationSnapshot::from_anchors(anchors.clone(), cfg);
@@ -730,6 +891,11 @@ mod tests {
         let (d_near, seg_near) = snap.query_distances(p42.x + 28.0, p42.z + 3.0);
         assert!((d_near - (28.0 * 28.0 + 9.0)).abs() < 1e-6);
         assert!((seg_near - 9.0).abs() < 1e-6);
+
+        let d3 = snap
+            .nearest_non_spectator_dist_sq_3d(DVec3::new(p42.x + 3.0, 69.0, p42.z + 4.0))
+            .expect("should find nearest player in 3D");
+        assert!((d3 - (9.0 + 16.0 + 16.0)).abs() < 1e-6);
 
         let (d_far, seg_far) = snap.query_distances(10_000.0, 10_000.0);
         assert!(d_far.is_infinite());

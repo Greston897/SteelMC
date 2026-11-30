@@ -3741,6 +3741,12 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
         delta: DVec3,
     ) -> Option<MoveResult> {
         let world = self.level()?;
+        if let Some(fast) =
+            try_fast_stationary_ground_move(self.as_ref(), &world, mover_type, delta)
+        {
+            return Some(fast);
+        }
+
         if self.no_physics() {
             return self.move_without_physics(delta);
         }
@@ -4308,6 +4314,90 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
 
 fn compute_modified_friction(friction: f64, modifier: f64) -> f64 {
     (1.0 - (1.0 - friction) * modifier).clamp(0.0, 1.0)
+}
+
+/// Fast path for grounded entities experiencing pure resting gravity on flat solid terrain.
+fn try_fast_stationary_ground_move<E: Entity + ?Sized>(
+    entity: &E,
+    world: &Arc<World>,
+    mover_type: MoverType,
+    delta: DVec3,
+) -> Option<MoveResult> {
+    if mover_type != MoverType::SelfMovement
+        || delta.x != 0.0
+        || delta.z != 0.0
+        || delta.y >= 0.0
+        || delta.y < -0.15
+    {
+        return None;
+    }
+    let (pos, bbox) = entity.base().stationary_ground_move_snapshot()?;
+    let floor_y = pos.y.floor();
+    if (pos.y - floor_y).abs() >= 1.0e-4 {
+        return None;
+    }
+
+    let by = floor_y as i32 - 1;
+    let min_bx = (bbox.min_x() + 1.0e-4).floor() as i32;
+    let max_bx = (bbox.max_x() - 1.0e-4).floor() as i32;
+    let min_bz = (bbox.min_z() + 1.0e-4).floor() as i32;
+    let max_bz = (bbox.max_z() - 1.0e-4).floor() as i32;
+    for bx in min_bx..=max_bx {
+        for bz in min_bz..=max_bz {
+            let state = world.get_block_state(BlockPos::new(bx, by, bz));
+            if !is_simple_solid_floor_block(state) {
+                return None;
+            }
+        }
+    }
+
+    let feet_pos = BlockPos::new(pos.x.floor() as i32, by + 1, pos.z.floor() as i32);
+    let head_pos = BlockPos::new(feet_pos.x(), by + 2, feet_pos.z());
+    if !world.get_block_state(feet_pos).is_air() || !world.get_block_state(head_pos).is_air() {
+        return None;
+    }
+
+    if entity.can_simulate_movement() {
+        let vel = entity.velocity();
+        if vel.y != 0.0 {
+            entity.set_velocity(DVec3::new(vel.x, 0.0, vel.z));
+        }
+    }
+    Some(MoveResult {
+        final_position: pos,
+        actual_movement: DVec3::ZERO,
+        on_ground: true,
+        horizontal_collision: false,
+        vertical_collision: true,
+        x_collision: false,
+        z_collision: false,
+        final_aabb: bbox,
+    })
+}
+
+/// Whitelist of ordinary full-cube terrain blocks with default landing/standing behavior.
+#[inline]
+fn is_simple_solid_floor_block(state: BlockStateId) -> bool {
+    let block = state.get_block();
+    block == &vanilla_blocks::GRASS_BLOCK
+        || block == &vanilla_blocks::DIRT
+        || block == &vanilla_blocks::STONE
+        || block == &vanilla_blocks::DEEPSLATE
+        || block == &vanilla_blocks::COBBLESTONE
+        || block == &vanilla_blocks::SAND
+        || block == &vanilla_blocks::RED_SAND
+        || block == &vanilla_blocks::GRAVEL
+        || block == &vanilla_blocks::BEDROCK
+        || block == &vanilla_blocks::COARSE_DIRT
+        || block == &vanilla_blocks::PODZOL
+        || block == &vanilla_blocks::MYCELIUM
+        || block == &vanilla_blocks::NETHERRACK
+        || block == &vanilla_blocks::END_STONE
+        || block == &vanilla_blocks::SANDSTONE
+        || block == &vanilla_blocks::OAK_PLANKS
+        || block == &vanilla_blocks::SPRUCE_PLANKS
+        || block == &vanilla_blocks::BIRCH_PLANKS
+        || block == &vanilla_blocks::STONE_BRICKS
 }
 
 /// Repositions a direct passenger from the vehicle's attachment point.

@@ -621,6 +621,22 @@ impl EntityBase {
         self.ear_sleeping.load(Ordering::Relaxed)
     }
 
+    /// Returns `(position, bounding_box)` when the entity is resting on solid ground
+    /// with zero fall distance, zero stuck-speed multiplier, and active physics.
+    #[inline]
+    #[must_use]
+    pub fn stationary_ground_move_snapshot(&self) -> Option<(DVec3, WorldAabb)> {
+        let state = self.state.lock();
+        if state.no_physics
+            || !state.movement_flags.on_ground()
+            || state.fall_distance != 0.0
+            || state.stuck_speed_multiplier.length_squared() > STUCK_SPEED_MULTIPLIER_EPSILON
+        {
+            return None;
+        }
+        Some((state.position, state.bounding_box))
+    }
+
     /// Reads `(no_physics, position, width, eye_height)` under one state lock for `is_in_wall`.
     #[inline]
     #[must_use]

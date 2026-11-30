@@ -377,13 +377,13 @@
               "type": "integer",
               "description": "Chunk radius around players and their predicted path that runs full-rate random ticks",
               "minimum": 0,
-              "default": 2
+              "default": 1
             },
             "distant_chunk_tick_interval": {
               "type": "integer",
               "description": "Random-tick interval divisor for loaded chunks outside active and predictive zones (0 pauses distant)",
               "minimum": 0,
-              "default": 4
+              "default": 0
             },
             "auto_scale_for_player_count": {
               "type": "boolean",

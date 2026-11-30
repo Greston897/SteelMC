@@ -786,6 +786,8 @@ pub struct LivingEntityBase {
     equipment: Shared<dyn EntityEquipment>,
     /// Last observed `EntityEquipment::change_revision()` (`u64::MAX` = unverified).
     last_equipment_revision: AtomicU64,
+    /// Lock-free mirror indicating all slots in `last_equipment_items` are currently empty.
+    last_equipment_all_empty: AtomicBool,
     last_equipment_items: SyncMutex<[ItemStack; EquipmentSlot::ALL.len()]>,
     pending_equipment_changes: SyncMutex<[Option<ItemStack>; EquipmentSlot::ALL.len()]>,
     /// Lock-free mirror of whether any slot in `pending_equipment_changes` is `Some`.
@@ -845,6 +847,7 @@ impl LivingEntityBase {
             has_dirty_mob_effects: AtomicBool::new(false),
             equipment,
             last_equipment_revision: AtomicU64::new(initial_equipment_revision),
+            last_equipment_all_empty: AtomicBool::new(true),
             last_equipment_items: SyncMutex::new(array::from_fn(|_| ItemStack::empty())),
             pending_equipment_changes: SyncMutex::new(array::from_fn(|_| None)),
             has_pending_equipment_changes: AtomicBool::new(false),
@@ -885,6 +888,13 @@ impl LivingEntityBase {
         {
             return Vec::new();
         }
+        let all_empty = equipment.is_all_empty();
+        if all_empty && self.last_equipment_all_empty.load(Ordering::Relaxed) {
+            if let Some(rev) = revision {
+                self.last_equipment_revision.store(rev, Ordering::Relaxed);
+            }
+            return Vec::new();
+        }
 
         let mut last_items = self.last_equipment_items.lock();
         let mut changes = Vec::new();
@@ -900,6 +910,8 @@ impl LivingEntityBase {
             changes.push((slot, previous, current_cloned));
         }
 
+        self.last_equipment_all_empty
+            .store(all_empty, Ordering::Relaxed);
         if let Some(rev) = revision {
             self.last_equipment_revision.store(rev, Ordering::Relaxed);
         }
@@ -1940,6 +1952,13 @@ impl LivingEntityBase {
             state.last_hurt_by_player = None;
             state.last_hurt_by_player_entity = None;
         }
+    }
+
+    /// Returns whether this living entity was recently damaged by a player.
+    #[inline]
+    #[must_use]
+    pub fn has_recent_player_hurt(&self) -> bool {
+        self.state.lock().last_hurt_by_player_memory_time > 0
     }
 
     /// Runs vanilla end-of-`baseTick` living timers and combat-memory cleanup under one lock.
