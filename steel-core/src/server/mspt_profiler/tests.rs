@@ -153,7 +153,10 @@ fn emit_ci_report_section(slug: &str, section_title: &str, body: &str) {
         );
         let _ = writeln!(file, "{body}");
     }
-    let _ = writeln!(io::stderr(), "\n=== MSPT PROBE: {section_title} ===\n{body}");
+    let _ = writeln!(
+        io::stderr(),
+        "\n=== MSPT PROBE: {section_title} ===\n{body}"
+    );
 }
 
 fn insert_entity_ticking_chunk(world: &Arc<World>, pos: ChunkPos) -> Arc<ChunkHolder> {
