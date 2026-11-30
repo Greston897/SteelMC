@@ -310,17 +310,17 @@ pub trait AbstractBoat: VehicleEntity {
     /// Vanilla `checkLocation`.
     fn check_location(&self, world: &World) -> BoatLocation {
         let mut chunk_cache = LocalFullChunkHolderCache::new();
-        if let Some(underwater) = self.underwater_location(world, &mut chunk_cache) {
+        if let Some(underwater) = underwater_location_cached(self, world, &mut chunk_cache) {
             let max_y = self.bounding_box().max_y();
             self.boat_state().lock().water_level = max_y;
             return underwater;
         }
 
-        if self.check_boat_in_water(world, &mut chunk_cache) {
+        if check_boat_in_water_cached(self, world, &mut chunk_cache) {
             return BoatLocation::InWater;
         }
 
-        let slipperiness = self.nearby_slipperiness(world, &mut chunk_cache);
+        let slipperiness = nearby_slipperiness_cached(self, world, &mut chunk_cache);
         if slipperiness > 0.0 {
             self.boat_state().lock().nearby_slipperiness = slipperiness;
             return BoatLocation::OnLand;
@@ -330,77 +330,15 @@ pub trait AbstractBoat: VehicleEntity {
     }
 
     /// Vanilla `checkBoatInWater`: also refreshes `waterLevel`.
-    fn check_boat_in_water(
-        &self,
-        world: &World,
-        chunk_cache: &mut LocalFullChunkHolderCache,
-    ) -> bool {
-        let bb = self.bounding_box();
-        let min_x = bb.min_x().floor() as i32;
-        let max_x = bb.max_x().ceil() as i32;
-        let min_y = bb.min_y().floor() as i32;
-        let max_y = (bb.min_y() + 0.001).ceil() as i32;
-        let min_z = bb.min_z().floor() as i32;
-        let max_z = bb.max_z().ceil() as i32;
-
-        let mut in_water = false;
-        let mut water_level = f64::MIN;
-        for x in min_x..max_x {
-            for y in min_y..max_y {
-                for z in min_z..max_z {
-                    let pos = BlockPos::new(x, y, z);
-                    let fluid = world
-                        .get_block_state_with_local_holder_cache(pos, chunk_cache)
-                        .get_fluid_state();
-                    if !fluid.is_water() {
-                        continue;
-                    }
-                    let fluid_top = f64::from(y) + f64::from(fluid.own_height());
-                    water_level = water_level.max(fluid_top);
-                    in_water |= bb.min_y() < fluid_top;
-                }
-            }
-        }
-        self.boat_state().lock().water_level = water_level;
-        in_water
+    fn check_boat_in_water(&self, world: &World) -> bool {
+        let mut chunk_cache = LocalFullChunkHolderCache::new();
+        check_boat_in_water_cached(self, world, &mut chunk_cache)
     }
 
     /// Vanilla `getUnderWaterLocation`.
-    fn underwater_location(
-        &self,
-        world: &World,
-        chunk_cache: &mut LocalFullChunkHolderCache,
-    ) -> Option<BoatLocation> {
-        let bb = self.bounding_box();
-        let top_y = bb.max_y() + 0.001;
-        let min_x = bb.min_x().floor() as i32;
-        let max_x = bb.max_x().ceil() as i32;
-        let min_y = bb.max_y().floor() as i32;
-        let max_y = top_y.ceil() as i32;
-        let min_z = bb.min_z().floor() as i32;
-        let max_z = bb.max_z().ceil() as i32;
-
-        let mut still_water = false;
-        for x in min_x..max_x {
-            for y in min_y..max_y {
-                for z in min_z..max_z {
-                    let pos = BlockPos::new(x, y, z);
-                    let fluid = world
-                        .get_block_state_with_local_holder_cache(pos, chunk_cache)
-                        .get_fluid_state();
-                    if !fluid.is_water() {
-                        continue;
-                    }
-                    if top_y < f64::from(y) + f64::from(fluid.own_height()) {
-                        if !fluid.is_source() {
-                            return Some(BoatLocation::UnderFlowingWater);
-                        }
-                        still_water = true;
-                    }
-                }
-            }
-        }
-        still_water.then_some(BoatLocation::UnderWater)
+    fn underwater_location(&self, world: &World) -> Option<BoatLocation> {
+        let mut chunk_cache = LocalFullChunkHolderCache::new();
+        underwater_location_cached(self, world, &mut chunk_cache)
     }
 
     /// Vanilla `getWaterHeightBelow`: the water surface the boat would land on.
@@ -440,56 +378,9 @@ pub trait AbstractBoat: VehicleEntity {
     /// Vanilla intersects each block's exact collision shape with the thin
     /// ground box; Steel approximates that with a vertical overlap test, which
     /// is identical for full blocks (the common case under a boat).
-    fn nearby_slipperiness(
-        &self,
-        world: &World,
-        chunk_cache: &mut LocalFullChunkHolderCache,
-    ) -> f32 {
-        let bb = self.bounding_box();
-        let ground_min_y = bb.min_y() - 0.001;
-        let min_x = bb.min_x().floor() as i32 - 1;
-        let max_x = bb.max_x().ceil() as i32 + 1;
-        let min_y = ground_min_y.floor() as i32 - 1;
-        let max_y = bb.min_y().ceil() as i32 + 1;
-        let min_z = bb.min_z().floor() as i32 - 1;
-        let max_z = bb.max_z().ceil() as i32 + 1;
-
-        let mut total = 0.0_f32;
-        let mut count = 0_u32;
-        for x in min_x..max_x {
-            for z in min_z..max_z {
-                let edge_count = i32::from(x != min_x && x != max_x - 1)
-                    + i32::from(z != min_z && z != max_z - 1);
-                if edge_count == 2 {
-                    continue;
-                }
-                for y in min_y..max_y {
-                    if edge_count > 0 && (y == min_y || y == max_y - 1) {
-                        continue;
-                    }
-                    let block_top = f64::from(y) + 1.0;
-                    // Only blocks that actually reach the ground box count.
-                    if block_top < ground_min_y || f64::from(y) > bb.min_y() {
-                        continue;
-                    }
-                    let pos = BlockPos::new(x, y, z);
-                    let state = world.get_block_state_with_local_holder_cache(pos, chunk_cache);
-                    if state.is_air() || state.get_block() == &vanilla_blocks::LILY_PAD {
-                        continue;
-                    }
-                    if state.get_collision_shape_at(pos).is_empty() {
-                        continue;
-                    }
-                    total += state.get_block().config.friction;
-                    count += 1;
-                }
-            }
-        }
-        if count == 0 {
-            0.0
-        } else {
-            total / count as f32
-        }
+    fn nearby_slipperiness(&self, world: &World) -> f32 {
+        let mut chunk_cache = LocalFullChunkHolderCache::new();
+        nearby_slipperiness_cached(self, world, &mut chunk_cache)
     }
 
     /// Vanilla `updateVelocity`: buoyancy, drag and gravity per location.
@@ -741,6 +632,130 @@ pub trait AbstractBoat: VehicleEntity {
             .iter()
             .find_map(|(_, item)| (&item.key == key).then_some(item))
             .unwrap_or(&*vanilla_items::OAK_BOAT)
+    }
+}
+
+fn check_boat_in_water_cached<T: AbstractBoat + ?Sized>(
+    boat: &T,
+    world: &World,
+    chunk_cache: &mut LocalFullChunkHolderCache,
+) -> bool {
+    let bb = boat.bounding_box();
+    let min_x = bb.min_x().floor() as i32;
+    let max_x = bb.max_x().ceil() as i32;
+    let min_y = bb.min_y().floor() as i32;
+    let max_y = (bb.min_y() + 0.001).ceil() as i32;
+    let min_z = bb.min_z().floor() as i32;
+    let max_z = bb.max_z().ceil() as i32;
+
+    let mut in_water = false;
+    let mut water_level = f64::MIN;
+    for x in min_x..max_x {
+        for y in min_y..max_y {
+            for z in min_z..max_z {
+                let pos = BlockPos::new(x, y, z);
+                let fluid = world
+                    .get_block_state_with_local_holder_cache(pos, chunk_cache)
+                    .get_fluid_state();
+                if !fluid.is_water() {
+                    continue;
+                }
+                let fluid_top = f64::from(y) + f64::from(fluid.own_height());
+                water_level = water_level.max(fluid_top);
+                in_water |= bb.min_y() < fluid_top;
+            }
+        }
+    }
+    boat.boat_state().lock().water_level = water_level;
+    in_water
+}
+
+fn underwater_location_cached<T: AbstractBoat + ?Sized>(
+    boat: &T,
+    world: &World,
+    chunk_cache: &mut LocalFullChunkHolderCache,
+) -> Option<BoatLocation> {
+    let bb = boat.bounding_box();
+    let top_y = bb.max_y() + 0.001;
+    let min_x = bb.min_x().floor() as i32;
+    let max_x = bb.max_x().ceil() as i32;
+    let min_y = bb.max_y().floor() as i32;
+    let max_y = top_y.ceil() as i32;
+    let min_z = bb.min_z().floor() as i32;
+    let max_z = bb.max_z().ceil() as i32;
+
+    let mut still_water = false;
+    for x in min_x..max_x {
+        for y in min_y..max_y {
+            for z in min_z..max_z {
+                let pos = BlockPos::new(x, y, z);
+                let fluid = world
+                    .get_block_state_with_local_holder_cache(pos, chunk_cache)
+                    .get_fluid_state();
+                if !fluid.is_water() {
+                    continue;
+                }
+                if top_y < f64::from(y) + f64::from(fluid.own_height()) {
+                    if !fluid.is_source() {
+                        return Some(BoatLocation::UnderFlowingWater);
+                    }
+                    still_water = true;
+                }
+            }
+        }
+    }
+    still_water.then_some(BoatLocation::UnderWater)
+}
+
+fn nearby_slipperiness_cached<T: AbstractBoat + ?Sized>(
+    boat: &T,
+    world: &World,
+    chunk_cache: &mut LocalFullChunkHolderCache,
+) -> f32 {
+    let bb = boat.bounding_box();
+    let ground_min_y = bb.min_y() - 0.001;
+    let min_x = bb.min_x().floor() as i32 - 1;
+    let max_x = bb.max_x().ceil() as i32 + 1;
+    let min_y = ground_min_y.floor() as i32 - 1;
+    let max_y = bb.min_y().ceil() as i32 + 1;
+    let min_z = bb.min_z().floor() as i32 - 1;
+    let max_z = bb.max_z().ceil() as i32 + 1;
+
+    let mut total = 0.0_f32;
+    let mut count = 0_u32;
+    for x in min_x..max_x {
+        for z in min_z..max_z {
+            let edge_count = i32::from(x != min_x && x != max_x - 1)
+                + i32::from(z != min_z && z != max_z - 1);
+            if edge_count == 2 {
+                continue;
+            }
+            for y in min_y..max_y {
+                if edge_count > 0 && (y == min_y || y == max_y - 1) {
+                    continue;
+                }
+                let block_top = f64::from(y) + 1.0;
+                // Only blocks that actually reach the ground box count.
+                if block_top < ground_min_y || f64::from(y) > bb.min_y() {
+                    continue;
+                }
+                let pos = BlockPos::new(x, y, z);
+                let state = world.get_block_state_with_local_holder_cache(pos, chunk_cache);
+                if state.is_air() || state.get_block() == &vanilla_blocks::LILY_PAD {
+                    continue;
+                }
+                if state.get_collision_shape_at(pos).is_empty() {
+                    continue;
+                }
+                total += state.get_block().config.friction;
+                count += 1;
+            }
+        }
+    }
+    if count == 0 {
+        0.0
+    } else {
+        total / count as f32
     }
 }
 

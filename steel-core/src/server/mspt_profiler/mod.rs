@@ -621,27 +621,31 @@ impl MsptProfiler {
         let uptime_secs = state.started_at.elapsed().as_secs_f64();
 
         let mut tick_samples: Vec<u64> = state.recent_tick_nanos.iter().copied().collect();
-        let (avg_tick_ms, median_tick_ms, p95_tick_ms, p99_tick_ms) = if tick_samples.is_empty() {
-            (0.0, 0.0, 0.0, 0.0)
-        } else {
-            let sum: u64 = tick_samples.iter().copied().sum();
-            let avg = (sum as f64 / tick_samples.len() as f64) / NANOS_PER_MS;
-            tick_samples.sort_unstable();
-            let median = percentile_ms(&tick_samples, 50);
-            let p95 = percentile_ms(&tick_samples, 95);
-            let p99 = percentile_ms(&tick_samples, 99);
-            (avg, median, p95, p99)
-        };
+        let (avg_tick_ms, median_tick_ms, p95_tick_ms, p99_tick_ms, estimated_tps) =
+            if tick_samples.is_empty() {
+                (0.0, 0.0, 0.0, 0.0, 20.0)
+            } else {
+                let sum: u64 = tick_samples.iter().copied().sum();
+                let avg = (sum as f64 / tick_samples.len() as f64) / NANOS_PER_MS;
+                let target_nanos = (TARGET_TICK_MS * NANOS_PER_MS) as u64;
+                let effective_sum_nanos: u128 = tick_samples
+                    .iter()
+                    .copied()
+                    .map(|ns| u128::from(ns.max(target_nanos)))
+                    .sum();
+                let effective_secs = effective_sum_nanos as f64 / 1_000_000_000.0;
+                let est_tps = (tick_samples.len() as f64 / effective_secs).min(20.0);
+                tick_samples.sort_unstable();
+                let median = percentile_ms(&tick_samples, 50);
+                let p95 = percentile_ms(&tick_samples, 95);
+                let p99 = percentile_ms(&tick_samples, 99);
+                (avg, median, p95, p99, est_tps)
+            };
         let max_tick_ms = state.max_tick_nanos as f64 / NANOS_PER_MS;
         let overall_avg_tick_ms = if sampled_ticks > 0 {
             (state.total_tick_nanos as f64 / divisor_ticks) / NANOS_PER_MS
         } else {
             avg_tick_ms
-        };
-        let estimated_tps = if avg_tick_ms <= TARGET_TICK_MS {
-            20.0
-        } else {
-            (1000.0 / avg_tick_ms).min(20.0)
         };
 
         let mut entries = Vec::with_capacity(state.entries.len());

@@ -473,13 +473,34 @@ fn msptcheck_command_pagination_sort_and_clipboard_export() {
     assert!(!server.mspt_profiler.is_enabled());
     run_command_for_source(&server, source.clone(), "msptcheck on");
     assert!(server.mspt_profiler.is_enabled());
-    run_command_for_source(&server, source, "msptcheck reset");
+    run_command_for_source(&server, source.clone(), "msptcheck reset");
     assert_eq!(
         server
             .mspt_profiler
             .snapshot(MsptSortBy::Avg, 10)
             .sampled_ticks,
         0
+    );
+
+    // `/mspt` reports live MSPT & TPS from `TickRateManager`.
+    {
+        let mut manager = server.tick_rate_manager.write();
+        for _ in 0..20 {
+            manager.record_tick_time(8_250_000);
+        }
+    }
+    packets.lock().clear();
+    run_command_for_source(&server, source, "mspt");
+    let mspt_comp = decode_last_system_chat(&packets);
+    let mut mspt_text = String::new();
+    flatten_plain_text(&mspt_comp, &mut mspt_text);
+    assert!(
+        mspt_text.contains("Current MSPT: 8.25ms"),
+        "mspt output missing current MSPT: {mspt_text}"
+    );
+    assert!(
+        mspt_text.contains("TPS (5s / 1m / 5m / 15m): 20.0"),
+        "mspt output missing TPS: {mspt_text}"
     );
 }
 

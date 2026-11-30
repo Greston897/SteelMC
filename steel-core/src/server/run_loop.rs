@@ -391,15 +391,16 @@ impl Server {
                 );
             }
 
-            let tick_duration_nanos = tick_start.elapsed().as_nanos() as u64;
-            let tick_duration = Duration::from_nanos(tick_duration_nanos);
+            let tick_end = Instant::now();
+            let tick_duration = tick_end.saturating_duration_since(tick_start);
+            let tick_duration_nanos = tick_duration.as_nanos() as u64;
             self.mspt_profiler.record_tick_total(tick_duration);
             // Track overload state without skipping ticks; subsystems defer
             // non-critical work when the server is overloaded.
             // Lightest + critical always runs (player packets, movement, saves
             // are outside this guard). Tier=Deferred work is deferred on any
             // overload tick, Tier=Important after 3 consecutive overloads.
-            overload_guard.tick(Instant::now(), tick_duration.max(behind_duration));
+            overload_guard.tick(tick_end, tick_duration.max(behind_duration));
             self.is_overloaded
                 .store(overload_guard.is_overloaded(), Ordering::Relaxed);
             self.overload_tick_count
@@ -439,7 +440,7 @@ impl Server {
                 }
             }
             let tab_list_tick_stats =
-                self.record_tick_and_capture_tab_stats(tick_count, tick_duration_nanos);
+                self.record_tick_and_capture_tab_stats(tick_count, tick_duration_nanos, tick_end);
 
             // Vanilla `MinecraftServer.tickServer` -> `sampleDebug`: a client
             // that opened the debug chart asked for tick samples through
@@ -485,9 +486,10 @@ impl Server {
         &self,
         tick_count: u64,
         tick_duration_nanos: u64,
+        recorded_at: Instant,
     ) -> Option<TabListTickStats> {
         let mut tick_manager = self.tick_rate_manager.write();
-        tick_manager.record_tick_time(tick_duration_nanos);
+        tick_manager.record_tick_time_at(tick_duration_nanos, recorded_at);
         tick_count
             .is_multiple_of(TAB_LIST_UPDATE_INTERVAL)
             .then(|| TabListTickStats::capture(&tick_manager))
