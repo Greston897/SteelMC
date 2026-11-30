@@ -168,6 +168,7 @@ fn track_entity_for_player(tracker: &EntityTracker, entity: &SharedEntity, playe
         registered_chunk: ChunkPos::from_entity_pos(pos),
         seen_count: AtomicU32::new(seen_by.len() as u32),
         seen_by: SyncRwLock::new(seen_by),
+        ear_sleeping: entity.base().ear_sleeping_flag(),
     };
     assert!(
         tracker
