@@ -568,6 +568,9 @@ pub trait LivingEntity: Entity {
     fn set_last_hurt_by_player(&self, player_uuid: Uuid, time_to_remember: i32) {
         self.living_base()
             .set_last_hurt_by_player(player_uuid, time_to_remember);
+        if time_to_remember > 0 {
+            self.base().set_ear_sleeping(false);
+        }
     }
 
     /// Returns the remaining hurt-cooldown ticks (vanilla `Entity.invulnerableTime`).
@@ -584,6 +587,9 @@ pub trait LivingEntity: Entity {
     fn set_last_hurt_by_player_memory_time(&self, time_to_remember: i32) {
         self.living_base()
             .set_last_hurt_by_player_memory_time(time_to_remember);
+        if time_to_remember > 0 {
+            self.base().set_ear_sleeping(false);
+        }
     }
 
     /// Returns ticks remaining that this entity will remember the player who last hurt it.
@@ -661,6 +667,7 @@ pub trait LivingEntity: Entity {
         if entity.as_player().is_some() {
             self.living_base()
                 .set_last_hurt_by_player_entity(entity, 100);
+            self.base().set_ear_sleeping(false);
         }
     }
 
@@ -744,6 +751,7 @@ pub trait LivingEntity: Entity {
         }
 
         self.set_no_action_time(0);
+        self.base().set_ear_sleeping(false);
 
         let mut damage = amount;
         if damage < 0.0 {

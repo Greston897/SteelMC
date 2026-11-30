@@ -479,10 +479,8 @@ impl ChunkSender {
     ) -> Vec<PreparedChunk> {
         let mut candidates: Vec<ChunkPos> = self.pending_chunks.iter().copied().collect();
 
-        let lead_len_sq = predictive_lead_chunks.0.mul_add(
-            predictive_lead_chunks.0,
-            predictive_lead_chunks.1 * predictive_lead_chunks.1,
-        );
+        let lead_len_sq = predictive_lead_chunks.0 * predictive_lead_chunks.0
+            + predictive_lead_chunks.1 * predictive_lead_chunks.1;
         if lead_len_sq > 0.04 {
             candidates.sort_by_key(|pos| {
                 Self::predictive_chunk_sort_key(*pos, player_chunk_pos, predictive_lead_chunks)
@@ -537,7 +535,7 @@ impl ChunkSender {
         }
         let pdx = f64::from(pos.0.x - player_chunk_pos.0.x) - lead_chunks.0;
         let pdz = f64::from(pos.0.y - player_chunk_pos.0.y) - lead_chunks.1;
-        let pred_dist_sq = pdx.mul_add(pdx, pdz * pdz);
+        let pred_dist_sq = pdx * pdx + pdz * pdz;
         // Scale by 16 for deterministic fixed-point integer ordering.
         let weighted = (pred_dist_sq * 16.0).clamp(0.0, u64::MAX as f64) as u64;
         (1, weighted)

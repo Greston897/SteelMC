@@ -531,7 +531,7 @@ impl EntityTracker {
         let full_sweep = self
             .sweep_counter
             .fetch_add(1, Ordering::Relaxed)
-            .is_multiple_of(64);
+            .is_multiple_of(256);
         let mut scratch = mem::take(&mut *self.scratch.lock());
         scratch.clear();
         let SendChangesScratch {

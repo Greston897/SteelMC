@@ -272,6 +272,8 @@ struct EffectiveParams {
     dab_start_sq: f64,
     dab_max_freq: u64,
     corridor_radius_sq: f64,
+    sleeping_chunk_skip_sq: f64,
+    sleeping_chunk_corridor_sq: f64,
     active_chunk_radius_blocks_sq: f64,
     active_chunk_corridor_radius_sq: f64,
     distant_chunk_interval: u64,
@@ -340,9 +342,16 @@ impl EffectiveParams {
         } else {
             corridor_radius.max(32.0)
         };
+        // Half-chunk diagonal is sqrt(8^2 + 8^2) = 11.314 < 12.0 blocks, so any entity
+        // inside a chunk whose center exceeds `radius + 12.0` is mathematically guaranteed
+        // to be outside `radius` of every player anchor and predictive corridor.
+        let sleeping_chunk_skip = max_entity_range.max(dab_start) + 12.0;
+        let sleeping_chunk_corridor = corridor_radius + 12.0;
         let max_influence_radius = max_entity_range
             .max(active_chunk_radius_blocks)
             .max(active_chunk_corridor_radius)
+            .max(sleeping_chunk_skip)
+            .max(sleeping_chunk_corridor)
             + 16.0;
 
         Self {
@@ -354,6 +363,8 @@ impl EffectiveParams {
             dab_start_sq: dab_start * dab_start,
             dab_max_freq,
             corridor_radius_sq: corridor_radius * corridor_radius,
+            sleeping_chunk_skip_sq: sleeping_chunk_skip * sleeping_chunk_skip,
+            sleeping_chunk_corridor_sq: sleeping_chunk_corridor * sleeping_chunk_corridor,
             active_chunk_radius_blocks_sq: active_chunk_radius_blocks * active_chunk_radius_blocks,
             active_chunk_corridor_radius_sq: active_chunk_corridor_radius
                 * active_chunk_corridor_radius,
@@ -652,6 +663,30 @@ impl WorldActivationSnapshot {
         }
         let phase = chunk_phase_hash(chunk_pos);
         tick_count.wrapping_add(phase).is_multiple_of(interval)
+    }
+
+    /// Fast lock-free pre-check for entities that were already EAR-sleeping on the previous tick.
+    ///
+    /// Returns `true` only when the entity's entire chunk is mathematically guaranteed to lie
+    /// outside every activation radius and predictive wake-up corridor and this tick is not
+    /// the entity's periodic housekeeping tick, avoiding `EntityBase` / `LivingEntityBase` locks.
+    #[inline]
+    #[must_use]
+    pub(crate) fn can_skip_sleeping_entity_chunk(
+        &self,
+        chunk_pos: ChunkPos,
+        entity_id: i32,
+        tick_count: u64,
+    ) -> bool {
+        let phased_tick = tick_count.wrapping_add(u64::from(entity_id.cast_unsigned()));
+        if phased_tick.is_multiple_of(self.params.inactive_interval) {
+            return false;
+        }
+        let center_x = f64::from(chunk_pos.0.x * 16 + 8);
+        let center_z = f64::from(chunk_pos.0.y * 16 + 8);
+        let (direct_sq, moving_seg_sq) = self.query_distances(center_x, center_z);
+        direct_sq > self.params.sleeping_chunk_skip_sq
+            && moving_seg_sq > self.params.sleeping_chunk_corridor_sq
     }
 
     /// Computes the EAR/DAB/Predictive tick decision for an entity on `tick_count`.
@@ -977,5 +1012,42 @@ mod tests {
             assert!(is_dab_ai_skipped());
         }
         assert!(!is_dab_ai_skipped());
+    }
+
+    #[test]
+    fn sleeping_chunk_fast_path_wakes_on_predictive_corridor_and_housekeeping_tick() {
+        let cfg = PerformanceConfig::default();
+        let stationary = PlayerAnchor {
+            entity_id: 1,
+            x: 0.0,
+            y: 65.0,
+            z: 8.0,
+            pred_x: 0.0,
+            pred_z: 8.0,
+            is_moving: false,
+            is_spectator: false,
+            chunk_lead_xz: (0.0, 0.0),
+        };
+        let snap_still = WorldActivationSnapshot::from_anchors(vec![stationary], cfg);
+        let interval = snap_still.params.inactive_interval;
+
+        // Nearby chunk (center x=24, dist=24 <= max_range+12=40) must never skip.
+        assert!(!snap_still.can_skip_sleeping_entity_chunk(ChunkPos::new(1, 0), 7, 1));
+        // Distant chunk (center x=56, dist=56 > 40) skips on non-housekeeping ticks.
+        assert!(snap_still.can_skip_sleeping_entity_chunk(ChunkPos::new(3, 0), 7, 1));
+        // On the entity's periodic housekeeping tick, it must wake to run despawn checks.
+        let wake_tick = interval - 7;
+        assert!(!snap_still.can_skip_sleeping_entity_chunk(ChunkPos::new(3, 0), 7, wake_tick));
+
+        // Once the player starts moving east toward chunk (3, 0), the predictive corridor
+        // immediately disables the sleeping skip so mobs warm up before arrival.
+        let moving = PlayerAnchor {
+            pred_x: 42.0,
+            is_moving: true,
+            chunk_lead_xz: (2.6, 0.0),
+            ..stationary
+        };
+        let snap_moving = WorldActivationSnapshot::from_anchors(vec![moving], cfg);
+        assert!(!snap_moving.can_skip_sleeping_entity_chunk(ChunkPos::new(3, 0), 7, 1));
     }
 }

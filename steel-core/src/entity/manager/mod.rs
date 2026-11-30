@@ -2020,6 +2020,14 @@ impl WorldEntityManager {
                 {
                     continue;
                 }
+                if let Some(snap) = activation_active
+                    && entry.entity.base().is_ear_sleeping()
+                    && !entry.entity.has_passengers()
+                    && !entry.entity.is_passenger()
+                    && snap.can_skip_sleeping_entity_chunk(entry.chunk, *entity_id, tick_count_u64)
+                {
+                    continue;
+                }
                 let decision = match activation_active {
                     Some(snap) => snap.entity_tick_decision(entry.entity.as_ref(), tick_count_u64),
                     None => EntityTickDecision::Full,

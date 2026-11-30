@@ -776,6 +776,8 @@ impl MobEffectAddResult {
 /// checks such as client respawn requests.
 pub struct LivingEntityBase {
     state: SyncMutex<LivingEntityState>,
+    /// Lock-free mirror of `state.last_hurt_by_player_memory_time > 0`.
+    has_recent_player_hurt: AtomicBool,
     attributes: SyncMutex<AttributeMap>,
     active_mob_effects: SyncMutex<FxHashMap<MobEffectRef, ActiveMobEffect>>,
     /// Lock-free mirror of `!active_mob_effects.is_empty()`.
@@ -840,6 +842,7 @@ impl LivingEntityBase {
 
         Self {
             state: SyncMutex::new(LivingEntityState::new(speed)),
+            has_recent_player_hurt: AtomicBool::new(false),
             attributes: SyncMutex::new(attributes),
             active_mob_effects: SyncMutex::new(FxHashMap::default()),
             has_active_mob_effects: AtomicBool::new(false),
@@ -1851,11 +1854,16 @@ impl LivingEntityBase {
         state.last_hurt_by_player = Some(player_uuid);
         state.last_hurt_by_player_entity = None;
         state.last_hurt_by_player_memory_time = time_to_remember;
+        self.has_recent_player_hurt
+            .store(time_to_remember > 0, Ordering::Release);
     }
 
     /// Sets the remaining memory time without touching the remembered player.
     pub fn set_last_hurt_by_player_memory_time(&self, time_to_remember: i32) {
-        self.state.lock().last_hurt_by_player_memory_time = time_to_remember;
+        let mut state = self.state.lock();
+        state.last_hurt_by_player_memory_time = time_to_remember;
+        self.has_recent_player_hurt
+            .store(time_to_remember > 0, Ordering::Release);
     }
 
     /// Remembers the live player independently of which world it occupies.
@@ -1869,6 +1877,8 @@ impl LivingEntityBase {
         state.last_hurt_by_player = Some(uuid);
         state.last_hurt_by_player_entity = Some(Arc::downgrade(player));
         state.last_hurt_by_player_memory_time = time_to_remember;
+        self.has_recent_player_hurt
+            .store(time_to_remember > 0, Ordering::Release);
     }
 
     /// Resolves cached kill credit before falling back to the saved UUID.
@@ -1948,9 +1958,15 @@ impl LivingEntityBase {
         let mut state = self.state.lock();
         if state.last_hurt_by_player_memory_time > 0 {
             state.last_hurt_by_player_memory_time -= 1;
+            if state.last_hurt_by_player_memory_time == 0 {
+                self.has_recent_player_hurt.store(false, Ordering::Release);
+            }
         } else {
             state.last_hurt_by_player = None;
             state.last_hurt_by_player_entity = None;
+            if self.has_recent_player_hurt.load(Ordering::Relaxed) {
+                self.has_recent_player_hurt.store(false, Ordering::Release);
+            }
         }
     }
 
@@ -1958,7 +1974,7 @@ impl LivingEntityBase {
     #[inline]
     #[must_use]
     pub fn has_recent_player_hurt(&self) -> bool {
-        self.state.lock().last_hurt_by_player_memory_time > 0
+        self.has_recent_player_hurt.load(Ordering::Acquire)
     }
 
     /// Runs vanilla end-of-`baseTick` living timers and combat-memory cleanup under one lock.
@@ -1970,9 +1986,15 @@ impl LivingEntityBase {
             }
             if state.last_hurt_by_player_memory_time > 0 {
                 state.last_hurt_by_player_memory_time -= 1;
+                if state.last_hurt_by_player_memory_time == 0 {
+                    self.has_recent_player_hurt.store(false, Ordering::Release);
+                }
             } else {
                 state.last_hurt_by_player = None;
                 state.last_hurt_by_player_entity = None;
+                if self.has_recent_player_hurt.load(Ordering::Relaxed) {
+                    self.has_recent_player_hurt.store(false, Ordering::Release);
+                }
             }
             if state.last_hurt_mob.is_none() && state.last_hurt_by_mob.is_none() {
                 return;

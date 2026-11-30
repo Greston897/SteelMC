@@ -611,7 +611,9 @@ impl EntityBase {
     /// Records whether this entity was skipped by smart proximity activation (EAR).
     #[inline]
     pub fn set_ear_sleeping(&self, sleeping: bool) {
-        self.ear_sleeping.store(sleeping, Ordering::Relaxed);
+        if self.ear_sleeping.load(Ordering::Relaxed) != sleeping {
+            self.ear_sleeping.store(sleeping, Ordering::Relaxed);
+        }
     }
 
     /// Returns whether this entity was skipped by smart proximity activation on the last tick.
@@ -1498,7 +1500,7 @@ impl EntityBase {
 
     fn set_position_local_unchecked(&self, pos: DVec3) {
         require_finite_position(pos, "position");
-        {
+        let moved = {
             let mut state = self.state.lock();
             let old = state.position;
             state.position = pos;
@@ -1508,6 +1510,10 @@ impl EntityBase {
             {
                 state.in_block_state = None;
             }
+            old != pos
+        };
+        if moved {
+            self.set_ear_sleeping(false);
         }
     }
 
@@ -1621,6 +1627,9 @@ impl EntityBase {
     pub fn set_velocity(&self, velocity: DVec3) {
         if velocity.is_finite() {
             self.state.lock().velocity = velocity;
+            if velocity.length_squared() > 0.0025 {
+                self.set_ear_sleeping(false);
+            }
         }
     }
 
