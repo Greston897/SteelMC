@@ -357,7 +357,9 @@ mod tests {
                 title: TextComponent::plain("Title"),
                 description: TextComponent::plain("Desc"),
                 icon: ItemStackTemplate::new(&vanilla_items::DIAMOND),
-                background: Some(Identifier::vanilla_static("gui/advancements/backgrounds/stone")),
+                background: Some(Identifier::vanilla_static(
+                    "gui/advancements/backgrounds/stone",
+                )),
                 frame_type: AdvancementType::Challenge,
                 show_toast: true,
                 announce_chat: true,

@@ -150,7 +150,9 @@ mod tests {
             title: TextComponent::plain("Root"),
             description: TextComponent::plain("Start"),
             icon: ItemStackTemplate::new(&vanilla_items::GRASS_BLOCK),
-            background: Some(Identifier::vanilla_static("gui/advancements/backgrounds/stone")),
+            background: Some(Identifier::vanilla_static(
+                "gui/advancements/backgrounds/stone",
+            )),
             frame_type: AdvancementType::Goal,
             show_toast: true,
             announce_chat: false,

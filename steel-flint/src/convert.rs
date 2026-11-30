@@ -96,7 +96,7 @@ mod tests {
     use rustc_hash::FxHashMap;
     use steel_core::world::ClipHitResult;
     use steel_registry::blocks::properties::Direction;
-    use steel_registry::{REGISTRY, RegistryExt as _, init_vanilla_registry, vanilla_blocks};
+    use steel_registry::{REGISTRY, init_vanilla_registry, vanilla_blocks};
     use steel_utils::{BlockPos, Identifier};
 
     use super::*;

@@ -667,11 +667,12 @@ mod tests {
             BlockInteraction::Trigger,
         );
 
+        static NETHER_BURN_TAG: Identifier = BlockTag::INFINIBURN_NETHER;
         let wind = SimpleExplosionDamageCalculator::new(
             true,
             false,
             Some(1.22),
-            Some(&BlockTag::INFINIBURN_NETHER),
+            Some(&NETHER_BURN_TAG),
         );
         assert!(!wind.should_damage_entity(&explosion, grounded.as_ref()));
         assert_eq!(wind.knockback_multiplier(grounded.as_ref()), 1.22);
