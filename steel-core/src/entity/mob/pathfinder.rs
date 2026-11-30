@@ -12,7 +12,7 @@ use crate::entity::ai::navigation::{
     NavigationPathRequest, NavigationRecomputeRequest, NavigationTickContext,
 };
 use crate::entity::ai::path::Path;
-use crate::entity::ai::walk::MobPathSettings;
+use crate::entity::ai::walk::{MobPathSettings, WalkNodeEvaluator};
 use crate::entity::{Entity, LivingEntity, SharedEntity};
 use crate::physics::WorldCollisionProvider;
 use crate::world::{LevelReader, World};
@@ -398,21 +398,18 @@ pub trait PathfinderMob: Mob {
         };
 
         world.with_pathfinding_scratch(settings, |path_type_cache, evaluator| {
-            self.mob_base()
-                .navigation()
-                .lock()
-                .create_path_with_cache(
-                    evaluator,
-                    world.as_ref(),
-                    path_type_cache,
-                    &mut collision,
-                    NavigationPathRequest {
-                        mob_position,
-                        targets,
-                        max_path_length,
-                        reach_range,
-                    },
-                )
+            self.mob_base().navigation().lock().create_path_with_cache(
+                evaluator,
+                world.as_ref(),
+                path_type_cache,
+                &mut collision,
+                NavigationPathRequest {
+                    mob_position,
+                    targets,
+                    max_path_length,
+                    reach_range,
+                },
+            )
         })
     }
 }

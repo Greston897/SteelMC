@@ -381,9 +381,12 @@ impl World {
         {
             return state.get_static_collision_shape();
         }
-        BLOCK_BEHAVIORS
-            .get_behavior(block)
-            .get_collision_shape(state, self, pos, BlockCollisionContext::empty())
+        BLOCK_BEHAVIORS.get_behavior(block).get_collision_shape(
+            state,
+            self,
+            pos,
+            BlockCollisionContext::empty(),
+        )
     }
 
     /// Updates all neighbors of the given position about a block change.
