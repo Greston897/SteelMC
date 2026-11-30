@@ -186,7 +186,14 @@ impl ChunkGenerationTask {
                      loading level before its neighbors can be scheduled",
                 )
         });
-        Self::finish_new(pos, target_status, chunk_map, thread_pool, cancel_token, cache)
+        Self::finish_new(
+            pos,
+            target_status,
+            chunk_map,
+            thread_pool,
+            cancel_token,
+            cache,
+        )
     }
 
     /// Creates a new generation task while sharing a batch-local `ChunkPos -> Arc<ChunkHolder>`
@@ -221,7 +228,14 @@ impl ChunkGenerationTask {
             holder_cache.insert(neighbor_pos, Arc::clone(&holder));
             holder
         });
-        Self::finish_new(pos, target_status, chunk_map, thread_pool, cancel_token, cache)
+        Self::finish_new(
+            pos,
+            target_status,
+            chunk_map,
+            thread_pool,
+            cancel_token,
+            cache,
+        )
     }
 
     fn finish_new(

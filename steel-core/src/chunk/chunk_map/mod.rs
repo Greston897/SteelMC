@@ -1536,7 +1536,7 @@ impl ChunkMap {
                     FxBuildHasher,
                 );
                 for (holder, _) in &holders_to_schedule {
-                    holder_cache.insert(holder.pos, Arc::clone(holder));
+                    holder_cache.insert(holder.get_pos(), Arc::clone(holder));
                 }
                 let mut newly_scheduled = Vec::with_capacity(holders_to_schedule.len());
                 for (holder, level) in &holders_to_schedule {
@@ -1554,7 +1554,8 @@ impl ChunkMap {
                 if !newly_scheduled.is_empty() {
                     let mut pending = self.pending_generation_tasks.lock();
                     pending.extend(newly_scheduled);
-                    self.has_pending_generation_tasks.store(true, Ordering::Release);
+                    self.has_pending_generation_tasks
+                        .store(true, Ordering::Release);
                 }
             } else {
                 timings.scheduled_count = holders_to_schedule

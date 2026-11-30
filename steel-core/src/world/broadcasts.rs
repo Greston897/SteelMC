@@ -375,10 +375,11 @@ impl World {
             return;
         }
         let mut recipient_ids = SmallVec::<[i32; 8]>::new();
-        if !self
-            .entity_tracker
-            .collect_tracking_player_ids_except(entity_id, exclude, &mut recipient_ids)
-        {
+        if !self.entity_tracker.collect_tracking_player_ids_except(
+            entity_id,
+            exclude,
+            &mut recipient_ids,
+        ) {
             return;
         }
         let Ok(encoded) =
@@ -426,10 +427,11 @@ impl World {
             return;
         }
         let mut recipient_ids = SmallVec::<[i32; 8]>::new();
-        if !self
-            .entity_tracker
-            .collect_tracking_player_ids_except(entity_id, exclude, &mut recipient_ids)
-        {
+        if !self.entity_tracker.collect_tracking_player_ids_except(
+            entity_id,
+            exclude,
+            &mut recipient_ids,
+        ) {
             return;
         }
         let Some(encoded) = self.encode_movement_sync_packet(packet) else {
@@ -449,10 +451,11 @@ impl World {
             return;
         }
         let mut recipient_ids = SmallVec::<[i32; 8]>::new();
-        if !self
-            .entity_tracker
-            .collect_tracking_player_ids_except(entity_id, exclude, &mut recipient_ids)
-        {
+        if !self.entity_tracker.collect_tracking_player_ids_except(
+            entity_id,
+            exclude,
+            &mut recipient_ids,
+        ) {
             return;
         }
         self.send_encoded_to_player_ids_direct(&recipient_ids, packet);

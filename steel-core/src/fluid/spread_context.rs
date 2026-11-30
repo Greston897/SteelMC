@@ -92,7 +92,8 @@ impl<'a> SpreadContext<'a> {
     /// Reads a block state at a different Y level than `origin`, reusing the local chunk cache.
     #[must_use]
     pub(super) fn get_block_state_vertical(&mut self, pos: BlockPos) -> BlockStateId {
-        self.world.get_block_state_with_local_holder_cache(pos, &mut self.chunk_cache)
+        self.world
+            .get_block_state_with_local_holder_cache(pos, &mut self.chunk_cache)
     }
 
     const fn grid_index(&self, pos: BlockPos) -> Option<usize> {

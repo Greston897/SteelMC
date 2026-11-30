@@ -383,7 +383,8 @@ mod tests {
         };
 
         let mut encoded = Vec::new();
-        adv.write(&mut encoded).expect("advancement with display encodes");
+        adv.write(&mut encoded)
+            .expect("advancement with display encodes");
 
         let mut cursor = Cursor::new(encoded.as_slice());
         let (id, has_display, telemetry) = decode_vanilla_26_3_advancement_holder(&mut cursor);
@@ -409,7 +410,8 @@ mod tests {
         };
 
         let mut encoded = Vec::new();
-        adv.write(&mut encoded).expect("displayless advancement encodes");
+        adv.write(&mut encoded)
+            .expect("displayless advancement encodes");
 
         let mut cursor = Cursor::new(encoded.as_slice());
         let (id, has_display, telemetry) = decode_vanilla_26_3_advancement_holder(&mut cursor);

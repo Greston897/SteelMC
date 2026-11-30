@@ -166,7 +166,14 @@ fn get_new_liquid_in_context(
     let above_state = ctx.get_block_state_vertical(above_pos);
     let above_fluid = above_state.get_fluid_state();
     if behavior.is_same(above_fluid.fluid_id)
-        && can_pass_through_wall(ctx.world(), pos, state, above_pos, above_state, Direction::Up)
+        && can_pass_through_wall(
+            ctx.world(),
+            pos,
+            state,
+            above_pos,
+            above_state,
+            Direction::Up,
+        )
     {
         return FluidState::flowing(flowing_fluid, 8, true);
     }
@@ -227,7 +234,12 @@ pub(super) fn is_hole_with_flowing(
         return false;
     }
 
-    can_flow_down_into(bottom_state, bottom_state.get_fluid_state(), fluid_id, flowing_fluid)
+    can_flow_down_into(
+        bottom_state,
+        bottom_state.get_fluid_state(),
+        fluid_id,
+        flowing_fluid,
+    )
 }
 
 fn can_flow_down_into(

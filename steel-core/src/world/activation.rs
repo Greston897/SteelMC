@@ -841,7 +841,10 @@ static ALWAYS_ACTIVE_ENTITY_TYPES: LazyLock<FxHashSet<usize>> = LazyLock::new(||
     ] {
         active.insert(ptr::from_ref(entity_type) as usize);
     }
-    for entity_type in REGISTRY.entity_types.iter_tag(&EntityTypeTag::IMPACT_PROJECTILES) {
+    for entity_type in REGISTRY
+        .entity_types
+        .iter_tag(&EntityTypeTag::IMPACT_PROJECTILES)
+    {
         active.insert(ptr::from_ref(entity_type) as usize);
     }
     active

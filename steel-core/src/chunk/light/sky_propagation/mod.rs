@@ -267,7 +267,9 @@ pub(crate) fn propagate_sky_light_changes_in_cache(
             let mut changed_chunks = Vec::new();
             for change in empty_sections {
                 let chunk_pos = ChunkPos::new(change.section_pos.x(), change.section_pos.z());
-                context.light.set_section_empty(change.section_pos, change.empty);
+                context
+                    .light
+                    .set_section_empty(change.section_pos, change.empty);
                 if !changed_chunks.contains(&chunk_pos) {
                     changed_chunks.push(chunk_pos);
                 }
