@@ -4338,13 +4338,13 @@ fn try_fast_stationary_ground_move<E: Entity + ?Sized>(
     }
 
     let by = floor_y as i32 - 1;
-    let min_bx = (bbox.min_x() + 1.0e-4).floor() as i32;
-    let max_bx = (bbox.max_x() - 1.0e-4).floor() as i32;
-    let min_bz = (bbox.min_z() + 1.0e-4).floor() as i32;
-    let max_bz = (bbox.max_z() - 1.0e-4).floor() as i32;
-    for bx in min_bx..=max_bx {
-        for bz in min_bz..=max_bz {
-            let state = world.get_block_state(BlockPos::new(bx, by, bz));
+    let x_start = (bbox.min_x() + 1.0e-4).floor() as i32;
+    let x_end = (bbox.max_x() - 1.0e-4).floor() as i32;
+    let z_start = (bbox.min_z() + 1.0e-4).floor() as i32;
+    let z_end = (bbox.max_z() - 1.0e-4).floor() as i32;
+    for block_x in x_start..=x_end {
+        for block_z in z_start..=z_end {
+            let state = world.get_block_state(BlockPos::new(block_x, by, block_z));
             if !is_simple_solid_floor_block(state) {
                 return None;
             }

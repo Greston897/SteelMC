@@ -9,6 +9,7 @@
 //! budget auto-scaling.
 
 use std::cell::Cell;
+use std::fmt;
 use std::sync::Arc;
 
 use glam::DVec3;
@@ -127,6 +128,7 @@ impl PlayerMotionTracker {
 
         let player_count = players.len();
         let mut anchors = Vec::with_capacity(player_count.max(4));
+        let mut player_handles = Vec::with_capacity(player_count.max(4));
         let raw_max_pred = f64::from(config.predictive_max_distance);
         let max_pred_dist = if config.auto_scale_for_player_count && player_count >= 50 {
             raw_max_pred.min(28.0)
@@ -149,15 +151,15 @@ impl PlayerMotionTracker {
                 max_pred_dist,
             );
             anchor.is_spectator = is_spectator;
-            anchor.player = Some(Arc::clone(player));
             anchors.push(anchor);
+            player_handles.push(Arc::clone(player));
             true
         });
 
         self.samples
             .retain(|_, sample| sample.seen_tick == tick_count);
 
-        WorldActivationSnapshot::from_anchors(anchors, config)
+        WorldActivationSnapshot::from_anchors_and_players(anchors, player_handles, config)
     }
 
     fn sample_player(
@@ -231,13 +233,12 @@ impl PlayerMotionTracker {
             is_moving,
             is_spectator: false,
             chunk_lead_xz,
-            player: None,
         }
     }
 }
 
 /// Snapshot of a single player's live position and predictive movement segment.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 struct PlayerAnchor {
     entity_id: i32,
     x: f64,
@@ -248,7 +249,6 @@ struct PlayerAnchor {
     is_moving: bool,
     is_spectator: bool,
     chunk_lead_xz: (f64, f64),
-    player: Option<Arc<Player>>,
 }
 
 impl PlayerAnchor {
@@ -360,13 +360,26 @@ impl EffectiveParams {
 type ActivationSpatialGrid = FxHashMap<(i32, i32), SmallVec<[u16; 4]>>;
 
 /// Lock-free per-tick snapshot of player proximity and predictive wake-up corridors.
-#[derive(Debug)]
 pub(crate) struct WorldActivationSnapshot {
     enabled: bool,
     anchors: Vec<PlayerAnchor>,
+    /// Live player handles parallel to `anchors` when built from a `PlayerMap`.
+    players: Vec<Arc<Player>>,
     /// Populated only when `anchors.len() > LINEAR_ANCHOR_THRESHOLD` (O(1) lookup for 100 players).
     grid: Option<ActivationSpatialGrid>,
     params: EffectiveParams,
+}
+
+impl fmt::Debug for WorldActivationSnapshot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorldActivationSnapshot")
+            .field("enabled", &self.enabled)
+            .field("anchors", &self.anchors)
+            .field("player_handles", &self.players.len())
+            .field("has_grid", &self.grid.is_some())
+            .field("params", &self.params)
+            .finish()
+    }
 }
 
 impl WorldActivationSnapshot {
@@ -376,12 +389,22 @@ impl WorldActivationSnapshot {
         Self {
             enabled: false,
             anchors: Vec::new(),
+            players: Vec::new(),
             grid: None,
             params: EffectiveParams::from_config(PerformanceConfig::vanilla(), 0),
         }
     }
 
+    #[cfg(test)]
     fn from_anchors(anchors: Vec<PlayerAnchor>, config: PerformanceConfig) -> Self {
+        Self::from_anchors_and_players(anchors, Vec::new(), config)
+    }
+
+    fn from_anchors_and_players(
+        anchors: Vec<PlayerAnchor>,
+        players: Vec<Arc<Player>>,
+        config: PerformanceConfig,
+    ) -> Self {
         if !config.smart_ticking || anchors.is_empty() {
             return Self::bypass();
         }
@@ -394,6 +417,7 @@ impl WorldActivationSnapshot {
         Self {
             enabled: true,
             anchors,
+            players,
             grid,
             params,
         }
@@ -493,6 +517,9 @@ impl WorldActivationSnapshot {
         max_distance: f64,
         predicate: &mut impl FnMut(&Player) -> bool,
     ) -> Option<Option<Arc<Player>>> {
+        if self.players.len() != self.anchors.len() {
+            return None;
+        }
         let max_dist_sq = max_distance * max_distance;
         let mut best: Option<(Arc<Player>, f64)> = None;
         if max_distance >= 0.0
@@ -505,24 +532,30 @@ impl WorldActivationSnapshot {
                 return Some(None);
             };
             for &idx in indices {
-                if !check_player_anchor(
-                    &self.anchors[usize::from(idx)],
+                let i = usize::from(idx);
+                check_player_anchor(
+                    &self.anchors[i],
+                    &self.players[i],
                     pos,
                     max_distance,
                     max_dist_sq,
                     &mut best,
                     predicate,
-                ) {
-                    return None;
-                }
+                );
             }
             return Some(best.map(|(player, _)| player));
         }
 
-        for anchor in &self.anchors {
-            if !check_player_anchor(anchor, pos, max_distance, max_dist_sq, &mut best, predicate) {
-                return None;
-            }
+        for (anchor, player) in self.anchors.iter().zip(&self.players) {
+            check_player_anchor(
+                anchor,
+                player,
+                pos,
+                max_distance,
+                max_dist_sq,
+                &mut best,
+                predicate,
+            );
         }
         Some(best.map(|(player, _)| player))
     }
@@ -721,29 +754,26 @@ impl WorldActivationSnapshot {
 #[inline]
 fn check_player_anchor(
     anchor: &PlayerAnchor,
+    player: &Arc<Player>,
     pos: DVec3,
     max_distance: f64,
     max_dist_sq: f64,
     best: &mut Option<(Arc<Player>, f64)>,
     predicate: &mut impl FnMut(&Player) -> bool,
-) -> bool {
-    let Some(player) = anchor.player.as_ref() else {
-        return false;
-    };
+) {
     let dx = pos.x - anchor.x;
     let dy = pos.y - anchor.y;
     let dz = pos.z - anchor.z;
     let d2 = dx * dx + dy * dy + dz * dz;
     if max_distance >= 0.0 && d2 >= max_dist_sq {
-        return true;
+        return;
     }
     if best.as_ref().is_some_and(|(_, cur)| d2 >= *cur) {
-        return true;
+        return;
     }
     if predicate(player) {
         *best = Some((Arc::clone(player), d2));
     }
-    true
 }
 
 /// Entity types that must always tick at full 20 TPS regardless of distance.
@@ -816,7 +846,7 @@ mod tests {
             f64::from(cfg.predictive_max_distance),
         );
         assert!(!anchor_still.is_moving);
-        let snap_still = WorldActivationSnapshot::from_anchors(vec![anchor_still.clone()], cfg);
+        let snap_still = WorldActivationSnapshot::from_anchors(vec![anchor_still], cfg);
         // Chunk (6, 0) is ~104 blocks east (> active_chunk_tick_radius = 1 chunk = 28 blocks)
         let ahead_chunk = ChunkPos::new(6, 0);
         // With default distant_chunk_tick_interval=0, unattended distant chunks pause completely.
@@ -831,7 +861,7 @@ mod tests {
             ..cfg
         };
         let snap_staggered =
-            WorldActivationSnapshot::from_anchors(vec![anchor_still.clone()], staggered_cfg);
+            WorldActivationSnapshot::from_anchors(vec![anchor_still], staggered_cfg);
         let active_count_staggered = (0..4)
             .filter(|&t| snap_staggered.should_tick_chunk_random(ahead_chunk, t))
             .count();
@@ -880,7 +910,6 @@ mod tests {
                 is_moving: i % 2 == 0,
                 is_spectator: false,
                 chunk_lead_xz: (2.0, 0.0),
-                player: None,
             });
         }
         let snap = WorldActivationSnapshot::from_anchors(anchors.clone(), cfg);
