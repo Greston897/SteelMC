@@ -267,10 +267,12 @@ mod tests {
     use crate::behavior::init_behaviors;
     use crate::bootstrap::init_globals;
     use crate::entity::{
-        AgeableMob, EntitySpawnPlacement, EntitySpawnReason, EntitySpawnRequest, spawn_entity,
+        AgeableMob, EntitySpawnPlacement, EntitySpawnReason, EntitySpawnRequest, SharedEntity,
+        spawn_entity,
     };
     use crate::player::game_mode::use_item;
     use crate::test_support::{TestPlayerBuilder, fresh_test_world, insert_ready_full_chunk};
+    use crate::world::World;
 
     #[test]
     fn water_bucket_catches_all_six_water_mobs_and_empty_bucket_is_rejected() {
@@ -353,15 +355,33 @@ mod tests {
         }
     }
 
+    fn spawn_water_mob(world: &Arc<World>, entity_type: EntityTypeRef) -> SharedEntity {
+        spawn_entity(
+            world,
+            EntitySpawnRequest {
+                entity_type,
+                placement: EntitySpawnPlacement::Block {
+                    pos: BlockPos::new(8, 64, 9),
+                    try_move_down: false,
+                    moved_up: false,
+                },
+                reason: EntitySpawnReason::Command,
+                finalize_spawn: false,
+                play_ambient_sound: false,
+                item_stack: None,
+                user_is_operator: false,
+            },
+        )
+        .expect("water mob spawns")
+    }
+
     #[test]
-    fn axolotl_and_tadpole_roundtrip_preserve_nbt_custom_name_place_water_and_return_empty_bucket()
-    {
+    fn axolotl_survival_roundtrip_places_water_restores_nbt_and_returns_empty_bucket() {
         init_globals();
         init_behaviors();
-        let fixture = fresh_test_world("bucketable_release_roundtrip");
+        let fixture = fresh_test_world("bucketable_axolotl_survival");
         insert_ready_full_chunk(&fixture.world, ChunkPos::new(0, 0));
 
-        // Stone wall at (8, 65, 10) for player at (8.5, 64.0, 8.5) looking along +Z.
         let wall_pos = BlockPos::new(8, 65, 10);
         let release_pos = BlockPos::new(8, 65, 9);
         assert!(fixture.world.set_block(
@@ -379,24 +399,7 @@ mod tests {
             .lock()
             .update_for_game_mode(GameType::Survival);
 
-        // Catch a named, silent, gold axolotl (variant 2) with custom age.
-        let axolotl = spawn_entity(
-            &fixture.world,
-            EntitySpawnRequest {
-                entity_type: &vanilla_entities::AXOLOTL,
-                placement: EntitySpawnPlacement::Block {
-                    pos: BlockPos::new(8, 64, 9),
-                    try_move_down: false,
-                    moved_up: false,
-                },
-                reason: EntitySpawnReason::Command,
-                finalize_spawn: false,
-                play_ambient_sound: false,
-                item_stack: None,
-                user_is_operator: false,
-            },
-        )
-        .expect("axolotl spawns");
+        let axolotl = spawn_water_mob(&fixture.world, &vanilla_entities::AXOLOTL);
         let axolotl_ref = axolotl
             .downcast_ref::<AxolotlEntity>()
             .expect("is AxolotlEntity");
@@ -423,7 +426,6 @@ mod tests {
                 .is(&vanilla_items::AXOLOTL_BUCKET)
         );
 
-        // Release in Survival: places water, spawns restored axolotl, returns empty BUCKET.
         let release_result = use_item(&player, &fixture.world, InteractionHand::MainHand);
         assert_eq!(release_result, InteractionResult::Success);
         assert_eq!(
@@ -440,13 +442,13 @@ mod tests {
         );
 
         let search = player.bounding_box().inflate(5.0);
-        let spawned_axolotls = fixture
+        let spawned = fixture
             .world
             .get_entities_in_aabb_matching(&search, |entity| {
                 entity.entity_type() == &vanilla_entities::AXOLOTL && !entity.is_removed()
             });
-        assert_eq!(spawned_axolotls.len(), 1);
-        let restored = spawned_axolotls[0]
+        assert_eq!(spawned.len(), 1);
+        let restored = spawned[0]
             .downcast_ref::<AxolotlEntity>()
             .expect("released entity is AxolotlEntity");
         assert!(restored.is_from_bucket());
@@ -458,34 +460,38 @@ mod tests {
         );
         assert!(Entity::is_silent(restored));
         assert!(Mob::is_no_ai(restored));
+    }
 
-        // Now test Tadpole release in Creative: bucket item must remain TADPOLE_BUCKET.
+    #[test]
+    fn tadpole_creative_roundtrip_places_water_keeps_mob_bucket_and_restores_age() {
+        init_globals();
+        init_behaviors();
+        let fixture = fresh_test_world("bucketable_tadpole_creative");
+        insert_ready_full_chunk(&fixture.world, ChunkPos::new(0, 0));
+
+        let wall_pos = BlockPos::new(8, 65, 10);
+        let release_pos = BlockPos::new(8, 65, 9);
         assert!(fixture.world.set_block(
-            release_pos,
-            vanilla_blocks::AIR.default_state(),
+            wall_pos,
+            vanilla_blocks::STONE.default_state(),
             UpdateFlags::UPDATE_ALL,
         ));
-        let tadpole = spawn_entity(
-            &fixture.world,
-            EntitySpawnRequest {
-                entity_type: &vanilla_entities::TADPOLE,
-                placement: EntitySpawnPlacement::Block {
-                    pos: BlockPos::new(8, 64, 9),
-                    try_move_down: false,
-                    moved_up: false,
-                },
-                reason: EntitySpawnReason::Command,
-                finalize_spawn: false,
-                play_ambient_sound: false,
-                item_stack: None,
-                user_is_operator: false,
-            },
-        )
-        .expect("tadpole spawns");
+
+        let player = TestPlayerBuilder::new(Arc::clone(&fixture.world), "Keeper", 42).build();
+        player.base().set_position_local(DVec3::new(8.5, 64.0, 8.5));
+        player.set_rotation((0.0, 0.0));
+        player.restore_game_modes(GameType::Survival, None);
+        player
+            .abilities
+            .lock()
+            .update_for_game_mode(GameType::Survival);
+
+        let tadpole = spawn_water_mob(&fixture.world, &vanilla_entities::TADPOLE);
         let tadpole_ref = tadpole
             .downcast_ref::<TadpoleEntity>()
             .expect("is TadpoleEntity");
         AgeableMob::set_age(tadpole_ref, 4567);
+
         player
             .inventory
             .lock()
@@ -521,16 +527,18 @@ mod tests {
                 .is(&vanilla_items::TADPOLE_BUCKET),
             "creative mode must keep the mob bucket item"
         );
-        let spawned_tadpoles = fixture
+
+        let search = player.bounding_box().inflate(5.0);
+        let spawned = fixture
             .world
             .get_entities_in_aabb_matching(&search, |entity| {
                 entity.entity_type() == &vanilla_entities::TADPOLE && !entity.is_removed()
             });
-        assert_eq!(spawned_tadpoles.len(), 1);
-        let restored_tadpole = spawned_tadpoles[0]
+        assert_eq!(spawned.len(), 1);
+        let restored = spawned[0]
             .downcast_ref::<TadpoleEntity>()
             .expect("released entity is TadpoleEntity");
-        assert!(restored_tadpole.is_from_bucket());
-        assert_eq!(AgeableMob::get_age(restored_tadpole), 4567);
+        assert!(restored.is_from_bucket());
+        assert_eq!(AgeableMob::get_age(restored), 4567);
     }
 }

@@ -273,10 +273,10 @@ mod tests {
     use crate::test_support::{TestPlayerBuilder, fresh_test_world, insert_ready_full_chunk};
 
     #[test]
-    fn water_spawn_egg_and_mob_offspring_enforce_peaceful_difficulty() {
+    fn water_spawn_egg_enforces_peaceful_difficulty() {
         init_globals();
         init_behaviors();
-        let fixture = fresh_test_world("spawn_egg_peaceful_enforcement");
+        let fixture = fresh_test_world("spawn_egg_water_peaceful");
         insert_ready_full_chunk(&fixture.world, ChunkPos::new(0, 0));
 
         let water_pos = BlockPos::new(8, 65, 10);
@@ -294,27 +294,7 @@ mod tests {
             .abilities
             .lock()
             .update_for_game_mode(GameType::Survival);
-
-        // Spawn a zombie while in Normal so we can test offspring rejection after switching.
-        fixture.world.set_difficulty(Difficulty::Normal);
-        let zombie = spawn_entity(
-            &fixture.world,
-            EntitySpawnRequest {
-                entity_type: &vanilla_entities::ZOMBIE,
-                placement: EntitySpawnPlacement::Block {
-                    pos: BlockPos::new(8, 64, 9),
-                    try_move_down: false,
-                    moved_up: false,
-                },
-                reason: EntitySpawnReason::Command,
-                finalize_spawn: false,
-                play_ambient_sound: false,
-                item_stack: None,
-                user_is_operator: false,
-            },
-        )
-        .expect("zombie spawns in Normal");
-        let zombie_mob = zombie.as_mob().expect("zombie is Mob");
+        let search = player.bounding_box().inflate(6.0);
 
         // Peaceful blocks hostile water spawn eggs (Guardian) and does not consume the item.
         fixture.world.set_difficulty(Difficulty::Peaceful);
@@ -333,7 +313,6 @@ mod tests {
                 .get_selected_item()
                 .is(&vanilla_items::GUARDIAN_SPAWN_EGG)
         );
-        let search = player.bounding_box().inflate(6.0);
         assert_eq!(
             fixture
                 .world
@@ -363,15 +342,7 @@ mod tests {
             1
         );
 
-        // Peaceful blocks spawning hostile offspring via interact_with_mob.
-        let mut zombie_egg = ItemStack::new(&vanilla_items::ZOMBIE_SPAWN_EGG);
-        assert_eq!(
-            SpawnEggItem::interact_with_mob(&mut zombie_egg, &player, zombie_mob),
-            InteractionResult::Pass
-        );
-        assert_eq!(zombie_egg.count(), 1);
-
-        // Switching back to Normal allows hostile water spawn eggs.
+        // Switching to Normal allows hostile water spawn eggs.
         fixture.world.set_difficulty(Difficulty::Normal);
         player
             .inventory
@@ -390,5 +361,42 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn mob_offspring_spawn_egg_enforces_peaceful_difficulty() {
+        init_globals();
+        init_behaviors();
+        let fixture = fresh_test_world("spawn_egg_offspring_peaceful");
+        insert_ready_full_chunk(&fixture.world, ChunkPos::new(0, 0));
+
+        let player = TestPlayerBuilder::new(Arc::clone(&fixture.world), "Spawner", 46).build();
+        fixture.world.set_difficulty(Difficulty::Normal);
+        let zombie = spawn_entity(
+            &fixture.world,
+            EntitySpawnRequest {
+                entity_type: &vanilla_entities::ZOMBIE,
+                placement: EntitySpawnPlacement::Block {
+                    pos: BlockPos::new(8, 64, 9),
+                    try_move_down: false,
+                    moved_up: false,
+                },
+                reason: EntitySpawnReason::Command,
+                finalize_spawn: false,
+                play_ambient_sound: false,
+                item_stack: None,
+                user_is_operator: false,
+            },
+        )
+        .expect("zombie spawns in Normal");
+        let zombie_mob = zombie.as_mob().expect("zombie is Mob");
+
+        fixture.world.set_difficulty(Difficulty::Peaceful);
+        let mut zombie_egg = ItemStack::new(&vanilla_items::ZOMBIE_SPAWN_EGG);
+        assert_eq!(
+            SpawnEggItem::interact_with_mob(&mut zombie_egg, &player, zombie_mob),
+            InteractionResult::Pass
+        );
+        assert_eq!(zombie_egg.count(), 1);
     }
 }

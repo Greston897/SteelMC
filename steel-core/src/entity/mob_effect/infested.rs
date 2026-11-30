@@ -141,12 +141,12 @@ mod tests {
         let silverfish = spawn(&vanilla_entities::SILVERFISH);
         let sf = silverfish.as_living_entity().expect("silverfish is living");
         assert!(!sf.can_be_affected(&MobEffectInstance::with_duration(
-            &vanilla_mob_effects::INFESTED,
+            vanilla_mob_effects::INFESTED,
             100,
             0,
         )));
         assert!(sf.can_be_affected(&MobEffectInstance::with_duration(
-            &vanilla_mob_effects::SPEED,
+            vanilla_mob_effects::SPEED,
             100,
             0,
         )));
@@ -154,12 +154,12 @@ mod tests {
         let slime = spawn(&vanilla_entities::SLIME);
         let sl = slime.as_living_entity().expect("slime is living");
         assert!(!sl.can_be_affected(&MobEffectInstance::with_duration(
-            &vanilla_mob_effects::OOZING,
+            vanilla_mob_effects::OOZING,
             100,
             0,
         )));
         assert!(sl.can_be_affected(&MobEffectInstance::with_duration(
-            &vanilla_mob_effects::SPEED,
+            vanilla_mob_effects::SPEED,
             100,
             0,
         )));
@@ -167,17 +167,17 @@ mod tests {
         let zombie = spawn(&vanilla_entities::ZOMBIE);
         let zb = zombie.as_living_entity().expect("zombie is living");
         assert!(!zb.can_be_affected(&MobEffectInstance::with_duration(
-            &vanilla_mob_effects::POISON,
+            vanilla_mob_effects::POISON,
             100,
             0,
         )));
         assert!(!zb.can_be_affected(&MobEffectInstance::with_duration(
-            &vanilla_mob_effects::REGENERATION,
+            vanilla_mob_effects::REGENERATION,
             100,
             0,
         )));
         assert!(zb.can_be_affected(&MobEffectInstance::with_duration(
-            &vanilla_mob_effects::SPEED,
+            vanilla_mob_effects::SPEED,
             100,
             0,
         )));

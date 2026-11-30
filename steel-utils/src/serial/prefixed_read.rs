@@ -406,11 +406,17 @@ mod tests {
         VarInt(i32::MAX)
             .write(&mut encoded)
             .expect("VarInt::MAX should encode");
-        let mut cursor = Cursor::new(encoded.as_slice());
 
-        let error = String::read_prefixed::<VarInt>(&mut cursor)
-            .expect_err("truncated prefixed string must fail before allocating");
-        assert_eq!(error.kind(), ErrorKind::UnexpectedEof);
+        // Unbounded read must fail with UnexpectedEof instead of allocating 2 GiB.
+        let unbounded_err =
+            String::read_prefixed_bound::<VarInt>(&mut Cursor::new(encoded.as_slice()), usize::MAX)
+                .expect_err("truncated prefixed string must fail before allocating");
+        assert_eq!(unbounded_err.kind(), ErrorKind::UnexpectedEof);
+
+        // Default-bounded read rejects lengths above the default bound with InvalidData.
+        let bounded_err = String::read_prefixed::<VarInt>(&mut Cursor::new(encoded.as_slice()))
+            .expect_err("over-bound prefixed string must fail");
+        assert_eq!(bounded_err.kind(), ErrorKind::InvalidData);
     }
 
     #[test]
@@ -421,11 +427,19 @@ mod tests {
         VarInt(i32::MAX)
             .write(&mut encoded)
             .expect("VarInt::MAX should encode");
-        let mut cursor = Cursor::new(encoded.as_slice());
 
-        let error = Vec::<u32>::read_prefixed::<VarInt>(&mut cursor)
-            .expect_err("truncated prefixed vec must fail before allocating");
-        assert_eq!(error.kind(), ErrorKind::UnexpectedEof);
+        // Unbounded read must cap initial Vec capacity and fail with UnexpectedEof without OOM.
+        let unbounded_err = Vec::<u32>::read_prefixed_bound::<VarInt>(
+            &mut Cursor::new(encoded.as_slice()),
+            usize::MAX,
+        )
+        .expect_err("truncated prefixed vec must fail before allocating");
+        assert_eq!(unbounded_err.kind(), ErrorKind::UnexpectedEof);
+
+        // Default-bounded read rejects lengths above the default bound with InvalidData.
+        let bounded_err = Vec::<u32>::read_prefixed::<VarInt>(&mut Cursor::new(encoded.as_slice()))
+            .expect_err("over-bound prefixed vec must fail");
+        assert_eq!(bounded_err.kind(), ErrorKind::InvalidData);
     }
 
     #[test]

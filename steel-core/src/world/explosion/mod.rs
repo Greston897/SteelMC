@@ -646,6 +646,8 @@ mod tests {
     use crate::bootstrap::init_globals;
     use crate::test_support::{TestPlayerBuilder, fresh_test_world};
 
+    static NETHER_BURN_TAG: Identifier = BlockTag::INFINIBURN_NETHER;
+
     #[test]
     fn simple_explosion_damage_calculator_matches_vanilla_rules() {
         init_globals();
@@ -667,13 +669,8 @@ mod tests {
             BlockInteraction::Trigger,
         );
 
-        static NETHER_BURN_TAG: Identifier = BlockTag::INFINIBURN_NETHER;
-        let wind = SimpleExplosionDamageCalculator::new(
-            true,
-            false,
-            Some(1.22),
-            Some(&NETHER_BURN_TAG),
-        );
+        let wind =
+            SimpleExplosionDamageCalculator::new(true, false, Some(1.22), Some(&NETHER_BURN_TAG));
         assert!(!wind.should_damage_entity(&explosion, grounded.as_ref()));
         assert_eq!(wind.knockback_multiplier(grounded.as_ref()), 1.22);
         assert_eq!(wind.knockback_multiplier(flying.as_ref()), 0.0);
