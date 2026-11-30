@@ -4326,7 +4326,7 @@ fn try_fast_stationary_ground_move<E: Entity + ?Sized>(
     if mover_type != MoverType::SelfMovement
         || delta.x != 0.0
         || delta.z != 0.0
-        || delta.y >= 0.0
+        || delta.y > 0.0
         || delta.y < -0.15
     {
         return None;

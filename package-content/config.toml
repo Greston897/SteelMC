@@ -58,16 +58,16 @@ password = ""
 # run at full 20 TPS; distant unattended entities/chunks sleep or throttle smoothly.
 [server.performance]
 smart_ticking = true
-activation_range_animals = 16
+activation_range_animals = 14
 activation_range_monsters = 24
-activation_range_raiders = 40
+activation_range_raiders = 36
 activation_range_misc = 12
-inactive_entity_tick_interval = 20
-dab_start_distance = 10
+inactive_entity_tick_interval = 40
+dab_start_distance = 8
 dab_max_tick_freq = 10
 predictive_lookahead_ticks = 80
 predictive_max_distance = 48
-predictive_corridor_radius = 20
+predictive_corridor_radius = 12
 active_chunk_tick_radius = 1
 distant_chunk_tick_interval = 0
 auto_scale_for_player_count = true

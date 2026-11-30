@@ -765,10 +765,9 @@ impl World {
         let activation = self.activation_snapshot();
         if player_count > 1
             && activation.player_count() == player_count
-            && let Some(result) =
-                activation.nearest_player_matching(position, max_distance, &mut predicate)
+            && activation.has_player_handles()
         {
-            return result;
+            return activation.nearest_player_matching(position, max_distance, &mut predicate);
         }
 
         let max_distance_sqr = max_distance * max_distance;

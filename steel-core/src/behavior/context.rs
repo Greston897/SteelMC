@@ -724,7 +724,10 @@ enum InventoryTickSource<'a> {
 }
 
 impl<'a> InventoryTickContext<'a> {
-    pub(crate) fn tick_player_inventory(world: &'a Arc<World>, player: &'a Player) {
+    /// Ticks every non-empty item stack in the player's inventory.
+    ///
+    /// Returns `true` when at least one non-empty slot was present.
+    pub(crate) fn tick_player_inventory(world: &'a Arc<World>, player: &'a Player) -> bool {
         // Single lock pass collects only non-empty slots (avoiding 41 mutex
         // acquisitions per player per tick; empty inventories exit immediately).
         let mut occupied: SmallVec<[(usize, ItemRef, bool); 8]> = SmallVec::new();
@@ -738,7 +741,7 @@ impl<'a> InventoryTickContext<'a> {
             }
         }
         if occupied.is_empty() {
-            return;
+            return false;
         }
 
         for (index, item, selected) in occupied {
@@ -756,6 +759,7 @@ impl<'a> InventoryTickContext<'a> {
                 .get_behavior(item)
                 .inventory_tick(&mut context);
         }
+        true
     }
 
     pub(crate) fn tick_equipment(

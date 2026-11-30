@@ -106,40 +106,51 @@ impl WorldTickWorkers {
         tick_count: u64,
         runs_normally: bool,
     ) -> Result<Vec<WorldGameTickTimings>, WorldTickWorkerError> {
-        // Active worlds always run on their dedicated worker threads so the main
-        // tokio runtime stays responsive for network I/O; completely idle
-        // dimensions (no players, no chunks, no ticking entities) tick inline to
-        // avoid waking sleeping OS threads 20 times per second for microsecond
-        // no-op ticks.
+        // When only a single dimension is active (e.g. Overworld with empty Nether/End),
+        // tick all dimensions inline to avoid two cross-thread futex wakeups per tick.
+        // Whenever 2+ dimensions are active, run active worlds in parallel on their
+        // dedicated workers while completely idle dimensions tick inline.
         let mut results = Vec::with_capacity(self.workers.len());
         results.resize_with(self.workers.len(), || None);
-        let mut dispatched = Vec::new();
+        let mut active_indices = Vec::new();
         let mut inline_indices = Vec::new();
         for (index, worker) in self.workers.iter().enumerate() {
             if worker.world.is_idle_for_inline_tick() {
                 inline_indices.push(index);
             } else {
-                let response = worker.start_tick(tick_count, runs_normally)?;
-                dispatched.push((index, response));
+                active_indices.push(index);
             }
         }
 
-        // Run idle worlds inline while any active worlds execute in parallel on
-        // their dedicated workers.
-        for index in inline_indices {
-            let timings = self.workers[index]
-                .world
-                .tick_game(tick_count, runs_normally);
-            results[index] = Some(timings);
-        }
+        if active_indices.len() <= 1 {
+            for (index, worker) in self.workers.iter().enumerate() {
+                let timings = worker.world.tick_game(tick_count, runs_normally);
+                results[index] = Some(timings);
+            }
+        } else {
+            let mut dispatched = Vec::with_capacity(active_indices.len());
+            for index in active_indices {
+                let response = self.workers[index].start_tick(tick_count, runs_normally)?;
+                dispatched.push((index, response));
+            }
 
-        for (index, response) in dispatched {
-            let timings = response
-                .await
-                .map_err(|_| WorldTickWorkerError::MissingResponse {
-                    world: Arc::clone(&self.workers[index].world_key),
-                })?;
-            results[index] = Some(timings);
+            // Run idle worlds inline while active worlds execute in parallel on
+            // their dedicated workers.
+            for index in inline_indices {
+                let timings = self.workers[index]
+                    .world
+                    .tick_game(tick_count, runs_normally);
+                results[index] = Some(timings);
+            }
+
+            for (index, response) in dispatched {
+                let timings = response
+                    .await
+                    .map_err(|_| WorldTickWorkerError::MissingResponse {
+                        world: Arc::clone(&self.workers[index].world_key),
+                    })?;
+                results[index] = Some(timings);
+            }
         }
 
         let mut timings = Vec::with_capacity(results.len());

@@ -2028,7 +2028,7 @@ impl WorldEntityManager {
             );
         }
 
-        let mut dirty_chunks = FxHashSet::with_capacity_and_hasher(8, FxBuildHasher);
+        let mut dirty_chunks = FxHashSet::default();
         let mut tick_batch: Option<FxHashMap<&'static str, BatchAccum>> =
             profiler.map(|_| FxHashMap::with_capacity_and_hasher(32, FxBuildHasher));
         let mut despawn_batch: Option<FxHashMap<&'static str, BatchAccum>> =

@@ -1230,19 +1230,31 @@ pub trait Mob: LivingEntity + Leashable {
     /// Vanilla `Mob.aiStep` looting loop: while this mob may pick up loot and the
     /// `mobGriefing` game rule allows it, collect nearby dropped items in reach.
     fn tick_looting(&self) {
+        if !self.can_pick_up_loot() || !Entity::is_alive(self) {
+            return;
+        }
         let Some(world) = self.level() else {
             return;
         };
-        if !self.can_pick_up_loot()
-            || !Entity::is_alive(self)
-            || !world.get_game_rule(&vanilla_game_rules::MOB_GRIEFING)
-        {
+        if !world.get_game_rule(&vanilla_game_rules::MOB_GRIEFING) {
             return;
         }
 
         let reach = self.get_pickup_reach();
         let search_box = self.bounding_box().inflate_xyz(reach.x, reach.y, reach.z);
-        for entity in world.get_entities_in_aabb(&search_box) {
+        let Some(entities) = world.entity_manager().try_with_entities_in_aabb(
+            &search_box,
+            None,
+            |entities| {
+                !entities
+                    .iter()
+                    .any(|entity| entity.downcast_ref::<ItemEntity>().is_some())
+            },
+        ) else {
+            return;
+        };
+
+        for entity in entities {
             let Some(item_entity) = entity.downcast_ref::<ItemEntity>() else {
                 continue;
             };
@@ -1890,31 +1902,42 @@ pub trait Mob: LivingEntity + Leashable {
         let Some(world) = self.level() else {
             return false;
         };
-        if !world.monsters_burn() {
+        if !world.monsters_burn()
+            || self.is_in_water()
+            || self.is_in_powder_snow()
+            || self.was_in_powder_snow()
+        {
             return false;
         }
 
+        let pos = self.position();
         let eye_pos = BlockPos::new(
-            fast_floor(self.position().x),
+            fast_floor(pos.x),
             fast_floor(self.get_eye_y()),
-            fast_floor(self.position().z),
+            fast_floor(pos.z),
         );
         let brightness = world.light_level_dependent_magic_value(eye_pos);
+        if brightness <= LIGHT_MAGIC_VALUE_BRIGHTNESS_GATE
+            || rand::random::<f32>() * SUN_BURN_RANDOM_SCALE
+                >= (brightness - SUN_BURN_LIGHT_OFFSET) * SUN_BURN_LIGHT_GAIN
+        {
+            return false;
+        }
+
         // Rain at either the feet or bounding-box top prevents burning.
-        let feet_pos = self.block_position();
-        let in_rain = world.is_raining_at(feet_pos)
-            || world.is_raining_at(BlockPos::new(
-                feet_pos.x(),
-                fast_floor(self.bounding_box().max_y()),
-                feet_pos.z(),
-            ));
-        let in_non_burnable_block =
-            self.is_in_water() || in_rain || self.is_in_powder_snow() || self.was_in_powder_snow();
-        brightness > LIGHT_MAGIC_VALUE_BRIGHTNESS_GATE
-            && rand::random::<f32>() * SUN_BURN_RANDOM_SCALE
-                < (brightness - SUN_BURN_LIGHT_OFFSET) * SUN_BURN_LIGHT_GAIN
-            && !in_non_burnable_block
-            && world.can_see_sky(eye_pos)
+        if world.is_raining() {
+            let feet_pos = self.block_position();
+            if world.is_raining_at(feet_pos)
+                || world.is_raining_at(BlockPos::new(
+                    feet_pos.x(),
+                    fast_floor(self.bounding_box().max_y()),
+                    feet_pos.z(),
+                ))
+            {
+                return false;
+            }
+        }
+        world.can_see_sky(eye_pos)
     }
 
     fn sun_protection_slot(&self) -> EquipmentSlot {

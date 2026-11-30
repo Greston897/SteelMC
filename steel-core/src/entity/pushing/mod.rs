@@ -28,16 +28,21 @@ impl EntityPush {
         }
 
         let target = pusher.as_entity_event_source();
+        let target_id = target.id();
+        let bbox = target.bounding_box();
         let candidates = if let Some(default_push) = target.as_default_entity_push() {
             let max_cramming = world.cached_max_entity_cramming();
-            let target_id = target.id();
             let borrow_limit = usize::try_from(max_cramming)
                 .ok()
                 .filter(|&limit| limit > 0);
             let fallback = world.entity_manager().try_with_entities_in_aabb(
-                &target.bounding_box(),
+                &bbox,
                 borrow_limit,
                 |entities| {
+                    let only_self = entities.len() == 1 && entities[0].id() == target_id;
+                    if entities.is_empty() || only_self {
+                        return true;
+                    }
                     let below_cramming_limit = max_cramming <= 0
                         || entities.len() < max_cramming as usize
                         || (entities.len() == max_cramming as usize
@@ -57,7 +62,17 @@ impl EntityPush {
 
             candidates
         } else {
-            world.get_entities_in_aabb(&target.bounding_box())
+            let fallback = world.entity_manager().try_with_entities_in_aabb(
+                &bbox,
+                Some(1),
+                |entities| {
+                    entities.is_empty() || (entities.len() == 1 && entities[0].id() == target_id)
+                },
+            );
+            let Some(candidates) = fallback else {
+                return;
+            };
+            candidates
         };
 
         let entities = World::filter_pushable_entities(target, candidates);

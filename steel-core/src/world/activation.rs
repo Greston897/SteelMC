@@ -37,8 +37,11 @@ const MOVING_SPEED_SQ_THRESHOLD: f64 = 0.0004;
 const MIN_MOVING_LOOKAHEAD_BLOCKS: f64 = 24.0;
 /// Fresh entities get full vanilla ticks for their first second so spawning/tests settle cleanly.
 const NEW_ENTITY_IMMUNITY_TICKS: i32 = 20;
-/// Squared entity velocity above which a rapidly moving entity (knockback/minecart) stays immune.
+/// Squared entity velocity above which a rapidly moving non-mob (minecart/boat) stays immune.
 const MOVING_ENTITY_IMMUNITY_VEL_SQ: f64 = 0.06;
+/// Squared velocity above which grounded mobs get impulse immunity (knockback/explosion/piston)
+/// without letting normal strolling bypass EAR/DAB.
+const MOB_IMPULSE_IMMUNITY_VEL_SQ: f64 = 0.25;
 /// Look-direction chunk lead (in chunks) when a player is standing still and loading chunks.
 const STATIONARY_LOOK_CHUNK_LEAD: f64 = 1.5;
 
@@ -309,7 +312,7 @@ impl EffectiveParams {
 
         let inactive_base = u64::from(config.inactive_entity_tick_interval).max(1);
         let inactive_interval = if config.auto_scale_for_player_count && player_count >= 50 {
-            (inactive_base.saturating_mul(2)).min(40)
+            (inactive_base.saturating_mul(2)).min(80)
         } else {
             inactive_base
         };
@@ -464,6 +467,13 @@ impl WorldActivationSnapshot {
         self.anchors.len()
     }
 
+    /// Returns whether live `Arc<Player>` handles are attached to every anchor.
+    #[inline]
+    #[must_use]
+    pub(crate) const fn has_player_handles(&self) -> bool {
+        self.players.len() == self.anchors.len()
+    }
+
     /// Computes exact 3D squared distance to the nearest non-spectator player using the O(1) grid.
     #[must_use]
     pub(crate) fn nearest_non_spectator_dist_sq_3d(&self, pos: DVec3) -> Option<f64> {
@@ -510,16 +520,13 @@ impl WorldActivationSnapshot {
 
     /// Finds the nearest player matching `predicate` within `max_distance` using the O(1) grid.
     ///
-    /// Returns `None` when live `Arc<Player>` handles are not attached (caller falls back).
+    /// Caller must verify [`Self::has_player_handles`] before relying on this result.
     pub(crate) fn nearest_player_matching(
         &self,
         pos: DVec3,
         max_distance: f64,
         predicate: &mut impl FnMut(&Player) -> bool,
-    ) -> Option<Option<Arc<Player>>> {
-        if self.players.len() != self.anchors.len() {
-            return None;
-        }
+    ) -> Option<Arc<Player>> {
         let max_dist_sq = max_distance * max_distance;
         let mut best: Option<(Arc<Player>, f64)> = None;
         if max_distance >= 0.0
@@ -528,9 +535,7 @@ impl WorldActivationSnapshot {
         {
             let gx = fast_floor(pos.x) >> GRID_CELL_SHIFT;
             let gz = fast_floor(pos.z) >> GRID_CELL_SHIFT;
-            let Some(indices) = grid.get(&(gx, gz)) else {
-                return Some(None);
-            };
+            let indices = grid.get(&(gx, gz))?;
             for &idx in indices {
                 let i = usize::from(idx);
                 check_player_anchor(
@@ -543,7 +548,7 @@ impl WorldActivationSnapshot {
                     predicate,
                 );
             }
-            return Some(best.map(|(player, _)| player));
+            return best.map(|(player, _)| player);
         }
 
         for (anchor, player) in self.anchors.iter().zip(&self.players) {
@@ -557,7 +562,7 @@ impl WorldActivationSnapshot {
                 predicate,
             );
         }
-        Some(best.map(|(player, _)| player))
+        best.map(|(player, _)| player)
     }
 
     /// Returns the predictive chunk lead `(lead_chunks_x, lead_chunks_z)` for a player.
@@ -673,15 +678,22 @@ impl WorldActivationSnapshot {
         }
 
         let range_sq = self.activation_range_sq(entity_type);
+        let mob = entity.as_mob();
+        let vel_immune = if mob.is_some() {
+            vel_sq > MOB_IMPULSE_IMMUNITY_VEL_SQ
+        } else {
+            vel_sq > MOVING_ENTITY_IMMUNITY_VEL_SQ
+        };
 
         // Dynamic gameplay immunities so player combat, falling, water, vehicles,
-        // and freshly spawned entities never appear frozen. Distant daylight-burning
-        // undead only retain fire/hurt immunity inside the activation perimeter so
-        // far-off zombies/skeletons do not defeat EAR in daytime.
+        // strong knockback impulses, and freshly spawned entities never appear frozen.
+        // Normal mob strolling does not bypass EAR/DAB outside `dab_start_distance`,
+        // and distant daylight-burning undead only retain fire/hurt immunity inside
+        // the activation perimeter so far-off mobs do not defeat EAR in daytime.
         if !on_ground
             || in_water
             || (on_fire && direct_sq <= range_sq)
-            || vel_sq > MOVING_ENTITY_IMMUNITY_VEL_SQ
+            || vel_immune
             || entity.has_passengers()
             || entity.is_passenger()
             || entity.tick_count() < NEW_ENTITY_IMMUNITY_TICKS
@@ -695,7 +707,8 @@ impl WorldActivationSnapshot {
         {
             return EntityTickDecision::Full;
         }
-        if let Some(mob) = entity.as_mob()
+        if let Some(mob) = mob
+            && direct_sq <= range_sq * 1.5
             && mob.mob_base().has_target_hint()
         {
             return EntityTickDecision::Full;
@@ -713,16 +726,16 @@ impl WorldActivationSnapshot {
         }
 
         // Inside activation range but beyond `dab_start_distance`: smoothly throttle
-        // heavy mob AI steps proportionally to squared distance (DAB). Still idle mobs
-        // resting on the ground skip the full tick on throttled ticks; moving mobs run
-        // smooth physics with heavy AI skipped.
-        if entity.as_mob().is_some() && self.params.dab_max_freq > 1 {
+        // heavy mob AI steps proportionally to squared distance (DAB). Calm grounded
+        // mobs skip the full tick on throttled ticks; actively running mobs run smooth
+        // physics with heavy AI skipped.
+        if mob.is_some() && self.params.dab_max_freq > 1 {
             let span = (range_sq - self.params.dab_start_sq).max(1.0);
             let frac = ((direct_sq - self.params.dab_start_sq) / span).clamp(0.0, 1.0);
             let freq = (1.0 + frac * ((self.params.dab_max_freq - 1) as f64)).round() as u64;
             let freq = freq.clamp(1, self.params.dab_max_freq);
             if freq > 1 && !phased_tick.is_multiple_of(freq) {
-                if vel_sq <= 0.002 {
+                if vel_sq <= 0.01 {
                     return EntityTickDecision::InactiveSkip;
                 }
                 return EntityTickDecision::DabAiSkipped;

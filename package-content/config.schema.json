@@ -317,7 +317,7 @@
               "type": "integer",
               "description": "Horizontal activation radius (blocks) for passive/animal mobs",
               "minimum": 1,
-              "default": 16
+              "default": 14
             },
             "activation_range_monsters": {
               "type": "integer",
@@ -329,7 +329,7 @@
               "type": "integer",
               "description": "Horizontal activation radius (blocks) for raiders",
               "minimum": 1,
-              "default": 40
+              "default": 36
             },
             "activation_range_misc": {
               "type": "integer",
@@ -341,13 +341,13 @@
               "type": "integer",
               "description": "Tick interval for sleeping entities outside activation and predictive zones",
               "minimum": 1,
-              "default": 20
+              "default": 40
             },
             "dab_start_distance": {
               "type": "integer",
               "description": "Distance (blocks) beyond which DAB starts throttling mob AI steps",
               "minimum": 1,
-              "default": 10
+              "default": 8
             },
             "dab_max_tick_freq": {
               "type": "integer",
@@ -371,7 +371,7 @@
               "type": "integer",
               "description": "Half-width (blocks) of the predictive wake-up corridor along a player's trajectory",
               "minimum": 0,
-              "default": 20
+              "default": 12
             },
             "active_chunk_tick_radius": {
               "type": "integer",

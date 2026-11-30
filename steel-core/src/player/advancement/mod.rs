@@ -185,11 +185,17 @@ impl PlayerAdvancement {
 
     /// Re-evaluates tick listeners; currently no listeners are registered.
     pub fn trigger_tick(&mut self, player: &Player, context: &TriggerContext) -> usize {
+        if self.tick_listeners.is_empty() {
+            return 0;
+        }
         self.trigger_listeners(player, &self.tick_listeners.clone(), context)
     }
 
     /// Re-evaluates location listeners; currently no listeners are registered.
     pub fn trigger_location(&mut self, player: &Player, context: &TriggerContext) -> usize {
+        if self.location_listeners.is_empty() {
+            return 0;
+        }
         self.trigger_listeners(player, &self.location_listeners.clone(), context)
     }
 

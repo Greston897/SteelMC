@@ -457,17 +457,17 @@ impl EntityTracker {
 
         let scan_start = profiler.map(|_| Instant::now());
         let mut scanned_entities = 0u64;
-        // MSPT/RAM имба: каждый Vec с capacity 8/16 — без realloc на каждом тике синхронизации
-        let mut dead_entities = Vec::with_capacity(8);
-        let mut entities_to_refresh = Vec::with_capacity(8);
-        let mut passenger_packets_to_send = Vec::with_capacity(8);
-        let mut packets_to_broadcast = Vec::with_capacity(16);
-        let mut self_movement_packets = Vec::with_capacity(4);
-        let mut entity_data_to_broadcast = Vec::with_capacity(8);
-        let mut attributes_to_broadcast = Vec::with_capacity(8);
-        let mut mob_effect_packets_to_send = Vec::with_capacity(8);
-        let mut equipment_to_broadcast = Vec::with_capacity(8);
-        let mut entity_links_to_broadcast = Vec::with_capacity(4);
+        // Lazy zero-alloc buffers: most ticks produce zero packets in almost every bucket.
+        let mut dead_entities = Vec::new();
+        let mut entities_to_refresh = Vec::new();
+        let mut passenger_packets_to_send = Vec::new();
+        let mut packets_to_broadcast = Vec::new();
+        let mut self_movement_packets = Vec::new();
+        let mut entity_data_to_broadcast = Vec::new();
+        let mut attributes_to_broadcast = Vec::new();
+        let mut mob_effect_packets_to_send = Vec::new();
+        let mut equipment_to_broadcast = Vec::new();
+        let mut entity_links_to_broadcast = Vec::new();
 
         self.entities.iter_sync(|entity_id, tracked| {
             scanned_entities += 1;
