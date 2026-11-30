@@ -5,7 +5,7 @@ use std::{
     path::Path,
     sync::{
         Arc, LazyLock, Weak,
-        atomic::{AtomicBool, AtomicI8, Ordering},
+        atomic::{AtomicBool, AtomicI8, AtomicI32, Ordering},
     },
     time::Duration,
 };
@@ -92,7 +92,8 @@ use steel_registry::particle_type::ParticleData;
 use steel_registry::sound_event::SoundEventRef;
 use steel_registry::vanilla_block_tags::BlockTag;
 use steel_registry::vanilla_game_rules::{
-    BLOCK_DROPS, GLOBAL_SOUND_EVENTS, PLAYERS_NETHER_PORTAL_DEFAULT_DELAY, RANDOM_TICK_SPEED,
+    BLOCK_DROPS, GLOBAL_SOUND_EVENTS, MAX_ENTITY_CRAMMING, PLAYERS_NETHER_PORTAL_DEFAULT_DELAY,
+    RANDOM_TICK_SPEED,
 };
 use steel_registry::{REGISTRY, RegistryEntry, RegistryExt, dimension_type::DimensionTypeRef};
 use steel_registry::{block_entity_type::BlockEntityTypeRef, vanilla_dimension_types};
@@ -381,6 +382,8 @@ pub struct World {
     pub sea_level: i32,
     /// Default game mode for first-visit player data.
     default_gamemode: AtomicI8,
+    /// Cached `max_entity_cramming` game rule to avoid per-entity `RwLock` reads during pushing.
+    cached_max_entity_cramming: AtomicI32,
     /// Whether the tick rate is running normally (not frozen/paused).
     /// When false, movement validation checks are skipped.
     tick_runs_normally: AtomicBool,
@@ -575,6 +578,10 @@ impl World {
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         let world_border_snapshot = world_border.snapshot();
         let world_border_moving = world_border.is_moving();
+        let cached_max_entity_cramming = level_data
+            .data()
+            .game_rules_values
+            .get(&MAX_ENTITY_CRAMMING, &REGISTRY.game_rules);
         // let generator = Arc::new(ChunkGeneratorType::Flat(FlatChunkGenerator::new(
         //     REGISTRY
         //         .blocks
@@ -650,6 +657,7 @@ impl World {
                 is_flat,
                 sea_level,
                 default_gamemode: AtomicI8::new(default_gamemode.into()),
+                cached_max_entity_cramming: AtomicI32::new(cached_max_entity_cramming),
                 tick_runs_normally: AtomicBool::new(true),
                 handling_tick: AtomicBool::new(false),
                 block_events: SyncMutex::new(BlockEventQueue::default()),
@@ -847,6 +855,13 @@ impl World {
     #[must_use]
     pub(crate) const fn profiler_world_tag(&self) -> &Arc<str> {
         &self.profiler_world_tag
+    }
+
+    /// Returns the lock-free cached `max_entity_cramming` game rule value.
+    #[inline]
+    #[must_use]
+    pub fn cached_max_entity_cramming(&self) -> i32 {
+        self.cached_max_entity_cramming.load(Ordering::Relaxed)
     }
 
     /// Updates the smart proximity ticking, DAB, EAR, and predictive wake-up configuration.
@@ -1711,6 +1726,40 @@ impl World {
         let world_start = Instant::now();
         let profiler = self.mspt_profiler();
         let world_tag = self.profiler_world_tag();
+
+        // Ultra-fast idle exit for empty dimensions (e.g. unvisited Nether/End with
+        // no players, loaded chunks, entities, block entities, block events, or moving border).
+        if self.is_idle_for_inline_tick()
+            && !self.has_block_events.load(Ordering::Acquire)
+            && !self.world_border_moving.load(Ordering::Relaxed)
+            && self.block_entity_tickers.is_empty()
+            && self.entity_tracker.is_empty()
+        {
+            self.set_tick_runs_normally(runs_normally);
+            if runs_normally {
+                if self.dimension_type.has_skylight {
+                    self.tick_weather();
+                }
+                self.tick_time();
+            }
+            let elapsed = world_start.elapsed();
+            if let Some(prof) = profiler.as_deref() {
+                prof.record_world_span(
+                    MsptCategory::World,
+                    world_tag,
+                    "world.tick_total",
+                    elapsed,
+                    1,
+                    "steel-core/src/world/mod.rs (World::tick_game)",
+                    "Top-level dimension tick wall time; compare child world.* spans.",
+                );
+            }
+            return WorldGameTickTimings {
+                elapsed,
+                chunk_map: ChunkMapGameTickTimings::default(),
+                entity_tick: Duration::ZERO,
+            };
+        }
         let (is_overloaded, overload_ticks) =
             self.server
                 .get()
@@ -1737,6 +1786,10 @@ impl World {
         }
 
         let random_tick_speed = self.get_game_rule(&RANDOM_TICK_SPEED) as u32;
+        self.cached_max_entity_cramming.store(
+            self.get_game_rule(&MAX_ENTITY_CRAMMING),
+            Ordering::Relaxed,
+        );
 
         // Refresh per-tick player proximity + predictive wake-up corridors (O(players),
         // lock-free reads for ChunkMap, WorldEntityManager, and ChunkSender).

@@ -2051,8 +2051,10 @@ impl WorldEntityManager {
                 None => EntityTickDecision::Full,
             };
             if decision == EntityTickDecision::InactiveSkip {
+                entity.base().set_ear_sleeping(true);
                 continue;
             }
+            entity.base().set_ear_sleeping(false);
 
             let despawn_start = despawn_batch.as_ref().map(|_| Instant::now());
             entity.check_despawn();

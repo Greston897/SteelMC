@@ -24,8 +24,13 @@ jobs:
           STEEL_MSPT_STRESS_TICKS: "80"
         run: |
           set -o pipefail
-          rm -rf /tmp/mspt-top100-report.txt /tmp/mspt-reports /tmp/mspt-test.log /tmp/mspt-part1.txt /tmp/mspt-part2.txt
+          rm -rf /tmp/mspt-top100-report.txt /tmp/mspt-reports /tmp/mspt-test.log /tmp/mspt-part1.txt /tmp/mspt-part2.txt /tmp/mspt-part3.txt
           cargo test --profile evidence -p steel-core --lib server::mspt_profiler::tests:: -- --nocapture --test-threads=1 2>&1 | tee /tmp/mspt-test.log
+      - name: Publish MSPT Top-100 report
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
           if [ -d /tmp/mspt-reports ]; then
             cat /tmp/mspt-reports/01_idle.txt /tmp/mspt-reports/02_entity_crowd.txt /tmp/mspt-reports/03_random_ticks_be.txt > /tmp/mspt-part1.txt 2>/dev/null || true
             cat /tmp/mspt-reports/04_mixed_workload.txt > /tmp/mspt-part2.txt 2>/dev/null || true
@@ -40,11 +45,6 @@ jobs:
               done
             } >> "$GITHUB_STEP_SUMMARY"
           fi
-      - name: Publish MSPT Top-100 report
-        if: always()
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
           if [ -s /tmp/mspt-part1.txt ]; then
             python3 .ci/report.py 'MSPT Profiler Report (Idle + Entity Crowd + Random Ticks/BE)' /tmp/mspt-part1.txt
           fi

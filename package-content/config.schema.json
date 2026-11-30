@@ -317,25 +317,25 @@
               "type": "integer",
               "description": "Horizontal activation radius (blocks) for passive/animal mobs",
               "minimum": 1,
-              "default": 24
+              "default": 16
             },
             "activation_range_monsters": {
               "type": "integer",
               "description": "Horizontal activation radius (blocks) for hostile monsters",
               "minimum": 1,
-              "default": 32
+              "default": 24
             },
             "activation_range_raiders": {
               "type": "integer",
               "description": "Horizontal activation radius (blocks) for raiders",
               "minimum": 1,
-              "default": 48
+              "default": 40
             },
             "activation_range_misc": {
               "type": "integer",
               "description": "Horizontal activation radius (blocks) for misc/item/decoration entities",
               "minimum": 1,
-              "default": 16
+              "default": 12
             },
             "inactive_entity_tick_interval": {
               "type": "integer",
@@ -347,19 +347,19 @@
               "type": "integer",
               "description": "Distance (blocks) beyond which DAB starts throttling mob AI steps",
               "minimum": 1,
-              "default": 12
+              "default": 10
             },
             "dab_max_tick_freq": {
               "type": "integer",
               "description": "Maximum DAB AI tick interval for distant active mobs",
               "minimum": 1,
-              "default": 8
+              "default": 10
             },
             "predictive_lookahead_ticks": {
               "type": "integer",
               "description": "Ticks ahead to project a moving player's velocity vector for predictive wake-up",
               "minimum": 0,
-              "default": 25
+              "default": 80
             },
             "predictive_max_distance": {
               "type": "integer",
@@ -377,7 +377,7 @@
               "type": "integer",
               "description": "Chunk radius around players and their predicted path that runs full-rate random ticks",
               "minimum": 0,
-              "default": 4
+              "default": 2
             },
             "distant_chunk_tick_interval": {
               "type": "integer",

@@ -31,11 +31,11 @@ const TELEPORT_DELTA_SQ: f64 = 256.0;
 /// Squared horizontal speed (blocks/tick)^2 above which predictive movement wake-up activates.
 const MOVING_SPEED_SQ_THRESHOLD: f64 = 0.0004;
 /// Minimum lookahead distance (blocks) immediately projected when a player starts moving.
-const MIN_MOVING_LOOKAHEAD_BLOCKS: f64 = 16.0;
+const MIN_MOVING_LOOKAHEAD_BLOCKS: f64 = 24.0;
 /// Fresh entities get full vanilla ticks for their first second so spawning/tests settle cleanly.
 const NEW_ENTITY_IMMUNITY_TICKS: i32 = 20;
-/// Squared entity velocity above which a moving entity stays immune to EAR sleep.
-const MOVING_ENTITY_IMMUNITY_VEL_SQ: f64 = 0.01;
+/// Squared entity velocity above which a rapidly moving entity (knockback/minecart) stays immune.
+const MOVING_ENTITY_IMMUNITY_VEL_SQ: f64 = 0.06;
 /// Look-direction chunk lead (in chunks) when a player is standing still and loading chunks.
 const STATIONARY_LOOK_CHUNK_LEAD: f64 = 1.5;
 
@@ -277,13 +277,13 @@ impl EffectiveParams {
             }
         };
 
-        let animals = scale_range(config.activation_range_animals, 12.0);
-        let monsters = scale_range(config.activation_range_monsters, 16.0);
-        let raiders = scale_range(config.activation_range_raiders, 24.0);
-        let misc = scale_range(config.activation_range_misc, 10.0);
+        let animals = scale_range(config.activation_range_animals, 10.0);
+        let monsters = scale_range(config.activation_range_monsters, 14.0);
+        let raiders = scale_range(config.activation_range_raiders, 20.0);
+        let misc = scale_range(config.activation_range_misc, 8.0);
         let max_entity_range = animals.max(monsters).max(raiders).max(misc);
 
-        let dab_start = scale_range(config.dab_start_distance, 8.0);
+        let dab_start = scale_range(config.dab_start_distance, 6.0);
         let dab_max_freq = if config.auto_scale_for_player_count && player_count > 16 {
             let bonus = ((player_count - 16) / 8) as u64;
             (u64::from(config.dab_max_tick_freq).saturating_add(bonus)).clamp(1, 16)
@@ -299,9 +299,9 @@ impl EffectiveParams {
         };
 
         let active_chunk_radius = if config.auto_scale_for_player_count && player_count >= 50 {
-            config.active_chunk_tick_radius.min(2)
+            config.active_chunk_tick_radius.min(1)
         } else if config.auto_scale_for_player_count && player_count >= 25 {
-            config.active_chunk_tick_radius.min(3)
+            config.active_chunk_tick_radius.min(2)
         } else {
             config.active_chunk_tick_radius
         };
@@ -316,7 +316,7 @@ impl EffectiveParams {
         };
 
         let corridor_radius = f64::from(config.predictive_corridor_radius);
-        let active_chunk_corridor_radius = corridor_radius.max(24.0);
+        let active_chunk_corridor_radius = corridor_radius.max(32.0);
         let max_influence_radius = max_entity_range
             .max(active_chunk_radius_blocks)
             .max(active_chunk_corridor_radius)
@@ -529,11 +529,15 @@ impl WorldActivationSnapshot {
             return EntityTickDecision::Full;
         }
 
-        // Dynamic gameplay immunities so combat, falling, fire, water, vehicles,
-        // and freshly spawned entities never appear frozen.
+        let range_sq = self.activation_range_sq(entity_type);
+
+        // Dynamic gameplay immunities so combat, falling, water, vehicles,
+        // and freshly spawned entities never appear frozen. Distant daylight-burning
+        // undead only retain fire immunity near the activation perimeter so far-off
+        // zombies/skeletons do not defeat EAR in daytime.
         if !on_ground
             || in_water
-            || on_fire
+            || (on_fire && direct_sq <= range_sq * 1.5)
             || vel_sq > MOVING_ENTITY_IMMUNITY_VEL_SQ
             || entity.has_passengers()
             || entity.is_passenger()
@@ -552,7 +556,6 @@ impl WorldActivationSnapshot {
             return EntityTickDecision::Full;
         }
 
-        let range_sq = self.activation_range_sq(entity_type);
         let phased_tick = tick_count.wrapping_add(u64::from(entity.id().cast_unsigned()));
 
         if direct_sq > range_sq {

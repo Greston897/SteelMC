@@ -1544,6 +1544,19 @@ impl LivingEntityBase {
         }
     }
 
+    /// Updates fall-flying tick count and decrements post-impulse grace under one lock.
+    pub fn tick_fall_flying_and_post_impulse_grace(&self, fall_flying: bool) {
+        let mut state = self.state.lock();
+        if fall_flying {
+            state.fall_flying_ticks = state.fall_flying_ticks.wrapping_add(1);
+        } else {
+            state.fall_flying_ticks = 0;
+        }
+        if state.current_impulse_context_reset_grace_time > 0 {
+            state.current_impulse_context_reset_grace_time -= 1;
+        }
+    }
+
     /// Returns whether this living entity is sprinting.
     #[must_use]
     pub fn is_sprinting(&self) -> bool {
@@ -1926,6 +1939,43 @@ impl LivingEntityBase {
         } else {
             state.last_hurt_by_player = None;
             state.last_hurt_by_player_entity = None;
+        }
+    }
+
+    /// Runs vanilla end-of-`baseTick` living timers and combat-memory cleanup under one lock.
+    pub fn finish_base_tick_living_state(&self, tick_count: i32) {
+        let (last_hurt_mob, last_hurt_by_mob, last_hurt_by_mob_timestamp) = {
+            let mut state = self.state.lock();
+            if state.hurt_time > 0 {
+                state.hurt_time -= 1;
+            }
+            if state.last_hurt_by_player_memory_time > 0 {
+                state.last_hurt_by_player_memory_time -= 1;
+            } else {
+                state.last_hurt_by_player = None;
+                state.last_hurt_by_player_entity = None;
+            }
+            if state.last_hurt_mob.is_none() && state.last_hurt_by_mob.is_none() {
+                return;
+            }
+            (
+                state.last_hurt_mob.as_ref().and_then(WeakEntity::upgrade),
+                state
+                    .last_hurt_by_mob
+                    .as_ref()
+                    .and_then(WeakEntity::upgrade),
+                state.last_hurt_by_mob_timestamp,
+            )
+        };
+
+        if last_hurt_mob.is_some_and(|target| living_is_dead(&target)) {
+            self.set_last_hurt_mob(None, tick_count);
+        }
+
+        if let Some(hurt_by) = last_hurt_by_mob
+            && (living_is_dead(&hurt_by) || tick_count - last_hurt_by_mob_timestamp > 100)
+        {
+            self.set_last_hurt_by_mob(None, tick_count);
         }
     }
 

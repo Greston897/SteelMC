@@ -137,6 +137,13 @@ impl EntityTracker {
         }
     }
 
+    /// Returns whether no entities are currently tracked.
+    #[inline]
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entities.is_empty()
+    }
+
     /// Starts tracking an entity.
     ///
     /// Sends spawn packets to players already watching the entity chunk and
@@ -471,6 +478,12 @@ impl EntityTracker {
             };
 
             if entity.is_removed() {
+                return true;
+            }
+
+            // Entities skipped by smart activation (EAR) that no player is tracking
+            // did not mutate state on this tick; avoid per-entity mutex locks.
+            if tracked.seen_count.load(Ordering::Relaxed) == 0 && entity.base().is_ear_sleeping() {
                 return true;
             }
 

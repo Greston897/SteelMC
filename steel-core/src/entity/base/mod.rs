@@ -470,6 +470,8 @@ pub struct EntityBase {
     hurt_marked: AtomicBool,
     /// Cached `world.get_min_y() - 64` threshold (`i32::MAX` when no world is bound yet).
     below_world_y: AtomicI32,
+    /// True when the entity was skipped by smart activation (EAR) on the last world tick.
+    ear_sleeping: AtomicBool,
 }
 
 impl EntityBase {
@@ -544,6 +546,7 @@ impl EntityBase {
             needs_velocity_sync: AtomicBool::new(false),
             hurt_marked: AtomicBool::new(false),
             below_world_y: AtomicI32::new(below_world_y),
+            ear_sleeping: AtomicBool::new(false),
         }
     }
 
@@ -603,6 +606,32 @@ impl EntityBase {
     #[inline]
     pub fn known_speed(&self) -> DVec3 {
         self.state.lock().last_known_speed
+    }
+
+    /// Records whether this entity was skipped by smart proximity activation (EAR).
+    #[inline]
+    pub fn set_ear_sleeping(&self, sleeping: bool) {
+        self.ear_sleeping.store(sleeping, Ordering::Relaxed);
+    }
+
+    /// Returns whether this entity was skipped by smart proximity activation on the last tick.
+    #[inline]
+    #[must_use]
+    pub fn is_ear_sleeping(&self) -> bool {
+        self.ear_sleeping.load(Ordering::Relaxed)
+    }
+
+    /// Reads `(no_physics, position, width, eye_height)` under one state lock for `is_in_wall`.
+    #[inline]
+    #[must_use]
+    pub fn in_wall_snapshot(&self) -> (bool, DVec3, f32, f32) {
+        let state = self.state.lock();
+        (
+            state.no_physics,
+            state.position,
+            state.dimensions.width,
+            state.dimensions.eye_height,
+        )
     }
 
     /// Returns the number of ticks this entity has existed for.

@@ -99,6 +99,13 @@ impl WorldBlockEntityTickers {
         Self::default()
     }
 
+    /// Returns whether there are currently no registered ticking block entities.
+    #[inline]
+    #[must_use]
+    pub(crate) fn is_empty(&self) -> bool {
+        !self.has_tickers.load(Ordering::Acquire)
+    }
+
     /// Reconciles one live storage owner with its state-selected ticker.
     ///
     /// Rebinding an existing position preserves its global registration slot.

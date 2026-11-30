@@ -86,10 +86,8 @@ pub trait LivingEntity: Entity {
         self.living_base().tick_swing_state();
         self.entity_base_tick();
         self.tick_living_environmental_damage();
-        self.living_base().decrement_hurt_time();
-        self.living_base().tick_last_hurt_by_player_memory();
         self.living_base()
-            .tick_living_combat_memory(self.tick_count());
+            .finish_base_tick_living_state(self.tick_count());
     }
 
     /// Returns vanilla arm-swing animation state.
@@ -2457,10 +2455,9 @@ pub trait LivingEntity: Entity {
         if let Some(mob) = self.as_mob() {
             mob.tick_body_rotation_control();
         }
-        self.living_base()
-            .tick_fall_flying_state(self.is_fall_flying());
         self.refresh_dirty_attributes();
-        self.living_base().tick_post_impulse_grace_time();
+        self.living_base()
+            .tick_fall_flying_and_post_impulse_grace(self.is_fall_flying());
     }
 
     /// Returns whether the given item in the given slot allows elytra-style gliding.

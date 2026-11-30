@@ -1,5 +1,7 @@
 use steel_protocol::packets::game::{CEntityEvent, CGameEvent, GameEventType};
-use steel_registry::vanilla_game_rules::{IMMEDIATE_RESPAWN, LIMITED_CRAFTING, REDUCED_DEBUG_INFO};
+use steel_registry::vanilla_game_rules::{
+    IMMEDIATE_RESPAWN, LIMITED_CRAFTING, MAX_ENTITY_CRAMMING, REDUCED_DEBUG_INFO,
+};
 use steel_utils::Identifier;
 use steel_utils::entity_events::EntityStatus;
 use steel_utils::types::GameType;
@@ -322,6 +324,11 @@ impl World {
     fn on_game_rule_updated(&self, key: &Identifier, value: &GameRuleValue) {
         if key == ADVANCE_TIME.key() {
             self.broadcast_time_sync();
+        } else if key == MAX_ENTITY_CRAMMING.key()
+            && let Some(&limit) = value.downcast_ref::<i32>()
+        {
+            self.cached_max_entity_cramming
+                .store(limit, Ordering::Relaxed);
         } else if key == IMMEDIATE_RESPAWN.key()
             && let Some(&enabled) = value.downcast_ref::<bool>()
         {

@@ -2074,7 +2074,8 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
 
     /// Returns whether the entity is currently suffocating inside a solid block.
     fn is_in_wall(&self) -> bool {
-        if self.no_physics() {
+        let (no_physics, position, width, eye_height) = self.base().in_wall_snapshot();
+        if no_physics {
             return false;
         }
 
@@ -2082,10 +2083,9 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
             return false;
         };
 
-        let position = self.position();
-        let check_width = f64::from(self.base().dimensions().width * 0.8);
+        let check_width = f64::from(width * 0.8);
         let eye_box = entity_eye_suffocation_box(
-            DVec3::new(position.x, self.get_eye_y(), position.z),
+            DVec3::new(position.x, position.y + f64::from(eye_height), position.z),
             check_width,
         );
 

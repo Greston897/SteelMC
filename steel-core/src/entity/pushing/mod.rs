@@ -2,8 +2,6 @@
 
 use std::cell::RefCell;
 
-use steel_registry::vanilla_game_rules::MAX_ENTITY_CRAMMING;
-
 use super::selector::EntitySelector;
 use super::{Entity, LivingEntity, SharedEntity};
 use crate::world::World;
@@ -31,7 +29,7 @@ impl EntityPush {
 
         let target = pusher.as_entity_event_source();
         let candidates = if let Some(default_push) = target.as_default_entity_push() {
-            let max_cramming = world.get_game_rule(&MAX_ENTITY_CRAMMING);
+            let max_cramming = world.cached_max_entity_cramming();
             let target_id = target.id();
             let borrow_limit = usize::try_from(max_cramming)
                 .ok()
