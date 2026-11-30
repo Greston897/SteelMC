@@ -187,35 +187,47 @@ impl Player {
 
     /// Updates the player's pose in entity data based on current state.
     pub fn update_pose(&self) {
-        if !self.can_player_fit_within_blocks_and_entities_when(EntityPose::Swimming) {
-            return;
-        }
-
         let desired_pose = self.get_desired_pose();
         let is_spectator = self.game_mode() == GameType::Spectator;
-        let fits_desired_pose =
-            is_spectator || self.can_player_fit_within_blocks_and_entities_when(desired_pose);
-        let fits_crouching = !fits_desired_pose
-            && self.can_player_fit_within_blocks_and_entities_when(EntityPose::Sneaking);
+        let actual_pose = if desired_pose == EntityPose::Standing
+            && !is_spectator
+            && !self.is_passenger()
+            && self.can_player_fit_within_blocks_and_entities_when(EntityPose::Standing)
+        {
+            // Standing (0.6x1.8) strictly encloses Swimming (0.6x0.6), so one check suffices.
+            EntityPose::Standing
+        } else {
+            if !self.can_player_fit_within_blocks_and_entities_when(EntityPose::Swimming) {
+                return;
+            }
 
-        let Some(actual_pose) = select_actual_pose(
-            desired_pose,
-            PoseFit {
-                spectator: is_spectator,
-                passenger: self.is_passenger(),
-                desired_pose: fits_desired_pose,
-                crouching: fits_crouching,
-                swimming: true,
-            },
-        ) else {
-            return;
+            let fits_desired_pose =
+                is_spectator || self.can_player_fit_within_blocks_and_entities_when(desired_pose);
+            let fits_crouching = !fits_desired_pose
+                && self.can_player_fit_within_blocks_and_entities_when(EntityPose::Sneaking);
+
+            let Some(pose) = select_actual_pose(
+                desired_pose,
+                PoseFit {
+                    spectator: is_spectator,
+                    passenger: self.is_passenger(),
+                    desired_pose: fits_desired_pose,
+                    crouching: fits_crouching,
+                    swimming: true,
+                },
+            ) else {
+                return;
+            };
+            pose
         };
 
-        self.base.set_pose_and_dimensions(
-            actual_pose,
-            <Self as Entity>::dimensions_for_pose(self, actual_pose),
-        );
-        self.entity_data.lock().base_mut().pose.set(actual_pose);
+        let dimensions = <Self as Entity>::dimensions_for_pose(self, actual_pose);
+        let changed = self
+            .base
+            .set_pose_and_dimensions_if_changed(actual_pose, dimensions);
+        if changed {
+            self.entity_data.lock().base_mut().pose.set(actual_pose);
+        }
     }
 }
 

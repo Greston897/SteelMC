@@ -4,6 +4,7 @@
 //! entity tracking range as client chunks, multiplies it by 16, caps it by the
 //! player's view distance, and then checks horizontal squared distance.
 
+use std::mem;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU32, Ordering},
@@ -40,6 +41,54 @@ const BLOCKS_PER_CHUNK: f64 = 16.0;
 pub struct EntityTracker {
     /// Maps entity ID to its tracking data.
     entities: scc::HashMap<i32, TrackedEntity>,
+    /// Reusable per-tick outbound batch buffers to avoid repeated heap churn.
+    scratch: SyncMutex<SendChangesScratch>,
+    /// Tick counter used to periodically sweep sleeping weak handles for dead entities.
+    sweep_counter: AtomicU32,
+}
+
+#[derive(Default)]
+struct SendChangesScratch {
+    dead_entities: Vec<i32>,
+    entities_to_refresh: Vec<i32>,
+    passenger_packets_to_send: Vec<(i32, CSetPassengers)>,
+    packets_to_broadcast: Vec<(i32, EntityMovementSyncPacket)>,
+    self_movement_packets: Vec<(i32, EntityMovementSyncPacket)>,
+    entity_data_to_broadcast: Vec<(i32, Vec<DataValue>)>,
+    attributes_to_broadcast: Vec<(i32, Vec<AttributeSnapshot>)>,
+    mob_effect_packets_to_send: Vec<(i32, MobEffectSyncPacket)>,
+    equipment_to_broadcast: Vec<(i32, Vec<EquipmentSlotItem>)>,
+    entity_links_to_broadcast: Vec<(i32, CSetEntityLink)>,
+}
+
+impl SendChangesScratch {
+    fn with_initial_capacities() -> Self {
+        Self {
+            dead_entities: Vec::with_capacity(8),
+            entities_to_refresh: Vec::with_capacity(8),
+            passenger_packets_to_send: Vec::with_capacity(8),
+            packets_to_broadcast: Vec::with_capacity(16),
+            self_movement_packets: Vec::with_capacity(8),
+            entity_data_to_broadcast: Vec::with_capacity(16),
+            attributes_to_broadcast: Vec::with_capacity(8),
+            mob_effect_packets_to_send: Vec::with_capacity(8),
+            equipment_to_broadcast: Vec::with_capacity(8),
+            entity_links_to_broadcast: Vec::with_capacity(8),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.dead_entities.clear();
+        self.entities_to_refresh.clear();
+        self.passenger_packets_to_send.clear();
+        self.packets_to_broadcast.clear();
+        self.self_movement_packets.clear();
+        self.entity_data_to_broadcast.clear();
+        self.attributes_to_broadcast.clear();
+        self.mob_effect_packets_to_send.clear();
+        self.equipment_to_broadcast.clear();
+        self.entity_links_to_broadcast.clear();
+    }
 }
 
 /// Packet sinks used by [`EntityTracker::send_changes`].
@@ -96,6 +145,8 @@ struct TrackedEntity {
     seen_by: SyncRwLock<FxHashSet<i32>>,
     /// Lock-free mirror of `seen_by.len()` so out-of-view checks skip lock acquisition.
     seen_count: AtomicU32,
+    /// Shared lock-free EAR sleep flag from `EntityBase`, checked before `Weak::upgrade`.
+    ear_sleeping: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -134,6 +185,8 @@ impl EntityTracker {
     pub fn new() -> Self {
         Self {
             entities: scc::HashMap::with_capacity(1024),
+            scratch: SyncMutex::new(SendChangesScratch::with_initial_capacities()),
+            sweep_counter: AtomicU32::new(0),
         }
     }
 
@@ -220,6 +273,7 @@ impl EntityTracker {
             registered_chunk,
             seen_count: AtomicU32::new(players_to_notify.len() as u32),
             seen_by: SyncRwLock::new(players_to_notify),
+            ear_sleeping: entity.base().ear_sleeping_flag(),
         };
 
         assert!(
@@ -457,21 +511,38 @@ impl EntityTracker {
 
         let scan_start = profiler.map(|_| Instant::now());
         let mut scanned_entities = 0u64;
-        // Lazy zero-alloc buffers: most ticks produce zero packets in almost every bucket.
-        let mut dead_entities = Vec::new();
-        let mut entities_to_refresh = Vec::new();
-        let mut passenger_packets_to_send = Vec::new();
-        let mut packets_to_broadcast = Vec::new();
-        let mut self_movement_packets = Vec::new();
-        let mut entity_data_to_broadcast = Vec::new();
-        let mut attributes_to_broadcast = Vec::new();
-        let mut mob_effect_packets_to_send = Vec::new();
-        let mut equipment_to_broadcast = Vec::new();
-        let mut entity_links_to_broadcast = Vec::new();
+        let full_sweep = self
+            .sweep_counter
+            .fetch_add(1, Ordering::Relaxed)
+            .is_multiple_of(64);
+        let mut scratch = mem::take(&mut *self.scratch.lock());
+        scratch.clear();
+        let SendChangesScratch {
+            dead_entities,
+            entities_to_refresh,
+            passenger_packets_to_send,
+            packets_to_broadcast,
+            self_movement_packets,
+            entity_data_to_broadcast,
+            attributes_to_broadcast,
+            mob_effect_packets_to_send,
+            equipment_to_broadcast,
+            entity_links_to_broadcast,
+        } = &mut scratch;
 
         self.entities.iter_sync(|entity_id, tracked| {
             scanned_entities += 1;
             let entity_id = *entity_id;
+
+            // Fast lock-free skip BEFORE `Weak::upgrade()` for EAR-sleeping entities:
+            // any external impulse, hurt, passenger mount, or removal clears `ear_sleeping`.
+            if !full_sweep
+                && tracked.ear_sleeping.load(Ordering::Relaxed)
+                && !tracked.had_passengers.load(Ordering::Relaxed)
+            {
+                return true;
+            }
+
             let Some(entity) = tracked.entity.upgrade() else {
                 dead_entities.push(entity_id);
                 return true;
@@ -637,18 +708,18 @@ impl EntityTracker {
             );
         }
 
-        for entity_id in dead_entities {
+        for entity_id in dead_entities.drain(..) {
             self.remove_dead_entity(entity_id);
         }
 
-        for (player_id, packet) in passenger_packets_to_send {
+        for (player_id, packet) in passenger_packets_to_send.drain(..) {
             (senders.passengers)(player_id, packet);
         }
 
         if !entities_to_refresh.is_empty() {
             let t0 = profiler.map(|_| Instant::now());
             let count = entities_to_refresh.len() as u64;
-            for entity_id in entities_to_refresh {
+            for entity_id in entities_to_refresh.drain(..) {
                 self.refresh_entity_players(entity_id, &get_players_in_chunk, &get_player);
             }
             if let (Some((prof, world_tag)), Some(start)) = (profiler, t0) {
@@ -667,10 +738,10 @@ impl EntityTracker {
         if !packets_to_broadcast.is_empty() || !self_movement_packets.is_empty() {
             let t0 = profiler.map(|_| Instant::now());
             let count = (packets_to_broadcast.len() + self_movement_packets.len()) as u64;
-            for (entity_id, packet) in packets_to_broadcast {
+            for (entity_id, packet) in packets_to_broadcast.drain(..) {
                 (senders.movement)(entity_id, packet);
             }
-            for (player_id, packet) in self_movement_packets {
+            for (player_id, packet) in self_movement_packets.drain(..) {
                 (senders.self_movement)(player_id, packet);
             }
             if let (Some((prof, world_tag)), Some(start)) = (profiler, t0) {
@@ -689,7 +760,7 @@ impl EntityTracker {
         if !entity_data_to_broadcast.is_empty() {
             let t0 = profiler.map(|_| Instant::now());
             let count = entity_data_to_broadcast.len() as u64;
-            for (entity_id, dirty_entity_data) in entity_data_to_broadcast {
+            for (entity_id, dirty_entity_data) in entity_data_to_broadcast.drain(..) {
                 (senders.entity_data)(entity_id, dirty_entity_data);
             }
             if let (Some((prof, world_tag)), Some(start)) = (profiler, t0) {
@@ -708,10 +779,10 @@ impl EntityTracker {
         if !equipment_to_broadcast.is_empty() || !attributes_to_broadcast.is_empty() {
             let t0 = profiler.map(|_| Instant::now());
             let count = (equipment_to_broadcast.len() + attributes_to_broadcast.len()) as u64;
-            for (entity_id, dirty_equipment) in equipment_to_broadcast {
+            for (entity_id, dirty_equipment) in equipment_to_broadcast.drain(..) {
                 (senders.equipment)(entity_id, CSetEquipment::new(entity_id, dirty_equipment));
             }
-            for (entity_id, dirty_attributes) in attributes_to_broadcast {
+            for (entity_id, dirty_attributes) in attributes_to_broadcast.drain(..) {
                 (senders.attributes)(entity_id, dirty_attributes);
             }
             if let (Some((prof, world_tag)), Some(start)) = (profiler, t0) {
@@ -730,10 +801,10 @@ impl EntityTracker {
         if !mob_effect_packets_to_send.is_empty() || !entity_links_to_broadcast.is_empty() {
             let t0 = profiler.map(|_| Instant::now());
             let count = (mob_effect_packets_to_send.len() + entity_links_to_broadcast.len()) as u64;
-            for (player_id, packet) in mob_effect_packets_to_send {
+            for (player_id, packet) in mob_effect_packets_to_send.drain(..) {
                 (senders.mob_effects)(player_id, packet);
             }
-            for (entity_id, packet) in entity_links_to_broadcast {
+            for (entity_id, packet) in entity_links_to_broadcast.drain(..) {
                 (senders.entity_link)(entity_id, packet);
             }
             if let (Some((prof, world_tag)), Some(start)) = (profiler, t0) {
@@ -748,6 +819,8 @@ impl EntityTracker {
                 );
             }
         }
+
+        *self.scratch.lock() = scratch;
     }
 
     /// Removes a player from every entity pairing and despawns those entities from their client.

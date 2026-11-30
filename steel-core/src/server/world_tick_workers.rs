@@ -144,11 +144,12 @@ impl WorldTickWorkers {
             }
 
             for (index, response) in dispatched {
-                let timings = response
-                    .await
-                    .map_err(|_| WorldTickWorkerError::MissingResponse {
-                        world: Arc::clone(&self.workers[index].world_key),
-                    })?;
+                let timings =
+                    response
+                        .await
+                        .map_err(|_| WorldTickWorkerError::MissingResponse {
+                            world: Arc::clone(&self.workers[index].world_key),
+                        })?;
                 results[index] = Some(timings);
             }
         }

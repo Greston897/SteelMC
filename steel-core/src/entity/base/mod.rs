@@ -471,7 +471,7 @@ pub struct EntityBase {
     /// Cached `world.get_min_y() - 64` threshold (`i32::MAX` when no world is bound yet).
     below_world_y: AtomicI32,
     /// True when the entity was skipped by smart activation (EAR) on the last world tick.
-    ear_sleeping: AtomicBool,
+    ear_sleeping: Arc<AtomicBool>,
 }
 
 impl EntityBase {
@@ -546,7 +546,7 @@ impl EntityBase {
             needs_velocity_sync: AtomicBool::new(false),
             hurt_marked: AtomicBool::new(false),
             below_world_y: AtomicI32::new(below_world_y),
-            ear_sleeping: AtomicBool::new(false),
+            ear_sleeping: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -619,6 +619,13 @@ impl EntityBase {
     #[must_use]
     pub fn is_ear_sleeping(&self) -> bool {
         self.ear_sleeping.load(Ordering::Relaxed)
+    }
+
+    /// Returns a shared handle to the lock-free EAR sleeping flag for the entity tracker.
+    #[inline]
+    #[must_use]
+    pub(crate) fn ear_sleeping_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.ear_sleeping)
     }
 
     /// Returns `(position, bounding_box)` when the entity is resting on solid ground
@@ -1175,6 +1182,7 @@ impl EntityBase {
             vehicle_relationships.passengers.push(passenger_ref);
         }
         vehicle.base().has_passengers.store(true, Ordering::Release);
+        vehicle.base().ear_sleeping.store(false, Ordering::Release);
     }
 
     /// Sets the vanilla boarding cooldown in ticks.
@@ -1340,6 +1348,7 @@ impl EntityBase {
                 lifecycle.removal_reason = Some(reason);
                 lifecycle.pending_world_change = None;
                 self.is_removed.store(true, Ordering::Release);
+                self.ear_sleeping.store(false, Ordering::Release);
                 self.has_pending_world_change
                     .store(false, Ordering::Release);
                 (
@@ -1572,14 +1581,33 @@ impl EntityBase {
 
     /// Sets pose and dimensions, then rebuilds the default position-centered box.
     pub fn set_pose_and_dimensions(&self, pose: EntityPose, dimensions: EntityDimensions) {
+        let _ = self.set_pose_and_dimensions_if_changed(pose, dimensions);
+    }
+
+    /// Sets pose and dimensions only when either value or the derived bounding box changed.
+    ///
+    /// Returns `true` if the state changed and the bounding-box callback was notified.
+    pub fn set_pose_and_dimensions_if_changed(
+        &self,
+        pose: EntityPose,
+        dimensions: EntityDimensions,
+    ) -> bool {
         let bounding_box = {
             let mut state = self.state.lock();
+            let expected_box = EntityBaseState::make_bounding_box(state.position, dimensions);
+            if state.pose == pose
+                && state.dimensions == dimensions
+                && state.bounding_box == expected_box
+            {
+                return false;
+            }
             state.pose = pose;
             state.dimensions = dimensions;
-            state.bounding_box = EntityBaseState::make_bounding_box(state.position, dimensions);
+            state.bounding_box = expected_box;
             state.bounding_box
         };
         self.notify_bounding_box_changed(bounding_box);
+        true
     }
 
     fn notify_bounding_box_changed(&self, bounding_box: WorldAabb) {
@@ -1612,6 +1640,7 @@ impl EntityBase {
         }
 
         self.needs_velocity_sync.store(true, Ordering::Release);
+        self.ear_sleeping.store(false, Ordering::Release);
     }
 
     /// Advances this entity's tick counter by one.
@@ -1778,6 +1807,7 @@ impl EntityBase {
     /// Marks this entity's velocity as needing to be synced to clients.
     pub fn mark_velocity_sync(&self) {
         self.needs_velocity_sync.store(true, Ordering::Release);
+        self.ear_sleeping.store(false, Ordering::Release);
     }
 
     /// Clears the vanilla velocity sync marker after send processing.
@@ -1788,6 +1818,7 @@ impl EntityBase {
     /// Marks this entity as hurt for vanilla self-inclusive motion sync.
     pub fn mark_hurt(&self) {
         self.hurt_marked.store(true, Ordering::Release);
+        self.ear_sleeping.store(false, Ordering::Release);
     }
 
     /// Clears the vanilla hurt-marked motion sync flag.

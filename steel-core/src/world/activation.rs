@@ -319,11 +319,11 @@ impl EffectiveParams {
 
         let auto_scale = config.auto_scale_for_player_count;
         let active_chunk_radius_blocks = if auto_scale && player_count >= 50 {
-            (f64::from(config.active_chunk_tick_radius.min(1)) * 16.0 + 12.0).min(20.0)
+            (f64::from(config.active_chunk_tick_radius.min(1)) * 16.0).max(12.0)
         } else if auto_scale && player_count >= 25 {
-            f64::from(config.active_chunk_tick_radius.min(2)) * 16.0 + 12.0
+            (f64::from(config.active_chunk_tick_radius.min(2)) * 16.0 + 4.0).max(12.0)
         } else {
-            f64::from(config.active_chunk_tick_radius) * 16.0 + 12.0
+            (f64::from(config.active_chunk_tick_radius) * 16.0 + 4.0).max(12.0)
         };
 
         let distant_chunk_interval = if config.distant_chunk_tick_interval == 0 {
@@ -667,7 +667,7 @@ impl WorldActivationSnapshot {
             return EntityTickDecision::Full;
         }
 
-        let (pos, on_ground, in_water, on_fire, vel_sq) = entity.base().activation_snapshot();
+        let (pos, on_ground, in_water, _, vel_sq) = entity.base().activation_snapshot();
         let (direct_sq, moving_seg_sq) = self.query_distances(pos.x, pos.z);
 
         // Fast path: inside immediate DAB-free radius or inside a moving player's
@@ -687,12 +687,10 @@ impl WorldActivationSnapshot {
 
         // Dynamic gameplay immunities so player combat, falling, water, vehicles,
         // strong knockback impulses, and freshly spawned entities never appear frozen.
-        // Normal mob strolling does not bypass EAR/DAB outside `dab_start_distance`,
-        // and distant daylight-burning undead only retain fire/hurt immunity inside
-        // the activation perimeter so far-off mobs do not defeat EAR in daytime.
+        // Ambient daylight fire and distant hurt ticks do not bypass DAB outside
+        // `dab_start_distance`, while player-inflicted damage stays full 20 TPS.
         if !on_ground
             || in_water
-            || (on_fire && direct_sq <= range_sq)
             || vel_immune
             || entity.has_passengers()
             || entity.is_passenger()
@@ -701,22 +699,21 @@ impl WorldActivationSnapshot {
             return EntityTickDecision::Full;
         }
         if let Some(living) = entity.as_living_entity()
-            && (living.is_dead_or_dying()
-                || living.living_base().has_recent_player_hurt()
-                || (direct_sq <= range_sq && living.hurt_time() > 0))
-        {
-            return EntityTickDecision::Full;
-        }
-        if let Some(mob) = mob
-            && direct_sq <= range_sq * 1.5
-            && mob.mob_base().has_target_hint()
+            && (living.is_dead_or_dying() || living.living_base().has_recent_player_hurt())
         {
             return EntityTickDecision::Full;
         }
 
         let phased_tick = tick_count.wrapping_add(u64::from(entity.id().cast_unsigned()));
+        let has_target = mob.is_some_and(|m| m.mob_base().has_target_hint());
 
         if direct_sq > range_sq {
+            if has_target && direct_sq <= range_sq * 1.25 {
+                if phased_tick.is_multiple_of(4) {
+                    return EntityTickDecision::Full;
+                }
+                return EntityTickDecision::InactiveSkip;
+            }
             let interval = self.params.inactive_interval;
             if phased_tick.is_multiple_of(interval) {
                 // Periodic wakeup tick runs despawn & light housekeeping.
@@ -726,14 +723,18 @@ impl WorldActivationSnapshot {
         }
 
         // Inside activation range but beyond `dab_start_distance`: smoothly throttle
-        // heavy mob AI steps proportionally to squared distance (DAB). Calm grounded
-        // mobs skip the full tick on throttled ticks; actively running mobs run smooth
-        // physics with heavy AI skipped.
+        // heavy mob AI steps proportionally to squared distance (DAB). Pursuing mobs
+        // cap their DAB divisor so pursuit stays responsive until entering `dab_start`.
         if mob.is_some() && self.params.dab_max_freq > 1 {
             let span = (range_sq - self.params.dab_start_sq).max(1.0);
             let frac = ((direct_sq - self.params.dab_start_sq) / span).clamp(0.0, 1.0);
-            let freq = (1.0 + frac * ((self.params.dab_max_freq - 1) as f64)).round() as u64;
-            let freq = freq.clamp(1, self.params.dab_max_freq);
+            let max_freq = if has_target {
+                self.params.dab_max_freq.min(4)
+            } else {
+                self.params.dab_max_freq
+            };
+            let freq = (1.0 + frac * ((max_freq - 1) as f64)).round() as u64;
+            let freq = freq.clamp(1, max_freq);
             if freq > 1 && !phased_tick.is_multiple_of(freq) {
                 if vel_sq <= 0.01 {
                     return EntityTickDecision::InactiveSkip;

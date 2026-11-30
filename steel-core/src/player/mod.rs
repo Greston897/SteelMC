@@ -79,6 +79,7 @@ use sleep_state::PlayerSleepState;
 use std::io::Cursor;
 use std::ptr;
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU8;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock, Weak};
 use std::time::{Duration, Instant};
@@ -340,6 +341,9 @@ pub struct Player {
 
     /// Delta-tracking state for `CSetHealth` deduplication.
     health_sync: SyncMutex<HealthSyncState>,
+
+    /// Cached creative range modifier state (`0` = unset, `1` = non-creative, `2` = creative).
+    creative_range_state: AtomicU8,
 
     /// The Player's Experience
     pub experience: SyncMutex<Experience>,
@@ -1006,6 +1010,7 @@ impl Player {
             living_base,
             food_data: SyncMutex::new(FoodData::new()),
             health_sync: SyncMutex::new(HealthSyncState::new()),
+            creative_range_state: AtomicU8::new(0),
             experience: SyncMutex::new(Experience::default()),
             permissions: SyncMutex::new(PlayerPermissionState::default()),
             requested_debug_subscriptions: SyncMutex::new(Vec::new()),
@@ -3359,16 +3364,15 @@ impl LivingEntity for Player {
             self.update_player_attributes();
             // Vanilla `Player.tick` calls `advancements.tick()`, which re-runs the
             // registered `location` predicates against the player's new position.
-            let location_context = {
-                let position = self.position();
-                let mut context = TriggerContext::at(&world, position);
-                context.player_sneaking = Some(self.is_discrete());
-                context
-            };
             {
                 let mut advancements = self.advancements.lock();
-                advancements.trigger_location(self, &location_context);
-                advancements.trigger_tick(self, &location_context);
+                if advancements.has_location_or_tick_listeners() {
+                    let position = self.position();
+                    let mut context = TriggerContext::at(&world, position);
+                    context.player_sneaking = Some(self.is_discrete());
+                    advancements.trigger_location(self, &context);
+                    advancements.trigger_tick(self, &context);
+                }
                 advancements.flush_dirty(self, true);
             }
             // Vanilla `ServerPlayer.tick`: the post-effect push follows the

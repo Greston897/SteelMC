@@ -1242,15 +1242,15 @@ pub trait Mob: LivingEntity + Leashable {
 
         let reach = self.get_pickup_reach();
         let search_box = self.bounding_box().inflate_xyz(reach.x, reach.y, reach.z);
-        let Some(entities) = world.entity_manager().try_with_entities_in_aabb(
-            &search_box,
-            None,
-            |entities| {
-                !entities
-                    .iter()
-                    .any(|entity| entity.downcast_ref::<ItemEntity>().is_some())
-            },
-        ) else {
+        let Some(entities) =
+            world
+                .entity_manager()
+                .try_with_entities_in_aabb(&search_box, None, |entities| {
+                    !entities
+                        .iter()
+                        .any(|entity| entity.downcast_ref::<ItemEntity>().is_some())
+                })
+        else {
             return;
         };
 
