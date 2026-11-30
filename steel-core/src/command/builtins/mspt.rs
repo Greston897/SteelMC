@@ -133,9 +133,8 @@ fn push_tps_row(children: &mut Vec<TextComponent>, snapshot: &MsptSnapshot, targ
         if idx > 0 {
             children.push(TextComponent::plain(" / ").color(Color::DarkGray));
         }
-        children.push(
-            TextComponent::plain(format!("{value:.1}")).color(tps_color(value, target_tps)),
-        );
+        children
+            .push(TextComponent::plain(format!("{value:.1}")).color(tps_color(value, target_tps)));
     }
     children.push(
         TextComponent::plain(format!(" (target {:.1})\n", snapshot.tps.target_tick_rate))
@@ -162,9 +161,8 @@ fn push_window_row(
         if idx > 0 {
             children.push(TextComponent::plain(" / ").color(Color::DarkGray));
         }
-        children.push(
-            TextComponent::plain(format!("{value:.2}")).color(mspt_color(value, target_ms)),
-        );
+        children
+            .push(TextComponent::plain(format!("{value:.2}")).color(mspt_color(value, target_ms)));
     }
     children.push(
         TextComponent::plain(format!(" ms ({} ticks)\n", window.sample_count))
@@ -237,7 +235,10 @@ mod tests {
         }
         let populated = build_mspt_message(&manager.mspt_snapshot()).to_plain(&DisplayResolutor);
         assert!(populated.contains("Current MSPT: 6.50ms"), "{populated}");
-        assert!(populated.contains("Target: 50.0ms [Running]"), "{populated}");
+        assert!(
+            populated.contains("Target: 50.0ms [Running]"),
+            "{populated}"
+        );
         assert!(
             populated.contains("TPS (5s / 1m / 5m / 15m): 20.0 / 20.0 / 20.0 / 20.0"),
             "{populated}"

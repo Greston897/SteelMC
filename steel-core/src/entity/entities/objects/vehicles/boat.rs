@@ -725,8 +725,8 @@ fn nearby_slipperiness_cached<T: AbstractBoat + ?Sized>(
     let mut count = 0_u32;
     for x in min_x..max_x {
         for z in min_z..max_z {
-            let edge_count = i32::from(x != min_x && x != max_x - 1)
-                + i32::from(z != min_z && z != max_z - 1);
+            let edge_count =
+                i32::from(x != min_x && x != max_x - 1) + i32::from(z != min_z && z != max_z - 1);
             if edge_count == 2 {
                 continue;
             }

@@ -590,8 +590,8 @@ impl TickRateManager {
         if history_len < MSPT_WINDOW_1M_TICKS {
             scratch.extend_from_slice(&self.tick_history_nanos[history_len - count..history_len]);
         } else {
-            let start = (self.tick_history_write_idx + MSPT_WINDOW_1M_TICKS - count)
-                % MSPT_WINDOW_1M_TICKS;
+            let start =
+                (self.tick_history_write_idx + MSPT_WINDOW_1M_TICKS - count) % MSPT_WINDOW_1M_TICKS;
             if start < self.tick_history_write_idx {
                 scratch.extend_from_slice(
                     &self.tick_history_nanos[start..self.tick_history_write_idx],
@@ -755,7 +755,11 @@ mod tests {
             "unexpected current_tps: {}",
             snap.tps.current_tps
         );
-        assert!(snap.tps.tps_1m < 19.6, "1m TPS should drop below 20: {}", snap.tps.tps_1m);
+        assert!(
+            snap.tps.tps_1m < 19.6,
+            "1m TPS should drop below 20: {}",
+            snap.tps.tps_1m
+        );
         assert!(
             snap.tps.tps_1m < snap.tps.tps_5m && snap.tps.tps_5m < snap.tps.tps_15m,
             "shorter EMA window must react faster: {:?}",
