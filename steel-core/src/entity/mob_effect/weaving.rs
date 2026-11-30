@@ -77,7 +77,7 @@ mod tests {
     use crate::behavior::init_behaviors;
     use crate::bootstrap::init_globals;
     use crate::entity::{
-        EntitySpawnPlacement, EntitySpawnReason, EntitySpawnRequest, spawn_entity,
+        Entity, EntitySpawnPlacement, EntitySpawnReason, EntitySpawnRequest, spawn_entity,
     };
     use crate::test_support::{TestPlayerBuilder, fresh_test_world, insert_ready_full_chunk};
 
@@ -121,14 +121,15 @@ mod tests {
                 .world
                 .set_game_rule(&vanilla_game_rules::MOB_GRIEFING, false)
         );
+        let origin = BlockPos::new(8, 64, 8);
         let zombie = spawn_entity(
             &fixture.world,
             EntitySpawnRequest {
                 entity_type: &vanilla_entities::ZOMBIE,
-                placement: EntitySpawnPlacement::Exact {
-                    pos: DVec3::new(8.5, 64.0, 8.5),
-                    y_rot: 0.0,
-                    x_rot: 0.0,
+                placement: EntitySpawnPlacement::Block {
+                    pos: origin,
+                    try_move_down: false,
+                    moved_up: false,
                 },
                 reason: EntitySpawnReason::Command,
                 finalize_spawn: false,
@@ -138,7 +139,6 @@ mod tests {
             },
         )
         .expect("zombie spawns");
-        let origin = BlockPos::new(8, 64, 8);
         WeavingBehavior.on_mob_removed(
             &fixture.world,
             zombie.as_living_entity().expect("zombie is living"),
@@ -172,9 +172,7 @@ mod tests {
 
         // In mid-air with no sturdy block below, 0 cobwebs are placed.
         let air_origin = BlockPos::new(8, 90, 8);
-        player
-            .base()
-            .set_position_local(DVec3::new(8.5, 90.0, 8.5));
+        player.base().set_position_local(DVec3::new(8.5, 90.0, 8.5));
         WeavingBehavior.on_mob_removed(&fixture.world, player.as_ref());
         assert_eq!(count_cobwebs_in_cube(&fixture.world, air_origin), 0);
     }

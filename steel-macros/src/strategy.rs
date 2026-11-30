@@ -143,8 +143,8 @@ mod tests {
 
     #[test]
     fn parses_prefixed_strategy_with_inner_strategy() {
-        let strategy: Strategy = syn::parse_str("Prefixed(u16, inner = VarLong)")
-            .expect("Prefixed with inner parses");
+        let strategy: Strategy =
+            syn::parse_str("Prefixed(u16, inner = VarLong)").expect("Prefixed with inner parses");
         assert_eq!(strategy.name_str(), "Prefixed");
         assert_eq!(
             strategy
@@ -201,9 +201,11 @@ mod tests {
             "steel_utils :: codec :: VarLong"
         );
 
-        let qualified: syn::Type =
-            syn::parse_str("my_mod::VarInt").expect("qualified type parses");
-        assert_eq!(expand_known_type(&qualified).to_string(), "my_mod :: VarInt");
+        let qualified: syn::Type = syn::parse_str("my_mod::VarInt").expect("qualified type parses");
+        assert_eq!(
+            expand_known_type(&qualified).to_string(),
+            "my_mod :: VarInt"
+        );
 
         let primitive: syn::Type = syn::parse_str("u32").expect("primitive type parses");
         assert_eq!(expand_known_type(&primitive).to_string(), "u32");

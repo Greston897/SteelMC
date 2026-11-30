@@ -503,35 +503,49 @@ mod tests {
 
         // Bottom four corners (y_in_cell = 0)
         assert_close(
-            interpolate_cell_value(0.0, 0.0, 0, 8, v000, v100, v010, v110, v001, v101, v011, v111),
+            interpolate_cell_value(
+                0.0, 0.0, 0, 8, v000, v100, v010, v110, v001, v101, v011, v111,
+            ),
             v000,
         );
         assert_close(
-            interpolate_cell_value(1.0, 0.0, 0, 8, v000, v100, v010, v110, v001, v101, v011, v111),
+            interpolate_cell_value(
+                1.0, 0.0, 0, 8, v000, v100, v010, v110, v001, v101, v011, v111,
+            ),
             v100,
         );
         assert_close(
-            interpolate_cell_value(0.0, 1.0, 0, 8, v000, v100, v010, v110, v001, v101, v011, v111),
+            interpolate_cell_value(
+                0.0, 1.0, 0, 8, v000, v100, v010, v110, v001, v101, v011, v111,
+            ),
             v001,
         );
         assert_close(
-            interpolate_cell_value(1.0, 1.0, 0, 8, v000, v100, v010, v110, v001, v101, v011, v111),
+            interpolate_cell_value(
+                1.0, 1.0, 0, 8, v000, v100, v010, v110, v001, v101, v011, v111,
+            ),
             v101,
         );
 
         // Top four corners (y_in_cell = cell_height)
         assert_close(
-            interpolate_cell_value(0.0, 0.0, 8, 8, v000, v100, v010, v110, v001, v101, v011, v111),
+            interpolate_cell_value(
+                0.0, 0.0, 8, 8, v000, v100, v010, v110, v001, v101, v011, v111,
+            ),
             v010,
         );
         assert_close(
-            interpolate_cell_value(1.0, 1.0, 8, 8, v000, v100, v010, v110, v001, v101, v011, v111),
+            interpolate_cell_value(
+                1.0, 1.0, 8, 8, v000, v100, v010, v110, v001, v101, v011, v111,
+            ),
             v111,
         );
 
         // Cell midpoint equals mean of all eight corners (4.5)
         assert_close(
-            interpolate_cell_value(0.5, 0.5, 4, 8, v000, v100, v010, v110, v001, v101, v011, v111),
+            interpolate_cell_value(
+                0.5, 0.5, 4, 8, v000, v100, v010, v110, v001, v101, v011, v111,
+            ),
             4.5,
         );
     }

@@ -83,8 +83,7 @@ impl MobEffectBehavior for OozingBehavior {
 
 #[cfg(test)]
 mod tests {
-    use glam::DVec3;
-    use steel_utils::ChunkPos;
+    use steel_utils::{BlockPos, ChunkPos};
 
     use super::*;
     use crate::behavior::init_behaviors;
@@ -112,10 +111,10 @@ mod tests {
             &fixture.world,
             EntitySpawnRequest {
                 entity_type: &vanilla_entities::ZOMBIE,
-                placement: EntitySpawnPlacement::Exact {
-                    pos: DVec3::new(8.5, 64.0, 8.5),
-                    y_rot: 0.0,
-                    x_rot: 0.0,
+                placement: EntitySpawnPlacement::Block {
+                    pos: BlockPos::new(8, 64, 8),
+                    try_move_down: false,
+                    moved_up: false,
                 },
                 reason: EntitySpawnReason::Command,
                 finalize_spawn: false,

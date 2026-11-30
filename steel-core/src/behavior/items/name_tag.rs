@@ -39,10 +39,9 @@ impl ItemBehavior for NameTagItem {
 mod tests {
     use std::sync::Arc;
 
-    use glam::DVec3;
     use steel_registry::{vanilla_entities, vanilla_items};
-    use steel_utils::ChunkPos;
     use steel_utils::types::GameType;
+    use steel_utils::{BlockPos, ChunkPos};
     use text_components::TextComponent;
 
     use super::*;
@@ -72,10 +71,10 @@ mod tests {
             &fixture.world,
             EntitySpawnRequest {
                 entity_type: &vanilla_entities::PIG,
-                placement: EntitySpawnPlacement::Exact {
-                    pos: DVec3::new(8.5, 64.0, 8.5),
-                    y_rot: 0.0,
-                    x_rot: 0.0,
+                placement: EntitySpawnPlacement::Block {
+                    pos: BlockPos::new(8, 64, 8),
+                    try_move_down: false,
+                    moved_up: false,
                 },
                 reason: EntitySpawnReason::Command,
                 finalize_spawn: false,
@@ -105,7 +104,7 @@ mod tests {
 
         // Named tag cannot rename players (can_serialize == false).
         let mut named = ItemStack::with_count(&vanilla_items::NAME_TAG, 2);
-        named.set(CUSTOM_NAME, Some(TextComponent::plain("Dinnerbone")));
+        named.set(CUSTOM_NAME, TextComponent::plain("Dinnerbone"));
         assert_eq!(
             NameTagItem.interact_living_entity(
                 &mut named,

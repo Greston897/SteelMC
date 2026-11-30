@@ -156,8 +156,8 @@ mod tests {
             .game_rules
             .by_key(&Identifier::vanilla_static("random_tick_speed"))
             .expect("random_tick_speed rule exists");
-        let converted_int = flint_gamerule_value(rts, GameruleValue::Integer(12))
-            .expect("int gamerule converts");
+        let converted_int =
+            flint_gamerule_value(rts, GameruleValue::Integer(12)).expect("int gamerule converts");
         assert_eq!(converted_int.downcast_ref::<i32>(), Some(&12));
         assert!(flint_gamerule_value(rts, GameruleValue::Integer(i64::MAX)).is_err());
         assert!(flint_gamerule_value(rts, GameruleValue::Bool(true)).is_err());
@@ -186,11 +186,6 @@ mod tests {
         assert!(hit.inside);
         assert!(hit.world_border_hit);
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     #[test]
     fn block_round_trip_with_and_without_prefix() {

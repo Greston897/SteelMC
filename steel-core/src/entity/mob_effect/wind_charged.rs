@@ -35,11 +35,8 @@ impl MobEffectBehavior for WindChargedBehavior {
             f64::midpoint(bb.min_y(), bb.max_y()),
             mob.position().z,
         );
-        let mut options = ExplosionOptions::new(
-            center,
-            WIND_CHARGED_RADIUS,
-            ExplosionInteraction::Trigger,
-        );
+        let mut options =
+            ExplosionOptions::new(center, WIND_CHARGED_RADIUS, ExplosionInteraction::Trigger);
         options.damage_source = Some(DamageSource::environment(
             &vanilla_damage_types::WIND_CHARGE,
         ));
@@ -64,7 +61,7 @@ mod tests {
     use crate::behavior::init_behaviors;
     use crate::bootstrap::init_globals;
     use crate::entity::{
-        EntitySpawnPlacement, EntitySpawnReason, EntitySpawnRequest, spawn_entity,
+        Entity, EntitySpawnPlacement, EntitySpawnReason, EntitySpawnRequest, spawn_entity,
     };
     use crate::player::ResetReason;
     use crate::test_support::{TestPlayerBuilder, fresh_test_world, insert_ready_full_chunk};
@@ -84,25 +81,23 @@ mod tests {
         );
 
         let victim = TestPlayerBuilder::new(Arc::clone(&fixture.world), "Nearby", 30).build();
-        victim
-            .base()
-            .set_position_local(DVec3::new(9.5, 64.0, 8.0));
+        victim.base().set_position_local(DVec3::new(9.5, 64.0, 8.0));
         victim.set_client_loaded(true);
         assert!(
             fixture
                 .world
                 .add_player(Arc::clone(&victim), ResetReason::InitialJoin)
         );
-        let initial_health = victim.health();
+        let initial_health = victim.get_health();
 
         let dying = spawn_entity(
             &fixture.world,
             EntitySpawnRequest {
                 entity_type: &vanilla_entities::ZOMBIE,
-                placement: EntitySpawnPlacement::Exact {
-                    pos: DVec3::new(8.0, 64.0, 8.0),
-                    y_rot: 0.0,
-                    x_rot: 0.0,
+                placement: EntitySpawnPlacement::Block {
+                    pos: BlockPos::new(8, 64, 8),
+                    try_move_down: false,
+                    moved_up: false,
                 },
                 reason: EntitySpawnReason::Command,
                 finalize_spawn: false,
@@ -116,7 +111,7 @@ mod tests {
 
         WindChargedBehavior.on_mob_removed(&fixture.world, dying_living);
 
-        assert_eq!(victim.health(), initial_health);
+        assert_eq!(victim.get_health(), initial_health);
         assert!(
             victim.velocity().x > 0.0,
             "wind charged burst must push nearby players, got {:?}",

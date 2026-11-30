@@ -263,7 +263,7 @@ mod tests {
                 .add_player(Arc::clone(&flying), ResetReason::InitialJoin)
         );
 
-        let initial_health = grounded.health();
+        let initial_health = grounded.get_health();
         let charge = Arc::new(BreezeWindChargeEntity::new(
             &vanilla_entities::BREEZE_WIND_CHARGE,
             22,
@@ -272,7 +272,7 @@ mod tests {
         ));
         charge.explode(&fixture.world);
 
-        assert_eq!(grounded.health(), initial_health);
+        assert_eq!(grounded.get_health(), initial_health);
         assert!(
             grounded.velocity().x > 0.0,
             "breeze wind charge must knock back grounded players, got {:?}",

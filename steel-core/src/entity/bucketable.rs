@@ -302,10 +302,10 @@ mod tests {
                 &fixture.world,
                 EntitySpawnRequest {
                     entity_type,
-                    placement: EntitySpawnPlacement::Exact {
-                        pos: DVec3::new(8.5, 64.0, 9.5),
-                        y_rot: 0.0,
-                        x_rot: 0.0,
+                    placement: EntitySpawnPlacement::Block {
+                        pos: BlockPos::new(8, 64, 9),
+                        try_move_down: false,
+                        moved_up: false,
                     },
                     reason: EntitySpawnReason::Command,
                     finalize_spawn: false,
@@ -384,10 +384,10 @@ mod tests {
             &fixture.world,
             EntitySpawnRequest {
                 entity_type: &vanilla_entities::AXOLOTL,
-                placement: EntitySpawnPlacement::Exact {
-                    pos: DVec3::new(8.5, 64.0, 9.5),
-                    y_rot: 0.0,
-                    x_rot: 0.0,
+                placement: EntitySpawnPlacement::Block {
+                    pos: BlockPos::new(8, 64, 9),
+                    try_move_down: false,
+                    moved_up: false,
                 },
                 reason: EntitySpawnReason::Command,
                 finalize_spawn: false,
@@ -469,10 +469,10 @@ mod tests {
             &fixture.world,
             EntitySpawnRequest {
                 entity_type: &vanilla_entities::TADPOLE,
-                placement: EntitySpawnPlacement::Exact {
-                    pos: DVec3::new(8.5, 64.0, 9.5),
-                    y_rot: 0.0,
-                    x_rot: 0.0,
+                placement: EntitySpawnPlacement::Block {
+                    pos: BlockPos::new(8, 64, 9),
+                    try_move_down: false,
+                    moved_up: false,
                 },
                 reason: EntitySpawnReason::Command,
                 finalize_spawn: false,

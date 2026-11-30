@@ -42,8 +42,7 @@ impl ReadFrom for SDebugSubscriptionRequest {
                 "debug subscription count exceeds remaining packet bytes",
             ));
         }
-        let mut subscriptions =
-            Vec::with_capacity(len.min(MAX_INITIAL_SUBSCRIPTIONS_CAPACITY));
+        let mut subscriptions = Vec::with_capacity(len.min(MAX_INITIAL_SUBSCRIPTIONS_CAPACITY));
         for _ in 0..len {
             subscriptions.push(VarInt::read(data)?.0);
         }

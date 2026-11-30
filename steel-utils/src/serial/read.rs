@@ -158,13 +158,13 @@ mod tests {
         0xAB_u8.write(&mut buf).expect("u8 writes");
         0x1234_u16.write(&mut buf).expect("u16 writes");
         0xDEAD_BEEF_u32.write(&mut buf).expect("u32 writes");
-        let big_u64 = 0x0102_0304_0506_0708_u64;
-        big_u64.write(&mut buf).expect("u64 writes");
+        let unsigned_wide = 0x0102_0304_0506_0708_u64;
+        unsigned_wide.write(&mut buf).expect("u64 writes");
         (-42_i8).write(&mut buf).expect("i8 writes");
         (-12_345_i16).write(&mut buf).expect("i16 writes");
         (-987_654_321_i32).write(&mut buf).expect("i32 writes");
-        let big_i64 = -1_234_567_890_123_i64;
-        big_i64.write(&mut buf).expect("i64 writes");
+        let signed_wide = -1_234_567_890_123_i64;
+        signed_wide.write(&mut buf).expect("i64 writes");
         1.5_f32.write(&mut buf).expect("f32 writes");
         (-2.25_f64).write(&mut buf).expect("f64 writes");
         Some(99_u16).write(&mut buf).expect("Some writes");
@@ -211,7 +211,10 @@ mod tests {
             [1, 2, 3, 4]
         );
         assert_eq!(Uuid::read(&mut cursor).expect("uuid reads"), uuid);
-        assert_eq!(String::read(&mut cursor).expect("string reads"), "hello steel");
+        assert_eq!(
+            String::read(&mut cursor).expect("string reads"),
+            "hello steel"
+        );
         assert_eq!(Identifier::read(&mut cursor).expect("identifier reads"), id);
         assert_eq!(cursor.position(), buf.len() as u64);
     }

@@ -638,7 +638,8 @@ fn default_block_particles() -> ExplosionParticlePalette {
 
 #[cfg(test)]
 mod tests {
-    use steel_registry::{BlockTag, vanilla_blocks};
+    use steel_registry::vanilla_block_tags::BlockTag;
+    use steel_registry::vanilla_blocks;
 
     use super::*;
     use crate::behavior::init_behaviors;
@@ -705,13 +706,7 @@ mod tests {
             netherrack,
             1.2,
         ));
-        assert!(wind.should_block_explode(
-            &explosion,
-            &fixture.world,
-            BlockPos::ZERO,
-            stone,
-            1.2,
-        ));
+        assert!(wind.should_block_explode(&explosion, &fixture.world, BlockPos::ZERO, stone, 1.2,));
 
         let blockless = SimpleExplosionDamageCalculator::new(false, true, None, None);
         assert!(blockless.should_damage_entity(&explosion, grounded.as_ref()));
