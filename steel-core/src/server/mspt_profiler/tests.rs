@@ -1,6 +1,6 @@
 use std::env;
 use std::fs::{self, OpenOptions};
-use std::io::{Cursor, Write as _};
+use std::io::{self, Cursor, Write as _};
 use std::path::Path;
 use std::slice;
 use std::sync::Arc;
@@ -153,7 +153,7 @@ fn emit_ci_report_section(slug: &str, section_title: &str, body: &str) {
         );
         let _ = writeln!(file, "{body}");
     }
-    eprintln!("\n=== MSPT PROBE: {section_title} ===\n{body}");
+    let _ = writeln!(io::stderr(), "\n=== MSPT PROBE: {section_title} ===\n{body}");
 }
 
 fn insert_entity_ticking_chunk(world: &Arc<World>, pos: ChunkPos) -> Arc<ChunkHolder> {
