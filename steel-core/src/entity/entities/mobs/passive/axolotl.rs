@@ -16,19 +16,22 @@ use steel_registry::entity_type::{
     EntityAttachmentPoint, EntityAttachments, EntityDimensions, EntityTypeRef,
 };
 use steel_registry::item_stack::ItemStack;
+use steel_registry::items::ItemRef;
 use steel_registry::sound_event::SoundEventRef;
 use steel_registry::vanilla_attributes;
 use steel_registry::vanilla_damage_types;
 use steel_registry::vanilla_entity_data::AxolotlEntityData;
 use steel_registry::vanilla_item_tags::ItemTag;
-use steel_registry::{REGISTRY, TaggedRegistryExt, sound_events};
+use steel_registry::{REGISTRY, TaggedRegistryExt, sound_events, vanilla_items};
 use steel_utils::locks::SyncMutex;
+use steel_utils::nbt::NbtValueInput as _;
 use steel_utils::types::InteractionHand;
 use steel_utils::{DowncastType, DowncastTypeKey};
 
 use crate::behavior::InteractionResult;
 use crate::entity::ai::goal::{BreathAirGoal, MeleeAttackGoal, PanicGoal, RandomSwimmingGoal};
 use crate::entity::ai::path::PathType;
+use crate::entity::bucketable::{self, Bucketable};
 use crate::entity::damage::DamageSource;
 use crate::entity::entities::mobs::passive::fish::{
     check_water_animal_spawn_rules, tick_breathing, travel_in_water,
@@ -454,6 +457,40 @@ impl Mob for AxolotlEntity {
 }
 
 impl PathfinderMob for AxolotlEntity {}
+
+impl Bucketable for AxolotlEntity {
+    fn is_from_bucket(&self) -> bool {
+        Self::is_from_bucket(self)
+    }
+
+    fn set_from_bucket(&self, from_bucket: bool) {
+        Self::set_from_bucket(self, from_bucket);
+    }
+
+    fn bucket_item(&self) -> ItemRef {
+        &vanilla_items::AXOLOTL_BUCKET
+    }
+
+    fn pickup_sound(&self) -> SoundEventRef {
+        &sound_events::ITEM_BUCKET_FILL_AXOLOTL
+    }
+
+    fn copy_bucket_data_to_nbt(&self, nbt: &mut NbtCompound) {
+        bucketable::write_base_bucket_data(self, nbt);
+        nbt.insert("Variant", self.variant_id());
+        nbt.insert("Age", AgeableMob::get_age(self));
+    }
+
+    fn read_bucket_data_from_nbt(&self, nbt: &NbtCompound) {
+        bucketable::read_base_bucket_data(self, nbt);
+        if let Some(variant) = nbt.int_value("Variant") {
+            self.set_variant_id(variant);
+        }
+        if let Some(age) = nbt.int_value("Age") {
+            AgeableMob::set_age(self, age);
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

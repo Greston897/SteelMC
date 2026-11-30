@@ -1696,24 +1696,27 @@ pub trait LivingEntity: Entity {
 
     /// Returns vanilla base `LivingEntity.canBeAffected` eligibility.
     fn default_can_be_affected(&self, effect: &MobEffectInstance) -> bool {
-        if REGISTRY
-            .entity_types
-            .is_in_tag(self.entity_type(), &EntityTypeTag::IMMUNE_TO_INFESTED)
+        let kind = effect.effect();
+        if kind == vanilla_mob_effects::INFESTED
+            && REGISTRY
+                .entity_types
+                .is_in_tag(self.entity_type(), &EntityTypeTag::IMMUNE_TO_INFESTED)
         {
-            return effect.effect() != vanilla_mob_effects::INFESTED;
+            return false;
         }
-        if REGISTRY
-            .entity_types
-            .is_in_tag(self.entity_type(), &EntityTypeTag::IMMUNE_TO_OOZING)
+        if kind == vanilla_mob_effects::OOZING
+            && REGISTRY
+                .entity_types
+                .is_in_tag(self.entity_type(), &EntityTypeTag::IMMUNE_TO_OOZING)
         {
-            return effect.effect() != vanilla_mob_effects::OOZING;
+            return false;
         }
-        if REGISTRY
-            .entity_types
-            .is_in_tag(self.entity_type(), &EntityTypeTag::IGNORES_POISON_AND_REGEN)
+        if (kind == vanilla_mob_effects::REGENERATION || kind == vanilla_mob_effects::POISON)
+            && REGISTRY
+                .entity_types
+                .is_in_tag(self.entity_type(), &EntityTypeTag::IGNORES_POISON_AND_REGEN)
         {
-            return effect.effect() != vanilla_mob_effects::REGENERATION
-                && effect.effect() != vanilla_mob_effects::POISON;
+            return false;
         }
 
         true

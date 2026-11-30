@@ -149,14 +149,41 @@ impl Ord for Advancement {
     }
 }
 
-impl WriteTo for Advancement {
-    fn write(&self, writer: &mut impl Write) -> std::io::Result<()> {
+impl Advancement {
+    /// Serializes this advancement holder using vanilla's
+    /// `AdvancementHolder.STREAM_CODEC` layout, embedding the positioned node's
+    /// `(x, y)` coordinates inside `Some(DisplayInfo)` and omitting them when
+    /// `display` is `None`.
+    ///
+    /// # Errors
+    ///
+    /// Returns any I/O error raised by `writer`.
+    pub fn write_with_position(
+        &self,
+        writer: &mut impl Write,
+        x: f32,
+        y: f32,
+    ) -> std::io::Result<()> {
         self.key.write(writer)?;
         self.parent.write(writer)?;
-        self.display.write(writer)?;
+        match &self.display {
+            Some(display) => {
+                true.write(writer)?;
+                display.write_with_position(writer, x, y)?;
+            }
+            None => {
+                false.write(writer)?;
+            }
+        }
         self.requirements.write(writer)?;
         self.send_telemetry_event.write(writer)?;
         Ok(())
+    }
+}
+
+impl WriteTo for Advancement {
+    fn write(&self, writer: &mut impl Write) -> std::io::Result<()> {
+        self.write_with_position(writer, 0.0, 0.0)
     }
 }
 

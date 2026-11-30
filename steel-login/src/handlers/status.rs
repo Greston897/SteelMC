@@ -55,3 +55,28 @@ fn encode_favicon_data_uri(icon: &[u8]) -> String {
     BASE64_STANDARD.encode_string(icon, &mut out);
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use base64::{Engine as _, prelude::BASE64_STANDARD};
+
+    use super::encode_favicon_data_uri;
+
+    #[test]
+    fn encode_favicon_data_uri_produces_valid_png_data_uri_across_padding_sizes() {
+        assert_eq!(encode_favicon_data_uri(&[]), "data:image/png;base64,");
+
+        let png_sig: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        for len in 1..=png_sig.len() {
+            let slice = &png_sig[..len];
+            let uri = encode_favicon_data_uri(slice);
+            let encoded = uri
+                .strip_prefix("data:image/png;base64,")
+                .expect("favicon must start with PNG data URI prefix");
+            let decoded = BASE64_STANDARD
+                .decode(encoded)
+                .expect("base64 body must decode");
+            assert_eq!(decoded.as_slice(), slice);
+        }
+    }
+}

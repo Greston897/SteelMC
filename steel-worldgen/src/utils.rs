@@ -484,3 +484,55 @@ fn interpolated_density<N: DimensionNoises>(
 
     noises.combine_interpolated(&mut *cache, &interpolated[..interp_count], 0, y, 0)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::interpolate_cell_value;
+
+    fn assert_close(actual: f32, expected: f32) {
+        assert!(
+            (actual - expected).abs() <= 1e-5,
+            "expected {expected}, got {actual}"
+        );
+    }
+
+    #[test]
+    fn interpolate_cell_value_recovers_all_eight_corners_and_midpoint() {
+        let corners = [1.0_f32, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+        let [v000, v100, v010, v110, v001, v101, v011, v111] = corners;
+
+        // Bottom four corners (y_in_cell = 0)
+        assert_close(
+            interpolate_cell_value(0.0, 0.0, 0, 8, v000, v100, v010, v110, v001, v101, v011, v111),
+            v000,
+        );
+        assert_close(
+            interpolate_cell_value(1.0, 0.0, 0, 8, v000, v100, v010, v110, v001, v101, v011, v111),
+            v100,
+        );
+        assert_close(
+            interpolate_cell_value(0.0, 1.0, 0, 8, v000, v100, v010, v110, v001, v101, v011, v111),
+            v001,
+        );
+        assert_close(
+            interpolate_cell_value(1.0, 1.0, 0, 8, v000, v100, v010, v110, v001, v101, v011, v111),
+            v101,
+        );
+
+        // Top four corners (y_in_cell = cell_height)
+        assert_close(
+            interpolate_cell_value(0.0, 0.0, 8, 8, v000, v100, v010, v110, v001, v101, v011, v111),
+            v010,
+        );
+        assert_close(
+            interpolate_cell_value(1.0, 1.0, 8, 8, v000, v100, v010, v110, v001, v101, v011, v111),
+            v111,
+        );
+
+        // Cell midpoint equals mean of all eight corners (4.5)
+        assert_close(
+            interpolate_cell_value(0.5, 0.5, 4, 8, v000, v100, v010, v110, v001, v101, v011, v111),
+            4.5,
+        );
+    }
+}

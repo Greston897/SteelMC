@@ -21,9 +21,7 @@ pub type AdvancementNodeRef = &'static AdvancementNode;
 
 impl WriteTo for AdvancementNodeRef {
     fn write(&self, writer: &mut impl Write) -> std::io::Result<()> {
-        self.value.write(writer)?;
-        self.x.write(writer)?;
-        self.y.write(writer)
+        self.value.write_with_position(writer, self.x, self.y)
     }
 }
 
@@ -292,5 +290,145 @@ impl AdvancementRegistry {
     pub fn remove_unloaded_advancement(&mut self, advancement: &Identifier) {
         self.unloaded_advancement
             .retain(|adv| adv.key() != advancement);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+    use std::io::Cursor;
+
+    use steel_utils::Identifier;
+    use steel_utils::codec::VarInt;
+    use steel_utils::serial::{PrefixedRead, ReadFrom, WriteTo};
+    use text_components::TextComponent;
+
+    use crate::advancement::display::{AdvancementType, DisplayInfo};
+    use crate::advancement::{Advancement, AdvancementRequirement};
+    use crate::{ItemStackTemplate, REGISTRY, init_vanilla_registry, vanilla_items};
+
+    fn decode_vanilla_advancement_holder(bytes: &[u8]) -> (Identifier, Option<(f32, f32)>, bool) {
+        let mut cursor = Cursor::new(bytes);
+        let id = Identifier::read(&mut cursor).expect("advancement id decodes");
+        let _parent = Option::<Identifier>::read(&mut cursor).expect("parent decodes");
+        let has_display = bool::read(&mut cursor).expect("display presence flag decodes");
+        let coords = if has_display {
+            let _title = TextComponent::read(&mut cursor).expect("title decodes");
+            let _description = TextComponent::read(&mut cursor).expect("description decodes");
+            let _icon = ItemStackTemplate::read(&mut cursor).expect("icon decodes");
+            let _frame = VarInt::read(&mut cursor).expect("frame decodes");
+            let flags = i32::read(&mut cursor).expect("flags decode");
+            if (flags & 1) != 0 {
+                let _bg = Identifier::read(&mut cursor).expect("background decodes");
+            }
+            let x = f32::read(&mut cursor).expect("x coordinate decodes inside DisplayInfo");
+            let y = f32::read(&mut cursor).expect("y coordinate decodes inside DisplayInfo");
+            Some((x, y))
+        } else {
+            None
+        };
+        let req_groups = usize::try_from(VarInt::read(&mut cursor).expect("req group len").0)
+            .expect("non-negative requirement groups");
+        for _ in 0..req_groups {
+            let req_len = usize::try_from(VarInt::read(&mut cursor).expect("req len").0)
+                .expect("non-negative requirements");
+            for _ in 0..req_len {
+                let _criterion =
+                    String::read_prefixed::<VarInt>(&mut cursor).expect("criterion string decodes");
+            }
+        }
+        let telemetry = bool::read(&mut cursor).expect("telemetry bool decodes");
+        assert_eq!(
+            cursor.position(),
+            bytes.len() as u64,
+            "no trailing bytes after AdvancementHolder for {id}"
+        );
+        (id, coords, telemetry)
+    }
+
+    #[test]
+    fn write_with_position_embeds_xy_inside_display_info() {
+        init_vanilla_registry();
+
+        let adv = Advancement {
+            key: Identifier::vanilla_static("story/test_display"),
+            parent: Some(Identifier::vanilla_static("story/root")),
+            display: Some(DisplayInfo {
+                title: TextComponent::plain("Title"),
+                description: TextComponent::plain("Desc"),
+                icon: ItemStackTemplate::new(&vanilla_items::DIAMOND),
+                background: Some(Identifier::vanilla_static("gui/advancements/backgrounds/stone")),
+                frame_type: AdvancementType::Challenge,
+                show_toast: true,
+                announce_chat: true,
+                hidden: false,
+            }),
+            requirements: AdvancementRequirement {
+                requirements: vec![vec![Cow::Borrowed("has_diamond")]],
+            },
+            send_telemetry_event: true,
+            ..Advancement::default()
+        };
+
+        let mut encoded = Vec::new();
+        adv.write_with_position(&mut encoded, 3.5, -2.25)
+            .expect("advancement with display encodes");
+
+        let (id, coords, telemetry) = decode_vanilla_advancement_holder(&encoded);
+        assert_eq!(id, adv.key);
+        assert_eq!(
+            coords.map(|(x, y)| (x.to_bits(), y.to_bits())),
+            Some((3.5_f32.to_bits(), (-2.25_f32).to_bits()))
+        );
+        assert!(telemetry);
+    }
+
+    #[test]
+    fn write_with_position_omits_xy_when_display_is_none() {
+        init_vanilla_registry();
+
+        let adv = Advancement {
+            key: Identifier::vanilla_static("recipes/test_hidden"),
+            parent: None,
+            display: None,
+            requirements: AdvancementRequirement {
+                requirements: vec![vec![Cow::Borrowed("has_item")]],
+            },
+            send_telemetry_event: false,
+            ..Advancement::default()
+        };
+
+        let mut encoded = Vec::new();
+        adv.write_with_position(&mut encoded, 9.0, 4.0)
+            .expect("displayless advancement encodes");
+
+        let (id, coords, telemetry) = decode_vanilla_advancement_holder(&encoded);
+        assert_eq!(id, adv.key);
+        assert_eq!(coords, None);
+        assert!(!telemetry);
+    }
+
+    #[test]
+    fn all_vanilla_advancement_nodes_encode_in_vanilla_wire_order() {
+        init_vanilla_registry();
+
+        let mut checked_with_display = 0usize;
+        let mut checked_without_display = 0usize;
+        for (_, node) in REGISTRY.advancements.iter() {
+            let mut encoded = Vec::new();
+            node.write(&mut encoded)
+                .expect("vanilla advancement node encodes");
+            let (id, coords, _) = decode_vanilla_advancement_holder(&encoded);
+            assert_eq!(&id, node.value().key());
+            if node.has_display() {
+                assert!(coords.is_some(), "display node {id} must carry x/y");
+                checked_with_display += 1;
+            } else {
+                assert!(coords.is_none(), "non-display node {id} must omit x/y");
+                checked_without_display += 1;
+            }
+        }
+        assert!(checked_with_display > 0);
+        assert!(checked_without_display > 0);
     }
 }

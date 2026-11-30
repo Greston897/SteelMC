@@ -15,7 +15,7 @@ use steel_registry::vanilla_game_rules::{
     BLOCK_EXPLOSION_DROP_DECAY, MOB_EXPLOSION_DROP_DECAY, MOB_GRIEFING, TNT_EXPLOSION_DROP_DECAY,
 };
 use steel_registry::{sound_events, vanilla_particle_types};
-use steel_utils::{BlockPos, BlockStateId};
+use steel_utils::{BlockPos, BlockStateId, Identifier};
 
 use crate::behavior::FLUID_BEHAVIORS;
 use crate::entity::damage::DamageSource;
@@ -251,6 +251,90 @@ fn default_block_explosion_resistance(state: BlockStateId, fluid: FluidState) ->
 pub struct DefaultExplosionDamageCalculator;
 
 impl ExplosionDamageCalculator for DefaultExplosionDamageCalculator {}
+
+/// Vanilla `net.minecraft.world.level.SimpleExplosionDamageCalculator`.
+///
+/// Configures whether an explosion affects blocks or deals entity damage, with
+/// an optional knockback multiplier (zeroed for flying players) and an optional
+/// block tag whose blocks absorb the explosion without being affected.
+#[derive(Clone, Copy, Debug)]
+pub struct SimpleExplosionDamageCalculator {
+    /// Whether the explosion may destroy or trigger blocks.
+    pub explodes_blocks: bool,
+    /// Whether the explosion deals damage to entities.
+    pub damages_entities: bool,
+    /// Optional knockback multiplier override (defaults to `1.0`).
+    pub knockback_multiplier: Option<f32>,
+    /// Optional block tag whose blocks are immune to the explosion.
+    pub immune_blocks: Option<&'static Identifier>,
+}
+
+impl SimpleExplosionDamageCalculator {
+    /// Vanilla's effectively infinite resistance returned for immune blocks.
+    const IMMUNE_RESISTANCE: f32 = 3_600_000.0;
+
+    /// Creates a new simple explosion damage calculator.
+    #[must_use]
+    pub const fn new(
+        explodes_blocks: bool,
+        damages_entities: bool,
+        knockback_multiplier: Option<f32>,
+        immune_blocks: Option<&'static Identifier>,
+    ) -> Self {
+        Self {
+            explodes_blocks,
+            damages_entities,
+            knockback_multiplier,
+            immune_blocks,
+        }
+    }
+}
+
+impl ExplosionDamageCalculator for SimpleExplosionDamageCalculator {
+    fn block_explosion_resistance(
+        &self,
+        _explosion: &dyn Explosion,
+        _world: &World,
+        _pos: BlockPos,
+        state: BlockStateId,
+        fluid: FluidState,
+    ) -> Option<f32> {
+        if let Some(tag) = self.immune_blocks {
+            return if state.get_block().has_tag(tag) {
+                Some(Self::IMMUNE_RESISTANCE)
+            } else {
+                None
+            };
+        }
+        default_block_explosion_resistance(state, fluid)
+    }
+
+    fn should_block_explode(
+        &self,
+        _explosion: &dyn Explosion,
+        _world: &World,
+        _pos: BlockPos,
+        state: BlockStateId,
+        _power: f32,
+    ) -> bool {
+        self.explodes_blocks
+            && !self
+                .immune_blocks
+                .is_some_and(|tag| state.get_block().has_tag(tag))
+    }
+
+    fn should_damage_entity(&self, _explosion: &dyn Explosion, _entity: &dyn Entity) -> bool {
+        self.damages_entities
+    }
+
+    fn knockback_multiplier(&self, entity: &dyn Entity) -> f32 {
+        if entity.is_flying_player() {
+            0.0
+        } else {
+            self.knockback_multiplier.unwrap_or(1.0)
+        }
+    }
+}
 
 /// Vanilla's calculator that delegates resistance and block decisions to the source entity.
 pub struct EntityBasedExplosionDamageCalculator<'a> {
@@ -550,4 +634,95 @@ fn default_block_particles() -> ExplosionParticlePalette {
         panic!("Vanilla explosion particle palette must be valid");
     };
     palette
+}
+
+#[cfg(test)]
+mod tests {
+    use steel_registry::{BlockTag, vanilla_blocks};
+
+    use super::*;
+    use crate::behavior::init_behaviors;
+    use crate::bootstrap::init_globals;
+    use crate::test_support::{TestPlayerBuilder, fresh_test_world};
+
+    #[test]
+    fn simple_explosion_damage_calculator_matches_vanilla_rules() {
+        init_globals();
+        init_behaviors();
+        let fixture = fresh_test_world("simple_explosion_damage_calculator");
+        let grounded = TestPlayerBuilder::new(Arc::clone(&fixture.world), "Grounded", 50).build();
+        let flying = TestPlayerBuilder::new(Arc::clone(&fixture.world), "Flying", 51).build();
+        flying.abilities.lock().flying = true;
+
+        let explosion = ServerExplosion::new(
+            &fixture.world,
+            None,
+            None,
+            None,
+            None,
+            DVec3::ZERO,
+            1.2,
+            false,
+            BlockInteraction::Trigger,
+        );
+
+        let wind = SimpleExplosionDamageCalculator::new(
+            true,
+            false,
+            Some(1.22),
+            Some(&BlockTag::INFINIBURN_NETHER),
+        );
+        assert!(!wind.should_damage_entity(&explosion, grounded.as_ref()));
+        assert_eq!(wind.knockback_multiplier(grounded.as_ref()), 1.22);
+        assert_eq!(wind.knockback_multiplier(flying.as_ref()), 0.0);
+
+        let netherrack = vanilla_blocks::NETHERRACK.default_state();
+        let stone = vanilla_blocks::STONE.default_state();
+        assert_eq!(
+            wind.block_explosion_resistance(
+                &explosion,
+                &fixture.world,
+                BlockPos::ZERO,
+                netherrack,
+                FluidState::EMPTY,
+            ),
+            Some(SimpleExplosionDamageCalculator::IMMUNE_RESISTANCE)
+        );
+        assert_eq!(
+            wind.block_explosion_resistance(
+                &explosion,
+                &fixture.world,
+                BlockPos::ZERO,
+                stone,
+                FluidState::EMPTY,
+            ),
+            None
+        );
+        assert!(!wind.should_block_explode(
+            &explosion,
+            &fixture.world,
+            BlockPos::ZERO,
+            netherrack,
+            1.2,
+        ));
+        assert!(wind.should_block_explode(
+            &explosion,
+            &fixture.world,
+            BlockPos::ZERO,
+            stone,
+            1.2,
+        ));
+
+        let blockless = SimpleExplosionDamageCalculator::new(false, true, None, None);
+        assert!(blockless.should_damage_entity(&explosion, grounded.as_ref()));
+        assert_eq!(blockless.knockback_multiplier(grounded.as_ref()), 1.0);
+        assert_eq!(blockless.knockback_multiplier(flying.as_ref()), 0.0);
+        assert!(!blockless.should_block_explode(
+            &explosion,
+            &fixture.world,
+            BlockPos::ZERO,
+            stone,
+            1.2,
+        ));
+    }
 }

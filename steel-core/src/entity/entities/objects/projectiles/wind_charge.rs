@@ -10,10 +10,11 @@
 //!   `Projectile → ThrowableProjectile` stack, so this entity reuses the shared
 //!   throwable tick (drag, hit raycast) with gravity disabled instead of
 //!   reimplementing vanilla's hurting-projectile loop.
-//! * The burst uses [`ExplosionInteraction::Trigger`], which leaves blocks in
-//!   place and only dispatches `BLOCK_ACTIVATE` so interactables react.
-//! * Vanilla applies an extra wind-charge-specific knockback multiplier; Steel
-//!   uses the standard explosion knockback formula with radius 1.2.
+//! * The burst uses [`ExplosionInteraction::Trigger`] together with
+//!   [`SimpleExplosionDamageCalculator`] (`explodes_blocks = true`,
+//!   `damages_entities = false`, `knockback_multiplier = Some(1.22)`), leaving
+//!   blocks in place while applying vanilla's damageless knockback burst (zeroed
+//!   for flying players).
 
 use std::sync::{Arc, Weak};
 
@@ -33,10 +34,17 @@ use crate::entity::{
     Entity, EntityBase, EntityBaseLoad, Projectile, ProjectileBase, ProjectileHit, RemovalReason,
     SharedEntity, ThrowableProjectile,
 };
-use crate::world::{ExplosionInteraction, ExplosionOptions, World};
+use crate::world::{
+    ExplosionInteraction, ExplosionOptions, SimpleExplosionDamageCalculator, World,
+};
 
 /// Vanilla `WindCharge.EXPLOSION_POWER`.
 pub const EXPLOSION_POWER: f32 = 1.2;
+
+/// Vanilla `WindCharge.EXPLOSION_DAMAGE_CALCULATOR`: triggers blocks, deals no
+/// explosion damage, and applies a 1.22x knockback multiplier.
+const WIND_CHARGE_DAMAGE_CALCULATOR: SimpleExplosionDamageCalculator =
+    SimpleExplosionDamageCalculator::new(true, false, Some(1.22), None);
 
 /// A thrown wind charge.
 #[entity_behavior(class = "WindCharge")]
@@ -95,6 +103,7 @@ impl WindChargeEntity {
         );
         options.source = Some(Arc::clone(self) as SharedEntity);
         options.damage_source = Some(self.wind_charge_damage_source());
+        options.damage_calculator = Some(&WIND_CHARGE_DAMAGE_CALCULATOR);
         options.small_explosion_particle =
             ParticleData::simple(&vanilla_particle_types::GUST_EMITTER_SMALL);
         options.large_explosion_particle =
@@ -175,9 +184,14 @@ impl ThrowableProjectile for WindChargeEntity {}
 #[cfg(test)]
 mod tests {
     use steel_registry::{init_vanilla_registry, vanilla_entities};
-    use steel_utils::{BlockPos, Direction};
+    use steel_utils::{BlockPos, ChunkPos, Direction};
 
     use super::*;
+    use crate::behavior::init_behaviors;
+    use crate::bootstrap::init_globals;
+    use crate::entity::LivingEntity;
+    use crate::player::ResetReason;
+    use crate::test_support::{TestPlayerBuilder, fresh_test_world, insert_ready_full_chunk};
     use crate::world::ClipHitResult;
 
     fn charge() -> Arc<WindChargeEntity> {
@@ -219,5 +233,55 @@ mod tests {
         Arc::clone(&charge).on_hit(&hit);
 
         assert!(charge.is_removed());
+    }
+
+    #[test]
+    fn burst_applies_damageless_knockback_and_skips_flying_players() {
+        init_globals();
+        init_behaviors();
+        let fixture = fresh_test_world("wind_charge_damageless_burst");
+        insert_ready_full_chunk(&fixture.world, ChunkPos::new(0, 0));
+
+        let grounded = TestPlayerBuilder::new(Arc::clone(&fixture.world), "Grounded", 10).build();
+        grounded
+            .base()
+            .set_position_local(DVec3::new(9.0, 64.0, 8.0));
+        grounded.set_client_loaded(true);
+        assert!(
+            fixture
+                .world
+                .add_player(Arc::clone(&grounded), ResetReason::InitialJoin)
+        );
+
+        let flying = TestPlayerBuilder::new(Arc::clone(&fixture.world), "Flying", 11).build();
+        flying.base().set_position_local(DVec3::new(7.0, 64.0, 8.0));
+        flying.abilities.lock().flying = true;
+        flying.set_client_loaded(true);
+        assert!(
+            fixture
+                .world
+                .add_player(Arc::clone(&flying), ResetReason::InitialJoin)
+        );
+
+        let initial_health = grounded.health();
+        let charge = Arc::new(WindChargeEntity::new(
+            &vanilla_entities::WIND_CHARGE,
+            12,
+            DVec3::new(8.0, 64.0, 8.0),
+            Arc::downgrade(&fixture.world),
+        ));
+        charge.explode(&fixture.world);
+
+        assert_eq!(grounded.health(), initial_health);
+        assert!(
+            grounded.velocity().x > 0.0,
+            "wind charge must knock back grounded players, got {:?}",
+            grounded.velocity()
+        );
+        assert_eq!(
+            flying.velocity(),
+            DVec3::ZERO,
+            "wind charge must not knock back flying players"
+        );
     }
 }
