@@ -1786,10 +1786,9 @@ impl World {
         }
 
         let random_tick_speed = self.get_game_rule(&RANDOM_TICK_SPEED) as u32;
-        self.cached_max_entity_cramming.store(
-            self.get_game_rule(&MAX_ENTITY_CRAMMING),
-            Ordering::Relaxed,
-        );
+        let max_entity_cramming = self.get_game_rule(&MAX_ENTITY_CRAMMING);
+        self.cached_max_entity_cramming
+            .store(max_entity_cramming, Ordering::Relaxed);
 
         // Refresh per-tick player proximity + predictive wake-up corridors (O(players),
         // lock-free reads for ChunkMap, WorldEntityManager, and ChunkSender).

@@ -359,7 +359,7 @@ fn sample_pixel_in_chunk(
 /// Vanilla does this in `ServerPlayerEntity.playerTick` for every non-empty
 /// inventory slot, independently of the per-item color update.
 pub fn send_map_packets(player: &Player) {
-    let mut map_ids: SmallVec<[MapId; 4]> = SmallVec::new();
+    let mut map_ids: SmallVec<[i32; 4]> = SmallVec::new();
     {
         let inventory = player.inventory.lock();
         for stack in inventory.get_items() {
