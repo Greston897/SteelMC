@@ -13,6 +13,7 @@ use std::time::Instant;
 
 use glam::DVec3;
 use rustc_hash::FxHashSet;
+use smallvec::SmallVec;
 use steel_protocol::packets::game::CBossEvent;
 use steel_protocol::packets::game::{
     AttributeSnapshot, CAddEntity, CRemoveEntities, CSetEntityData, CSetEntityLink,
@@ -1088,6 +1089,52 @@ impl EntityTracker {
                     .any(|player_id| !excluded_player_ids.contains(player_id))
             })
             .unwrap_or(false)
+    }
+
+    /// Collects player IDs tracking `entity_id` (excluding `exclude`) into `out` in a single
+    /// tracker lookup, returning whether at least one recipient was collected.
+    pub fn collect_tracking_player_ids_except(
+        &self,
+        entity_id: i32,
+        exclude: Option<i32>,
+        out: &mut SmallVec<[i32; 8]>,
+    ) -> bool {
+        out.clear();
+        let _ = self.entities.read_sync(&entity_id, |_, tracked| {
+            if tracked.seen_count.load(Ordering::Relaxed) == 0 {
+                return;
+            }
+            let seen_by = tracked.seen_by.read();
+            for &player_id in seen_by.iter() {
+                if Some(player_id) != exclude {
+                    out.push(player_id);
+                }
+            }
+        });
+        !out.is_empty()
+    }
+
+    /// Collects player IDs tracking `entity_id` (excluding `excluded_player_ids`) into `out`
+    /// in a single tracker lookup, returning whether at least one recipient was collected.
+    pub fn collect_tracking_player_ids_except_many(
+        &self,
+        entity_id: i32,
+        excluded_player_ids: &[i32],
+        out: &mut SmallVec<[i32; 8]>,
+    ) -> bool {
+        out.clear();
+        let _ = self.entities.read_sync(&entity_id, |_, tracked| {
+            if tracked.seen_count.load(Ordering::Relaxed) == 0 {
+                return;
+            }
+            let seen_by = tracked.seen_by.read();
+            for &player_id in seen_by.iter() {
+                if !excluded_player_ids.contains(&player_id) {
+                    out.push(player_id);
+                }
+            }
+        });
+        !out.is_empty()
     }
 
     /// Invokes `f` for each player currently tracking `entity_id` after releasing

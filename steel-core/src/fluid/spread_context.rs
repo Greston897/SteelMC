@@ -14,7 +14,7 @@ use steel_utils::BlockPos;
 use steel_utils::BlockStateId;
 
 use crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache;
-use crate::fluid::is_hole;
+use crate::fluid::conversion::is_hole_with_flowing;
 use crate::world::World;
 
 const SPREAD_GRID_RADIUS: i32 = 5;
@@ -46,6 +46,10 @@ pub(super) struct SpreadContext<'a> {
     world: &'a Arc<World>,
     /// The block from which spreading originates — used to compute relative cache keys.
     origin: BlockPos,
+    /// The fluid being spread.
+    fluid_id: FluidRef,
+    /// Pre-resolved flowing variant of `fluid_id` (avoids repeated registry key lookups).
+    flowing_fluid: FluidRef,
 }
 
 impl<'a> SpreadContext<'a> {
@@ -54,7 +58,12 @@ impl<'a> SpreadContext<'a> {
     /// `origin` must be the block that triggered the spread (the block passed to
     /// `get_spread()`), matching vanilla's `new FlowingFluid.SpreadContext(level, blockPos)`.
     #[must_use]
-    pub(super) const fn new(world: &'a Arc<World>, origin: BlockPos) -> Self {
+    pub(super) const fn new(
+        world: &'a Arc<World>,
+        origin: BlockPos,
+        fluid_id: FluidRef,
+        flowing_fluid: FluidRef,
+    ) -> Self {
         Self {
             state_grid: [None; SPREAD_GRID_LEN],
             hole_grid: [HOLE_UNCACHED; SPREAD_GRID_LEN],
@@ -63,7 +72,27 @@ impl<'a> SpreadContext<'a> {
             chunk_cache: LocalFullChunkHolderCache::new(),
             world,
             origin,
+            fluid_id,
+            flowing_fluid,
         }
+    }
+
+    /// Returns the fluid being spread.
+    #[must_use]
+    pub(super) const fn fluid_id(&self) -> FluidRef {
+        self.fluid_id
+    }
+
+    /// Returns the pre-resolved flowing variant of the fluid being spread.
+    #[must_use]
+    pub(super) const fn flowing_fluid(&self) -> FluidRef {
+        self.flowing_fluid
+    }
+
+    /// Reads a block state at a different Y level than `origin`, reusing the local chunk cache.
+    #[must_use]
+    pub(super) fn get_block_state_vertical(&mut self, pos: BlockPos) -> BlockStateId {
+        self.world.get_block_state_with_local_holder_cache(pos, &mut self.chunk_cache)
     }
 
     const fn grid_index(&self, pos: BlockPos) -> Option<usize> {
@@ -127,7 +156,7 @@ impl<'a> SpreadContext<'a> {
 
     /// Checks if the position is a hole (can fluid flow down into it?), with caching.
     #[must_use]
-    pub fn is_hole(&mut self, pos: BlockPos, fluid_id: FluidRef) -> bool {
+    pub fn is_hole(&mut self, pos: BlockPos) -> bool {
         if let Some(idx) = self.grid_index(pos) {
             let cached = self.hole_grid[idx];
             if cached != HOLE_UNCACHED {
@@ -138,7 +167,15 @@ impl<'a> SpreadContext<'a> {
             let below_state = self
                 .world
                 .get_block_state_with_local_holder_cache(below, &mut self.chunk_cache);
-            let result = is_hole(self.world, pos, state, below, below_state, fluid_id);
+            let result = is_hole_with_flowing(
+                self.world,
+                pos,
+                state,
+                below,
+                below_state,
+                self.fluid_id,
+                self.flowing_fluid,
+            );
             self.hole_grid[idx] = if result { HOLE_TRUE } else { HOLE_FALSE };
             return result;
         }
@@ -155,7 +192,15 @@ impl<'a> SpreadContext<'a> {
         let below_state = self
             .world
             .get_block_state_with_local_holder_cache(below, &mut self.chunk_cache);
-        let result = is_hole(self.world, pos, state, below, below_state, fluid_id);
+        let result = is_hole_with_flowing(
+            self.world,
+            pos,
+            state,
+            below,
+            below_state,
+            self.fluid_id,
+            self.flowing_fluid,
+        );
         self.hole_overflow
             .get_or_insert_with(FxHashMap::default)
             .insert(key, result);

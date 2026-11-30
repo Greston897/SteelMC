@@ -75,6 +75,7 @@ pub fn propagate_block_light_changes_with_empty_sections(
     positions: impl IntoIterator<Item = BlockPos>,
     empty_sections: impl IntoIterator<Item = LightSectionEmptinessChange>,
 ) -> Result<BlockLightUpdateResult, BlockLightPropagationContextError> {
+    let positions = positions.into_iter().collect::<Vec<_>>();
     let empty_sections = empty_sections.into_iter().collect::<Vec<_>>();
 
     workset.with_chunk_read_cache(|chunk_cache| {
@@ -92,31 +93,42 @@ pub fn propagate_block_light_changes_with_empty_sections(
         }
 
         chunk_cache.with_section_read_cache(|section_cache| {
-            chunk_cache.with_light_edit(LightLayer::Block, |mut light_edit| {
-                let mut queues = PooledPackedLightQueues::take();
-
-                {
-                    apply_block_empty_section_changes(
-                        section_cache,
-                        &mut light_edit,
-                        &empty_sections,
-                    );
-                    let mut context = BlockLightPropagationContext::new(
-                        section_cache,
-                        &mut light_edit,
-                        &mut queues,
-                    )?;
-                    for position in positions {
-                        context.check_block(position);
-                    }
-                    context.perform_light_decrease();
-                }
-
-                let mut updated_sections = Vec::new();
-                light_edit.commit(None, |section_pos| updated_sections.push(section_pos));
-                Ok(BlockLightUpdateResult { updated_sections })
-            })
+            let mut queues = PooledPackedLightQueues::take();
+            propagate_block_light_changes_in_cache(
+                chunk_cache,
+                section_cache,
+                &mut queues,
+                &positions,
+                &empty_sections,
+            )
         })
+    })
+}
+
+/// Runs block-light propagation using an already-acquired chunk/section read cache and queue pair.
+pub(crate) fn propagate_block_light_changes_in_cache(
+    chunk_cache: &super::LightChunkReadCache<'_>,
+    section_cache: &LightSectionReadCache<'_>,
+    queues: &mut PackedLightPropagationQueues,
+    positions: &[BlockPos],
+    empty_sections: &[LightSectionEmptinessChange],
+) -> Result<BlockLightUpdateResult, BlockLightPropagationContextError> {
+    chunk_cache.with_light_edit(LightLayer::Block, |mut light_edit| {
+        queues.clear();
+
+        {
+            apply_block_empty_section_changes(section_cache, &mut light_edit, empty_sections);
+            let mut context =
+                BlockLightPropagationContext::new(section_cache, &mut light_edit, queues)?;
+            for &position in positions {
+                context.check_block(position);
+            }
+            context.perform_light_decrease();
+        }
+
+        let mut updated_sections = Vec::new();
+        light_edit.commit(None, |section_pos| updated_sections.push(section_pos));
+        Ok(BlockLightUpdateResult { updated_sections })
     })
 }
 

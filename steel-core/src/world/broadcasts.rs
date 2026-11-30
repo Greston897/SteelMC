@@ -1,7 +1,89 @@
+use std::sync::Arc;
+
+use rustc_hash::{FxBuildHasher, FxHashMap};
+use smallvec::SmallVec;
+
 use super::{
     CPlayerChat, CSystemChat, ChunkPos, ClientPacket, ConnectionProtocol, EncodedPacket, Entity,
-    EntityMovementSyncPacket, LastSeen, NetworkConnection, Player, PlayerChunkView, World,
+    EntityMovementSyncPacket, LastSeen, NetworkConnection, Player, PlayerChunkView, PlayerMap,
+    World,
 };
+
+/// Per-tick snapshot of world players for lock-free, zero-clone lookups during
+/// entity-tracker packet broadcasts.
+pub(super) enum TickPlayerLookup {
+    Small(SmallVec<[(i32, Arc<Player>); 8]>),
+    Map(FxHashMap<i32, Arc<Player>>),
+}
+
+impl TickPlayerLookup {
+    pub(super) fn from_players(players: &PlayerMap) -> Self {
+        let len = players.len();
+        if len == 0 {
+            return Self::Small(SmallVec::new());
+        }
+        if len <= 8 {
+            let mut entries = SmallVec::with_capacity(len);
+            players.iter_players(|_, player| {
+                entries.push((player.id(), Arc::clone(player)));
+                true
+            });
+            Self::Small(entries)
+        } else {
+            let mut map = FxHashMap::with_capacity_and_hasher(len, FxBuildHasher);
+            players.iter_players(|_, player| {
+                map.insert(player.id(), Arc::clone(player));
+                true
+            });
+            Self::Map(map)
+        }
+    }
+
+    #[inline]
+    pub(super) fn is_empty(&self) -> bool {
+        match self {
+            Self::Small(entries) => entries.is_empty(),
+            Self::Map(map) => map.is_empty(),
+        }
+    }
+
+    #[inline]
+    pub(super) fn get(&self, entity_id: i32) -> Option<&Arc<Player>> {
+        match self {
+            Self::Small(entries) => entries
+                .iter()
+                .find_map(|(id, player)| (*id == entity_id).then_some(player)),
+            Self::Map(map) => map.get(&entity_id),
+        }
+    }
+}
+
+/// Sends an already-encoded packet to `recipient_ids` plus an optional `self_player`,
+/// moving `encoded` into the final live recipient to avoid unnecessary clones on the
+/// common single-viewer path.
+pub(super) fn send_encoded_to_player_ids(
+    player_lookup: &TickPlayerLookup,
+    recipient_ids: &[i32],
+    self_player: Option<&Arc<Player>>,
+    encoded: EncodedPacket,
+) {
+    let mut pending: Option<&Arc<Player>> = None;
+    for &player_id in recipient_ids {
+        if let Some(player) = player_lookup.get(player_id)
+            && let Some(prev) = pending.replace(player)
+        {
+            prev.connection.send_encoded(encoded.clone());
+        }
+    }
+    if let Some(player) = self_player
+        && let Some(prev) = pending.replace(player)
+    {
+        prev.connection.send_encoded(encoded.clone());
+    }
+    if let Some(last) = pending {
+        last.connection.send_encoded(encoded);
+    }
+}
 
 impl World {
     /// Broadcasts a signed chat message to all players in the world.
@@ -175,13 +257,19 @@ impl World {
         else {
             return;
         };
+        let mut pending: Option<Arc<Player>> = None;
         for entity_id in tracking_players {
             if Some(entity_id) == exclude {
                 continue;
             }
-            if let Some(player) = self.players.get_by_entity_id(entity_id) {
-                player.connection.send_encoded(encoded.clone());
+            if let Some(player) = self.players.get_by_entity_id(entity_id)
+                && let Some(prev) = pending.replace(player)
+            {
+                prev.connection.send_encoded(encoded.clone());
             }
+        }
+        if let Some(last) = pending {
+            last.connection.send_encoded(encoded);
         }
     }
 
@@ -195,13 +283,19 @@ impl World {
         exclude: Option<i32>,
     ) {
         let tracking_players = self.get_packet_tracking_players(chunk);
+        let mut pending: Option<Arc<Player>> = None;
         for entity_id in tracking_players {
             if Some(entity_id) == exclude {
                 continue;
             }
-            if let Some(player) = self.players.get_by_entity_id(entity_id) {
-                player.connection.send_encoded(packet.clone());
+            if let Some(player) = self.players.get_by_entity_id(entity_id)
+                && let Some(prev) = pending.replace(player)
+            {
+                prev.connection.send_encoded(packet.clone());
             }
+        }
+        if let Some(last) = pending {
+            last.connection.send_encoded(packet);
         }
     }
 
@@ -277,9 +371,13 @@ impl World {
         packet: P,
         exclude: Option<i32>,
     ) {
+        if self.players.is_empty() {
+            return;
+        }
+        let mut recipient_ids = SmallVec::<[i32; 8]>::new();
         if !self
             .entity_tracker
-            .has_tracking_players_except(entity_id, exclude)
+            .collect_tracking_player_ids_except(entity_id, exclude, &mut recipient_ids)
         {
             return;
         }
@@ -288,7 +386,7 @@ impl World {
         else {
             return;
         };
-        self.broadcast_to_entity_trackers_encoded(entity_id, encoded, exclude);
+        self.send_encoded_to_player_ids_direct(&recipient_ids, encoded);
     }
 
     /// Broadcasts a packet to players tracking an entity, excluding several players.
@@ -298,10 +396,15 @@ impl World {
         packet: P,
         excluded_player_ids: &[i32],
     ) {
-        if !self
-            .entity_tracker
-            .has_tracking_players_except_many(entity_id, excluded_player_ids)
-        {
+        if self.players.is_empty() {
+            return;
+        }
+        let mut recipient_ids = SmallVec::<[i32; 8]>::new();
+        if !self.entity_tracker.collect_tracking_player_ids_except_many(
+            entity_id,
+            excluded_player_ids,
+            &mut recipient_ids,
+        ) {
             return;
         }
         let Ok(encoded) =
@@ -309,16 +412,7 @@ impl World {
         else {
             return;
         };
-
-        self.entity_tracker
-            .for_each_tracking_player_id(entity_id, |player_id| {
-                if excluded_player_ids.contains(&player_id) {
-                    return;
-                }
-                if let Some(player) = self.players.get_by_entity_id(player_id) {
-                    player.connection.send_encoded(encoded.clone());
-                }
-            });
+        self.send_encoded_to_player_ids_direct(&recipient_ids, encoded);
     }
 
     /// Broadcasts an entity movement sync packet to players currently tracking an entity.
@@ -328,16 +422,20 @@ impl World {
         packet: EntityMovementSyncPacket,
         exclude: Option<i32>,
     ) {
+        if self.players.is_empty() {
+            return;
+        }
+        let mut recipient_ids = SmallVec::<[i32; 8]>::new();
         if !self
             .entity_tracker
-            .has_tracking_players_except(entity_id, exclude)
+            .collect_tracking_player_ids_except(entity_id, exclude, &mut recipient_ids)
         {
             return;
         }
         let Some(encoded) = self.encode_movement_sync_packet(packet) else {
             return;
         };
-        self.broadcast_to_entity_trackers_encoded(entity_id, encoded, exclude);
+        self.send_encoded_to_player_ids_direct(&recipient_ids, encoded);
     }
 
     /// Broadcasts an already-encoded packet to players currently tracking an entity.
@@ -347,15 +445,31 @@ impl World {
         packet: EncodedPacket,
         exclude: Option<i32>,
     ) {
-        self.entity_tracker
-            .for_each_tracking_player_id(entity_id, |player_id| {
-                if Some(player_id) == exclude {
-                    return;
-                }
-                if let Some(player) = self.players.get_by_entity_id(player_id) {
-                    player.connection.send_encoded(packet.clone());
-                }
-            });
+        if self.players.is_empty() {
+            return;
+        }
+        let mut recipient_ids = SmallVec::<[i32; 8]>::new();
+        if !self
+            .entity_tracker
+            .collect_tracking_player_ids_except(entity_id, exclude, &mut recipient_ids)
+        {
+            return;
+        }
+        self.send_encoded_to_player_ids_direct(&recipient_ids, packet);
+    }
+
+    fn send_encoded_to_player_ids_direct(&self, recipient_ids: &[i32], encoded: EncodedPacket) {
+        let mut pending: Option<Arc<Player>> = None;
+        for &player_id in recipient_ids {
+            if let Some(player) = self.players.get_by_entity_id(player_id)
+                && let Some(prev) = pending.replace(player)
+            {
+                prev.connection.send_encoded(encoded.clone());
+            }
+        }
+        if let Some(last) = pending {
+            last.connection.send_encoded(encoded);
+        }
     }
 
     pub(super) fn encode_movement_sync_packet(

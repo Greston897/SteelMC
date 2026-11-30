@@ -45,6 +45,7 @@ use crate::worldgen::feature::place_end_podium_in_world;
 use crate::worldgen::feature::rebuild_spike_crystal_in_world;
 use crate::worldgen::feature::rebuild_spike_in_world;
 use crate::{chunk::chunk_map::ChunkMapGameTickTimings, world::weather::Weather};
+use smallvec::SmallVec;
 use steel_registry::feature::EndGatewayConfiguration;
 use steel_registry::feature::EndSpike;
 use steel_registry::vanilla_entities::END_CRYSTAL;
@@ -2052,25 +2053,53 @@ impl World {
             let _span = tracing::trace_span!("entity_tracker_send_changes").entered();
             let tracker_start = profiler.as_ref().map(|_| Instant::now());
             let profiler_arg = profiler.as_deref().map(|prof| (prof, world_tag));
+            let player_lookup = broadcasts::TickPlayerLookup::from_players(&self.players);
             self.entity_tracker.send_changes_profiled(
                 |chunk| self.get_packet_tracking_players(chunk),
-                |player_id| self.players.get_by_entity_id(player_id),
+                |player_id| player_lookup.get(player_id).map(Arc::clone),
                 EntityChangeSenders {
                     movement: |entity_id, packet| {
-                        self.broadcast_movement_sync_to_entity_trackers(entity_id, packet, None);
-                    },
-                    self_movement: |player_id, packet| {
+                        if player_lookup.is_empty() {
+                            return;
+                        }
+                        let mut recipient_ids = SmallVec::<[i32; 8]>::new();
+                        if !self.entity_tracker.collect_tracking_player_ids_except(
+                            entity_id,
+                            None,
+                            &mut recipient_ids,
+                        ) {
+                            return;
+                        }
                         let Some(encoded) = self.encode_movement_sync_packet(packet) else {
                             return;
                         };
-                        let Some(player) = self.players.get_by_entity_id(player_id) else {
+                        broadcasts::send_encoded_to_player_ids(
+                            &player_lookup,
+                            &recipient_ids,
+                            None,
+                            encoded,
+                        );
+                    },
+                    self_movement: |player_id, packet| {
+                        let Some(player) = player_lookup.get(player_id) else {
+                            return;
+                        };
+                        let Some(encoded) = self.encode_movement_sync_packet(packet) else {
                             return;
                         };
                         player.connection.send_encoded(encoded);
                     },
                     entity_data: |entity_id, dirty_entity_data| {
-                        let self_player = self.players.get_by_entity_id(entity_id);
-                        let has_trackers = self.entity_tracker.has_tracking_players(entity_id);
+                        if player_lookup.is_empty() {
+                            return;
+                        }
+                        let self_player = player_lookup.get(entity_id);
+                        let mut recipient_ids = SmallVec::<[i32; 8]>::new();
+                        let has_trackers = self.entity_tracker.collect_tracking_player_ids_except(
+                            entity_id,
+                            None,
+                            &mut recipient_ids,
+                        );
                         if !has_trackers && self_player.is_none() {
                             return;
                         }
@@ -2082,22 +2111,24 @@ impl World {
                         ) else {
                             return;
                         };
-                        if let Some(player) = self_player {
-                            if has_trackers {
-                                self.broadcast_to_entity_trackers_encoded(
-                                    entity_id,
-                                    encoded.clone(),
-                                    None,
-                                );
-                            }
-                            player.connection.send_encoded(encoded);
-                        } else {
-                            self.broadcast_to_entity_trackers_encoded(entity_id, encoded, None);
-                        }
+                        broadcasts::send_encoded_to_player_ids(
+                            &player_lookup,
+                            &recipient_ids,
+                            self_player,
+                            encoded,
+                        );
                     },
                     attributes: |entity_id, dirty_attributes| {
-                        let self_player = self.players.get_by_entity_id(entity_id);
-                        let has_trackers = self.entity_tracker.has_tracking_players(entity_id);
+                        if player_lookup.is_empty() {
+                            return;
+                        }
+                        let self_player = player_lookup.get(entity_id);
+                        let mut recipient_ids = SmallVec::<[i32; 8]>::new();
+                        let has_trackers = self.entity_tracker.collect_tracking_player_ids_except(
+                            entity_id,
+                            None,
+                            &mut recipient_ids,
+                        );
                         if !has_trackers && self_player.is_none() {
                             return;
                         }
@@ -2109,21 +2140,15 @@ impl World {
                         ) else {
                             return;
                         };
-                        if let Some(player) = self_player {
-                            if has_trackers {
-                                self.broadcast_to_entity_trackers_encoded(
-                                    entity_id,
-                                    encoded.clone(),
-                                    None,
-                                );
-                            }
-                            player.connection.send_encoded(encoded);
-                        } else {
-                            self.broadcast_to_entity_trackers_encoded(entity_id, encoded, None);
-                        }
+                        broadcasts::send_encoded_to_player_ids(
+                            &player_lookup,
+                            &recipient_ids,
+                            self_player,
+                            encoded,
+                        );
                     },
                     mob_effects: |player_id, packet| {
-                        let Some(player) = self.players.get_by_entity_id(player_id) else {
+                        let Some(player) = player_lookup.get(player_id) else {
                             return;
                         };
                         match packet {
@@ -2132,7 +2157,15 @@ impl World {
                         }
                     },
                     equipment: |entity_id, packet: CSetEquipment| {
-                        if !self.entity_tracker.has_tracking_players(entity_id) {
+                        if player_lookup.is_empty() {
+                            return;
+                        }
+                        let mut recipient_ids = SmallVec::<[i32; 8]>::new();
+                        if !self.entity_tracker.collect_tracking_player_ids_except(
+                            entity_id,
+                            None,
+                            &mut recipient_ids,
+                        ) {
                             return;
                         }
                         let Ok(encoded) = EncodedPacket::from_bare(
@@ -2142,15 +2175,28 @@ impl World {
                         ) else {
                             return;
                         };
-                        self.broadcast_to_entity_trackers_encoded(entity_id, encoded, None);
+                        broadcasts::send_encoded_to_player_ids(
+                            &player_lookup,
+                            &recipient_ids,
+                            None,
+                            encoded,
+                        );
                     },
                     passengers: |player_id, packet| {
-                        if let Some(player) = self.players.get_by_entity_id(player_id) {
+                        if let Some(player) = player_lookup.get(player_id) {
                             player.send_packet(packet);
                         }
                     },
                     entity_link: |entity_id, packet: CSetEntityLink| {
-                        if !self.entity_tracker.has_tracking_players(entity_id) {
+                        if player_lookup.is_empty() {
+                            return;
+                        }
+                        let mut recipient_ids = SmallVec::<[i32; 8]>::new();
+                        if !self.entity_tracker.collect_tracking_player_ids_except(
+                            entity_id,
+                            None,
+                            &mut recipient_ids,
+                        ) {
                             return;
                         }
                         let Ok(encoded) = EncodedPacket::from_bare(
@@ -2160,7 +2206,12 @@ impl World {
                         ) else {
                             return;
                         };
-                        self.broadcast_to_entity_trackers_encoded(entity_id, encoded, None);
+                        broadcasts::send_encoded_to_player_ids(
+                            &player_lookup,
+                            &recipient_ids,
+                            None,
+                            encoded,
+                        );
                     },
                 },
                 profiler_arg,

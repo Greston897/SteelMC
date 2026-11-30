@@ -20,8 +20,12 @@ pub struct AdvancementNode {
 pub type AdvancementNodeRef = &'static AdvancementNode;
 
 impl WriteTo for AdvancementNodeRef {
+    /// Serializes this node using MC 26.3's `PositionedAdvancement.STREAM_CODEC`:
+    /// `AdvancementHolder` followed by `x: f32` and `y: f32`.
     fn write(&self, writer: &mut impl Write) -> std::io::Result<()> {
-        self.value.write_with_position(writer, self.x, self.y)
+        self.value.write(writer)?;
+        self.x.write(writer)?;
+        self.y.write(writer)
     }
 }
 
@@ -307,47 +311,53 @@ mod tests {
     use crate::advancement::{Advancement, AdvancementRequirement};
     use crate::{ItemStackTemplate, REGISTRY, init_vanilla_registry, vanilla_items};
 
-    fn decode_vanilla_advancement_holder(bytes: &[u8]) -> (Identifier, Option<(f32, f32)>, bool) {
-        let mut cursor = Cursor::new(bytes);
-        let id = Identifier::read(&mut cursor).expect("advancement id decodes");
-        let _parent = Option::<Identifier>::read(&mut cursor).expect("parent decodes");
-        let has_display = bool::read(&mut cursor).expect("display presence flag decodes");
-        let coords = if has_display {
-            let _title = TextComponent::read(&mut cursor).expect("title decodes");
-            let _description = TextComponent::read(&mut cursor).expect("description decodes");
-            let _icon = ItemStackTemplate::read(&mut cursor).expect("icon decodes");
-            let _frame = VarInt::read(&mut cursor).expect("frame decodes");
-            let flags = i32::read(&mut cursor).expect("flags decode");
+    fn decode_vanilla_26_3_advancement_holder(
+        cursor: &mut Cursor<&[u8]>,
+    ) -> (Identifier, bool, bool) {
+        let id = Identifier::read(cursor).expect("advancement id decodes");
+        let _parent = Option::<Identifier>::read(cursor).expect("parent decodes");
+        let has_display = bool::read(cursor).expect("display presence flag decodes");
+        if has_display {
+            let _title = TextComponent::read(cursor).expect("title decodes");
+            let _description = TextComponent::read(cursor).expect("description decodes");
+            let _icon = ItemStackTemplate::read(cursor).expect("icon decodes");
+            let _frame = VarInt::read(cursor).expect("frame decodes");
+            let flags = i32::read(cursor).expect("flags decode");
             if (flags & 1) != 0 {
-                let _bg = Identifier::read(&mut cursor).expect("background decodes");
+                let _bg = Identifier::read(cursor).expect("background decodes");
             }
-            let x = f32::read(&mut cursor).expect("x coordinate decodes inside DisplayInfo");
-            let y = f32::read(&mut cursor).expect("y coordinate decodes inside DisplayInfo");
-            Some((x, y))
-        } else {
-            None
-        };
-        let req_groups = usize::try_from(VarInt::read(&mut cursor).expect("req group len").0)
+        }
+        let req_groups = usize::try_from(VarInt::read(cursor).expect("req group len").0)
             .expect("non-negative requirement groups");
         for _ in 0..req_groups {
-            let req_len = usize::try_from(VarInt::read(&mut cursor).expect("req len").0)
+            let req_len = usize::try_from(VarInt::read(cursor).expect("req len").0)
                 .expect("non-negative requirements");
             for _ in 0..req_len {
                 let _criterion =
-                    String::read_prefixed::<VarInt>(&mut cursor).expect("criterion string decodes");
+                    String::read_prefixed::<VarInt>(cursor).expect("criterion string decodes");
             }
         }
-        let telemetry = bool::read(&mut cursor).expect("telemetry bool decodes");
+        let telemetry = bool::read(cursor).expect("telemetry bool decodes");
+        (id, has_display, telemetry)
+    }
+
+    fn decode_vanilla_26_3_positioned_advancement(
+        bytes: &[u8],
+    ) -> (Identifier, bool, bool, f32, f32) {
+        let mut cursor = Cursor::new(bytes);
+        let (id, has_display, telemetry) = decode_vanilla_26_3_advancement_holder(&mut cursor);
+        let x = f32::read(&mut cursor).expect("positioned x coordinate decodes after holder");
+        let y = f32::read(&mut cursor).expect("positioned y coordinate decodes after holder");
         assert_eq!(
             cursor.position(),
             bytes.len() as u64,
-            "no trailing bytes after AdvancementHolder for {id}"
+            "no trailing bytes after PositionedAdvancement for {id}"
         );
-        (id, coords, telemetry)
+        (id, has_display, telemetry, x, y)
     }
 
     #[test]
-    fn write_with_position_embeds_xy_inside_display_info() {
+    fn advancement_holder_encodes_display_without_xy_in_26_3() {
         init_vanilla_registry();
 
         let adv = Advancement {
@@ -373,20 +383,18 @@ mod tests {
         };
 
         let mut encoded = Vec::new();
-        adv.write_with_position(&mut encoded, 3.5, -2.25)
-            .expect("advancement with display encodes");
+        adv.write(&mut encoded).expect("advancement with display encodes");
 
-        let (id, coords, telemetry) = decode_vanilla_advancement_holder(&encoded);
+        let mut cursor = Cursor::new(encoded.as_slice());
+        let (id, has_display, telemetry) = decode_vanilla_26_3_advancement_holder(&mut cursor);
+        assert_eq!(cursor.position(), encoded.len() as u64);
         assert_eq!(id, adv.key);
-        assert_eq!(
-            coords.map(|(x, y)| (x.to_bits(), y.to_bits())),
-            Some((3.5_f32.to_bits(), (-2.25_f32).to_bits()))
-        );
+        assert!(has_display);
         assert!(telemetry);
     }
 
     #[test]
-    fn write_with_position_omits_xy_when_display_is_none() {
+    fn advancement_holder_encodes_without_display_in_26_3() {
         init_vanilla_registry();
 
         let adv = Advancement {
@@ -401,35 +409,43 @@ mod tests {
         };
 
         let mut encoded = Vec::new();
-        adv.write_with_position(&mut encoded, 9.0, 4.0)
-            .expect("displayless advancement encodes");
+        adv.write(&mut encoded).expect("displayless advancement encodes");
 
-        let (id, coords, telemetry) = decode_vanilla_advancement_holder(&encoded);
+        let mut cursor = Cursor::new(encoded.as_slice());
+        let (id, has_display, telemetry) = decode_vanilla_26_3_advancement_holder(&mut cursor);
+        assert_eq!(cursor.position(), encoded.len() as u64);
         assert_eq!(id, adv.key);
-        assert_eq!(coords, None);
+        assert!(!has_display);
         assert!(!telemetry);
     }
 
     #[test]
-    fn all_vanilla_advancement_nodes_encode_in_vanilla_wire_order() {
+    fn all_vanilla_advancement_nodes_encode_as_26_3_positioned_advancements() {
         init_vanilla_registry();
 
         let mut checked_with_display = 0usize;
         let mut checked_without_display = 0usize;
+        let mut checked_end_root = false;
         for (_, node) in REGISTRY.advancements.iter() {
             let mut encoded = Vec::new();
             node.write(&mut encoded)
                 .expect("vanilla advancement node encodes");
-            let (id, coords, _) = decode_vanilla_advancement_holder(&encoded);
+            let (id, has_display, _, x, y) = decode_vanilla_26_3_positioned_advancement(&encoded);
+            let (expected_x, expected_y) = node.get_location();
             assert_eq!(&id, node.value().key());
+            assert_eq!(has_display, node.has_display());
+            assert_eq!(x.to_bits(), expected_x.to_bits());
+            assert_eq!(y.to_bits(), expected_y.to_bits());
+            if id == Identifier::vanilla_static("end/root") {
+                checked_end_root = true;
+            }
             if node.has_display() {
-                assert!(coords.is_some(), "display node {id} must carry x/y");
                 checked_with_display += 1;
             } else {
-                assert!(coords.is_none(), "non-display node {id} must omit x/y");
                 checked_without_display += 1;
             }
         }
+        assert!(checked_end_root, "end/root must decode cleanly in 26.3");
         assert!(checked_with_display > 0);
         assert!(checked_without_display > 0);
     }

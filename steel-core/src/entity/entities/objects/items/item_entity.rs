@@ -11,6 +11,7 @@ use steel_macros::entity_behavior;
 use steel_math::DEGREE_360;
 use steel_registry::entity_type::EntityTypeRef;
 use steel_registry::item_stack::ItemStack;
+use steel_registry::items::ItemRef;
 use steel_registry::vanilla_entity_data::ItemEntityData;
 use steel_registry::vanilla_game_rules::MOB_GRIEFING;
 use steel_registry::{vanilla_custom_stats, vanilla_damage_types, vanilla_entities};
@@ -219,6 +220,12 @@ impl ItemEntity {
     #[must_use]
     pub fn is_item_empty(&self) -> bool {
         self.entity_data.lock().item.get().is_empty()
+    }
+
+    /// Returns the stored item definition without cloning the stack.
+    #[must_use]
+    pub(crate) fn item_ref(&self) -> ItemRef {
+        self.entity_data.lock().item.get().item()
     }
 
     /// Sets the item stack.

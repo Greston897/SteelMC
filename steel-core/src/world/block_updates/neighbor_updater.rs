@@ -3,6 +3,7 @@
 //! The feature-gated experimental redstone `Orientation` is intentionally absent.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use steel_registry::blocks::BlockRef;
 use steel_utils::locks::SyncMutex;
@@ -22,6 +23,7 @@ pub(in crate::world) const UPDATE_ORDER: [Direction; 6] = [
 
 pub(in crate::world) struct CollectingNeighborUpdater {
     max_chained_neighbor_updates: i32,
+    enqueue_epoch: AtomicU32,
     state: SyncMutex<CollectingState<NeighborUpdate>>,
 }
 
@@ -58,6 +60,7 @@ impl CollectingNeighborUpdater {
     pub(in crate::world) fn new(max_chained_neighbor_updates: i32) -> Self {
         Self {
             max_chained_neighbor_updates,
+            enqueue_epoch: AtomicU32::new(0),
             state: SyncMutex::new(CollectingState::default()),
         }
     }
@@ -115,10 +118,12 @@ impl CollectingNeighborUpdater {
     }
 
     fn add_and_run(&self, world: &Arc<World>, pos: BlockPos, update: NeighborUpdate) {
-        let result = self
-            .state
-            .lock()
-            .enqueue(self.max_chained_neighbor_updates, update);
+        let result = {
+            let mut state = self.state.lock();
+            let result = state.enqueue(self.max_chained_neighbor_updates, update);
+            self.enqueue_epoch.fetch_add(1, Ordering::Release);
+            result
+        };
         if result.first_skipped {
             log::error!(
                 "Too many chained neighbor updates. Skipping the rest. First skipped position: {}, {}, {}",
@@ -138,21 +143,31 @@ impl CollectingNeighborUpdater {
             armed: true,
         };
         loop {
-            let next = {
+            let (next, epoch) = {
                 let mut state = self.state.lock();
                 let next = state.take_next();
                 if next.is_none() {
                     state.reset();
                     reset_guard.armed = false;
                 }
-                next
+                (next, self.enqueue_epoch.load(Ordering::Relaxed))
             };
             let Some(mut update) = next else {
                 return;
             };
 
-            if update.run_next(world) {
+            loop {
+                if !update.run_next(world) {
+                    break;
+                }
+                // Fast path: when no nested updates were enqueued during `run_next`,
+                // `added_this_layer` is empty and `update` would be pushed to and
+                // immediately popped back from `stack`. Continue without re-locking.
+                if self.enqueue_epoch.load(Ordering::Acquire) == epoch {
+                    continue;
+                }
                 self.state.lock().return_unfinished(update);
+                break;
             }
         }
     }

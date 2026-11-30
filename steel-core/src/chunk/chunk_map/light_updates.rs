@@ -2,8 +2,8 @@ use super::{
     Arc, BlockPos, ChunkHolder, ChunkMap, ChunkPos, ChunkStatus, InFlightLightUpdates,
     LightCacheLayout, LightCacheSetupRadius, LightLayer, LightSectionEmptinessChange,
     LightSectionRange, LightUpdateState, LightWorkWindowGate, LightWorkset, Ordering,
-    PendingChunkLightUpdates, SectionPos, propagate_block_light_changes_with_empty_sections,
-    propagate_sky_light_changes_with_empty_sections,
+    PendingChunkLightUpdates, PooledPackedLightQueues, SectionPos,
+    propagate_block_light_changes_in_cache, propagate_sky_light_changes_in_cache,
 };
 
 impl ChunkMap {
@@ -357,8 +357,16 @@ impl ChunkMap {
     }
 
     pub(super) fn light_update_center_is_available(&self, center: ChunkPos) -> bool {
-        self.light_update_holder(center)
-            .is_some_and(|holder| holder.try_chunk(ChunkStatus::Light).is_some())
+        self.chunks
+            .read_sync(&center, |_, holder| {
+                holder.try_chunk(ChunkStatus::Light).is_some()
+            })
+            .or_else(|| {
+                self.unloading_chunks.read_sync(&center, |_, holder| {
+                    holder.try_chunk(ChunkStatus::Light).is_some()
+                })
+            })
+            .unwrap_or(false)
     }
 
     pub(super) fn light_update_holder(&self, chunk_pos: ChunkPos) -> Option<Arc<ChunkHolder>> {
@@ -382,14 +390,42 @@ impl ChunkMap {
 
         let empty_sections = task.empty_section_changes();
         let positions = task.changed_positions.into_iter().collect::<Vec<_>>();
-        let world = self.world_gen_context.world();
+        let has_skylight = self.world_gen_context.world().dimension_type.has_skylight;
 
-        if world.dimension_type.has_skylight {
-            match propagate_sky_light_changes_with_empty_sections(
-                &workset,
-                positions.iter().copied(),
-                empty_sections.iter().copied(),
-            ) {
+        let (sky_result, block_result) = workset.with_chunk_read_cache(|chunk_cache| {
+            let layout = chunk_cache.layout();
+            // ScalableLux drops queued dynamic changes once the center chunk leaves the light cache.
+            let Some(center_slot) = layout.cached_chunk(layout.center_chunk()) else {
+                return (None, None);
+            };
+            if chunk_cache.chunk(center_slot).is_none() {
+                return (None, None);
+            }
+
+            chunk_cache.with_section_read_cache(|section_cache| {
+                let mut queues = PooledPackedLightQueues::take();
+                let sky_result = has_skylight.then(|| {
+                    propagate_sky_light_changes_in_cache(
+                        chunk_cache,
+                        section_cache,
+                        &mut queues,
+                        &positions,
+                        &empty_sections,
+                    )
+                });
+                let block_result = propagate_block_light_changes_in_cache(
+                    chunk_cache,
+                    section_cache,
+                    &mut queues,
+                    &positions,
+                    &empty_sections,
+                );
+                (sky_result, Some(block_result))
+            })
+        });
+
+        if let Some(sky_result) = sky_result {
+            match sky_result {
                 Ok(result) => {
                     for section_pos in result.updated_sections {
                         self.light_changed(LightLayer::Sky, section_pos);
@@ -403,9 +439,10 @@ impl ChunkMap {
             }
         }
 
-        let Ok(result) =
-            propagate_block_light_changes_with_empty_sections(&workset, positions, empty_sections)
-        else {
+        let Some(block_result) = block_result else {
+            return;
+        };
+        let Ok(result) = block_result else {
             log::warn!("Failed to propagate queued block-light change for {center:?}");
             return;
         };

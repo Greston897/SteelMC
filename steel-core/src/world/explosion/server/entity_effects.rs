@@ -4,11 +4,13 @@ use glam::DVec3;
 use steel_registry::vanilla_entity_type_tags::EntityTypeTag;
 use steel_registry::{REGISTRY, TaggedRegistryExt as _, vanilla_attributes};
 use steel_utils::types::GameType;
-use steel_utils::{BlockPos, WorldAabb};
+use steel_utils::{BlockPos, Downcast, Identifier, WorldAabb};
 
 use crate::behavior::BlockCollisionContext;
 use crate::entity::Entity;
-use crate::entity::entities::PrimedTntEntity;
+use crate::entity::entities::{
+    ExperienceOrbEntity, FallingBlockEntity, ItemEntity, PrimedTntEntity,
+};
 use crate::world::explosion::ExplosionDamageCalculator as _;
 use crate::world::raycast::ExplosionExposureRaycast;
 
@@ -19,6 +21,22 @@ const MIN_DAMAGE_RADIUS: f32 = 1.0e-5;
 const DAMAGE_RADIUS_SCALE: f32 = 2.0;
 const ENTITY_QUERY_PADDING: f64 = 1.0;
 const NORMALIZE_EPSILON: f64 = 1.0e-5_f32 as f64;
+
+/// Returns whether an explosion target is a built-in Steel entity whose
+/// `ignore_explosion`, `hurt`, `push_impulse`, and `on_explosion_hit`
+/// implementations are guaranteed not to mutate world blocks.
+fn is_inert_explosion_target(entity: &dyn Entity) -> bool {
+    if Downcast::downcast_ref::<PrimedTntEntity>(entity).is_some()
+        || Downcast::downcast_ref::<ExperienceOrbEntity>(entity).is_some()
+        || Downcast::downcast_ref::<FallingBlockEntity>(entity).is_some()
+    {
+        return true;
+    }
+    if let Some(item_entity) = Downcast::downcast_ref::<ItemEntity>(entity) {
+        return item_entity.item_ref().key.namespace == Identifier::VANILLA_NAMESPACE;
+    }
+    false
+}
 
 impl ServerExplosion<'_> {
     pub(super) fn hurt_entities(&mut self) {
@@ -50,20 +68,18 @@ impl ServerExplosion<'_> {
             BlockPos::from(bounds.min_corner()),
             BlockPos::from(bounds.max_corner()),
         );
-        // The freshly constructed cache is already safe for the first target.
-        let mut reusable_from_previous_tnt = true;
+        // The freshly constructed cache is valid until a non-inert entity callback runs.
+        let mut cache_valid = true;
 
         for entity in entities {
-            // Exact Steel PrimedTNT rejects damage, keeps the base no-op explosion callback, and
-            // only accepts the impulse. With built-in entity effects, no block mutation can occur
-            // between these targets, so their static exposure shapes remain current.
-            let inert_primed_tnt = builtin_entity_effects
-                && steel_utils::Downcast::downcast_ref::<PrimedTntEntity>(entity.as_ref())
-                    .is_some();
-            if !reusable_from_previous_tnt || !inert_primed_tnt {
+            let inert_entity = builtin_entity_effects && is_inert_explosion_target(entity.as_ref());
+            if !cache_valid {
                 exposure_raycast.clear();
+                cache_valid = true;
             }
-            reusable_from_previous_tnt = inert_primed_tnt;
+            if !inert_entity {
+                cache_valid = false;
+            }
 
             if entity.ignore_explosion(self) {
                 continue;
@@ -111,11 +127,11 @@ impl ServerExplosion<'_> {
             let knockback = direction * knockback_power;
             entity.push_impulse(knockback);
 
-            if REGISTRY.entity_types.is_in_tag(
-                entity.entity_type(),
-                &EntityTypeTag::REDIRECTABLE_PROJECTILE,
-            ) {
-                if let Some(projectile) = entity.as_projectile() {
+            if let Some(projectile) = entity.as_projectile() {
+                if REGISTRY.entity_types.is_in_tag(
+                    entity.entity_type(),
+                    &EntityTypeTag::REDIRECTABLE_PROJECTILE,
+                ) {
                     projectile.set_owner_entity(self.damage_source.causing_entity());
                 }
             } else if let Some(player) = entity.as_player()

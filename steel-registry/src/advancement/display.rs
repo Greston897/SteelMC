@@ -29,20 +29,13 @@ impl DisplayInfo {
     pub const fn has_background(&self) -> bool {
         self.background.is_some()
     }
+}
 
-    /// Serializes this display info using vanilla's `DisplayInfo.STREAM_CODEC`
-    /// wire layout, placing `x` and `y` directly after the optional background
-    /// texture identifier.
-    ///
-    /// # Errors
-    ///
-    /// Returns any I/O error raised by `writer`.
-    pub fn write_with_position(
-        &self,
-        writer: &mut impl Write,
-        x: f32,
-        y: f32,
-    ) -> std::io::Result<()> {
+impl WriteTo for DisplayInfo {
+    /// Serializes this display info using MC 26.3's `DisplayInfo.STREAM_CODEC`
+    /// wire layout. Node `(x, y)` coordinates were moved out of `DisplayInfo`
+    /// into `PositionedAdvancement.STREAM_CODEC` in MC 26.3.
+    fn write(&self, writer: &mut impl Write) -> std::io::Result<()> {
         self.title.write(writer)?;
         self.description.write(writer)?;
         self.icon.write(writer)?;
@@ -54,14 +47,7 @@ impl DisplayInfo {
         if let Some(background) = &self.background {
             background.write(writer)?;
         }
-        x.write(writer)?;
-        y.write(writer)
-    }
-}
-
-impl WriteTo for DisplayInfo {
-    fn write(&self, writer: &mut impl Write) -> std::io::Result<()> {
-        self.write_with_position(writer, 0.0, 0.0)
+        Ok(())
     }
 }
 
@@ -143,7 +129,7 @@ mod tests {
     }
 
     #[test]
-    fn display_info_flags_and_coordinates_encode_in_vanilla_order() {
+    fn display_info_flags_encode_in_vanilla_26_3_order_without_xy() {
         init_vanilla_registry();
 
         let info = DisplayInfo {
@@ -161,8 +147,7 @@ mod tests {
         assert!(info.has_background());
 
         let mut buf = Vec::new();
-        info.write_with_position(&mut buf, 1.25, -4.5)
-            .expect("display info writes");
+        info.write(&mut buf).expect("display info writes");
 
         let mut cursor = Cursor::new(buf.as_slice());
         let _title = TextComponent::read(&mut cursor).expect("title reads");
@@ -177,13 +162,9 @@ mod tests {
             Identifier::vanilla_static("gui/advancements/backgrounds/stone")
         );
         assert_eq!(
-            f32::read(&mut cursor).expect("x reads").to_bits(),
-            1.25_f32.to_bits()
+            cursor.position(),
+            buf.len() as u64,
+            "MC 26.3 DisplayInfo must not encode x/y coordinates"
         );
-        assert_eq!(
-            f32::read(&mut cursor).expect("y reads").to_bits(),
-            (-4.5_f32).to_bits()
-        );
-        assert_eq!(cursor.position(), buf.len() as u64);
     }
 }

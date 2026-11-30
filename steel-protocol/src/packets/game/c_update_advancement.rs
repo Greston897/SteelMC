@@ -47,23 +47,52 @@ mod tests {
 
     use steel_registry::advancement::{AdvancementProgressData, Criteria};
     use steel_registry::packets::play::C_UPDATE_ADVANCEMENTS;
-    use steel_registry::{REGISTRY, init_vanilla_registry};
+    use steel_registry::{ItemStackTemplate, REGISTRY, init_vanilla_registry};
     use steel_utils::Identifier;
     use steel_utils::codec::VarInt;
     use steel_utils::serial::{PrefixedRead, ReadFrom, WriteTo};
+    use text_components::TextComponent;
 
     use super::CUpdateAdvancements;
     use crate::packet_traits::ClientPacket;
     use crate::utils::ConnectionProtocol;
 
+    fn decode_positioned_advancement_26_3(cursor: &mut Cursor<&[u8]>) -> (Identifier, f32, f32) {
+        let id = Identifier::read(cursor).expect("advancement id");
+        let _parent = Option::<Identifier>::read(cursor).expect("parent");
+        if bool::read(cursor).expect("has display") {
+            let _title = TextComponent::read(cursor).expect("title");
+            let _desc = TextComponent::read(cursor).expect("description");
+            let _icon = ItemStackTemplate::read(cursor).expect("icon");
+            let _frame = VarInt::read(cursor).expect("frame");
+            let flags = i32::read(cursor).expect("flags");
+            if (flags & 1) != 0 {
+                let _bg = Identifier::read(cursor).expect("background");
+            }
+        }
+        let req_groups = usize::try_from(VarInt::read(cursor).expect("req groups").0)
+            .expect("non-negative groups");
+        for _ in 0..req_groups {
+            let req_len = usize::try_from(VarInt::read(cursor).expect("req len").0)
+                .expect("non-negative reqs");
+            for _ in 0..req_len {
+                let _criterion = String::read_prefixed::<VarInt>(cursor).expect("criterion");
+            }
+        }
+        let _telemetry = bool::read(cursor).expect("telemetry");
+        let x = f32::read(cursor).expect("positioned x");
+        let y = f32::read(cursor).expect("positioned y");
+        (id, x, y)
+    }
+
     #[test]
-    fn packet_id_and_wire_payload_match_vanilla_protocol() {
+    fn packet_id_and_wire_payload_match_vanilla_26_3_protocol() {
         init_vanilla_registry();
 
-        let root_node = REGISTRY
+        let end_root_node = REGISTRY
             .advancements
-            .by_key(&Identifier::vanilla_static("story/root"))
-            .expect("story/root exists");
+            .by_key(&Identifier::vanilla_static("end/root"))
+            .expect("end/root exists");
         let hidden_node = REGISTRY
             .advancements
             .iter()
@@ -72,11 +101,11 @@ mod tests {
 
         let packet = CUpdateAdvancements::new(
             true,
-            vec![root_node, hidden_node],
+            vec![end_root_node, hidden_node],
             vec![AdvancementProgressData {
-                id: Identifier::vanilla_static("story/root"),
+                id: Identifier::vanilla_static("end/root"),
                 progress: vec![Criteria {
-                    criterion_id: Cow::Borrowed("crafting_table"),
+                    criterion_id: Cow::Borrowed("entered_end"),
                     achieve_date: Some(1_700_000_000_000),
                 }],
             }],
@@ -98,20 +127,18 @@ mod tests {
         let added_count = VarInt::read(&mut cursor).expect("added len").0;
         assert_eq!(added_count, 2);
 
-        // Verify both added nodes decode cleanly in vanilla order before removed/progress.
-        let mut expected_added = Vec::new();
-        root_node
-            .write(&mut expected_added)
-            .expect("root node writes");
-        hidden_node
-            .write(&mut expected_added)
-            .expect("hidden node writes");
-        let start = usize::try_from(cursor.position()).expect("cursor fits usize");
-        assert_eq!(
-            &encoded[start..start + expected_added.len()],
-            expected_added.as_slice()
-        );
-        cursor.set_position((start + expected_added.len()) as u64);
+        // Decode both added nodes directly using MC 26.3 PositionedAdvancement.STREAM_CODEC.
+        let (id0, x0, y0) = decode_positioned_advancement_26_3(&mut cursor);
+        let (expected_x0, expected_y0) = end_root_node.get_location();
+        assert_eq!(id0, Identifier::vanilla_static("end/root"));
+        assert_eq!(x0.to_bits(), expected_x0.to_bits());
+        assert_eq!(y0.to_bits(), expected_y0.to_bits());
+
+        let (id1, x1, y1) = decode_positioned_advancement_26_3(&mut cursor);
+        let (expected_x1, expected_y1) = hidden_node.get_location();
+        assert_eq!(&id1, hidden_node.value().key());
+        assert_eq!(x1.to_bits(), expected_x1.to_bits());
+        assert_eq!(y1.to_bits(), expected_y1.to_bits());
 
         assert_eq!(VarInt::read(&mut cursor).expect("removed len").0, 1);
         assert_eq!(
@@ -122,12 +149,12 @@ mod tests {
         assert_eq!(VarInt::read(&mut cursor).expect("progress len").0, 1);
         assert_eq!(
             Identifier::read(&mut cursor).expect("progress id"),
-            Identifier::vanilla_static("story/root")
+            Identifier::vanilla_static("end/root")
         );
         assert_eq!(VarInt::read(&mut cursor).expect("criteria len").0, 1);
         assert_eq!(
             String::read_prefixed::<VarInt>(&mut cursor).expect("criterion id"),
-            "crafting_table"
+            "entered_end"
         );
         assert_eq!(
             Option::<i64>::read(&mut cursor).expect("achieve date"),

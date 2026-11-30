@@ -10,14 +10,17 @@
 
 use std::cell::Cell;
 use std::fmt;
-use std::sync::Arc;
+use std::ptr;
+use std::sync::{Arc, LazyLock};
 
 use glam::DVec3;
-use rustc_hash::{FxBuildHasher, FxHashMap};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 use steel_math::{DEG_TO_RAD_F64, fast_floor};
 use steel_registry::entity_type::{EntityTypeRef, MobCategory};
-use steel_registry::{vanilla_entities, vanilla_entity_type_tags::EntityTypeTag};
+use steel_registry::{
+    REGISTRY, TaggedRegistryExt as _, vanilla_entities, vanilla_entity_type_tags::EntityTypeTag,
+};
 use steel_utils::ChunkPos;
 
 use crate::config::PerformanceConfig;
@@ -788,7 +791,7 @@ impl WorldActivationSnapshot {
 
     #[inline]
     fn activation_range_sq(&self, entity_type: EntityTypeRef) -> f64 {
-        if entity_type.has_tag(&EntityTypeTag::RAIDERS) {
+        if RAIDER_ENTITY_TYPES.contains(&(ptr::from_ref(entity_type) as usize)) {
             return self.params.raiders_sq;
         }
         match entity_type.mob_category {
@@ -803,6 +806,46 @@ impl WorldActivationSnapshot {
         }
     }
 }
+
+/// Precomputed pointer set for `#minecraft:raiders` entity types.
+static RAIDER_ENTITY_TYPES: LazyLock<FxHashSet<usize>> = LazyLock::new(|| {
+    REGISTRY
+        .entity_types
+        .iter_tag(&EntityTypeTag::RAIDERS)
+        .map(|entity_type| ptr::from_ref(entity_type) as usize)
+        .collect()
+});
+
+/// Precomputed pointer set for always-active entity types (explicit bosses/hazards
+/// plus `#minecraft:impact_projectiles`), avoiding repeated tag string hashing on
+/// every entity snapshot tick.
+static ALWAYS_ACTIVE_ENTITY_TYPES: LazyLock<FxHashSet<usize>> = LazyLock::new(|| {
+    let mut active = FxHashSet::default();
+    for entity_type in [
+        &vanilla_entities::WITHER,
+        &vanilla_entities::ENDER_DRAGON,
+        &vanilla_entities::WARDEN,
+        &vanilla_entities::ELDER_GUARDIAN,
+        &vanilla_entities::TNT,
+        &vanilla_entities::TNT_MINECART,
+        &vanilla_entities::FALLING_BLOCK,
+        &vanilla_entities::LIGHTNING_BOLT,
+        &vanilla_entities::AREA_EFFECT_CLOUD,
+        &vanilla_entities::EVOKER_FANGS,
+        &vanilla_entities::ENDER_PEARL,
+        &vanilla_entities::FISHING_BOBBER,
+        &vanilla_entities::FIREWORK_ROCKET,
+        &vanilla_entities::EYE_OF_ENDER,
+        &vanilla_entities::EXPERIENCE_BOTTLE,
+        &vanilla_entities::SHULKER_BULLET,
+    ] {
+        active.insert(ptr::from_ref(entity_type) as usize);
+    }
+    for entity_type in REGISTRY.entity_types.iter_tag(&EntityTypeTag::IMPACT_PROJECTILES) {
+        active.insert(ptr::from_ref(entity_type) as usize);
+    }
+    active
+});
 
 /// Tests one player anchor against `(pos, max_distance, predicate)` and updates `best`.
 #[inline]
@@ -833,23 +876,7 @@ fn check_player_anchor(
 /// Entity types that must always tick at full 20 TPS regardless of distance.
 #[inline]
 fn is_always_active_entity_type(entity_type: EntityTypeRef) -> bool {
-    entity_type == &vanilla_entities::WITHER
-        || entity_type == &vanilla_entities::ENDER_DRAGON
-        || entity_type == &vanilla_entities::WARDEN
-        || entity_type == &vanilla_entities::ELDER_GUARDIAN
-        || entity_type == &vanilla_entities::TNT
-        || entity_type == &vanilla_entities::TNT_MINECART
-        || entity_type == &vanilla_entities::FALLING_BLOCK
-        || entity_type == &vanilla_entities::LIGHTNING_BOLT
-        || entity_type == &vanilla_entities::AREA_EFFECT_CLOUD
-        || entity_type == &vanilla_entities::EVOKER_FANGS
-        || entity_type == &vanilla_entities::ENDER_PEARL
-        || entity_type == &vanilla_entities::FISHING_BOBBER
-        || entity_type == &vanilla_entities::FIREWORK_ROCKET
-        || entity_type == &vanilla_entities::EYE_OF_ENDER
-        || entity_type == &vanilla_entities::EXPERIENCE_BOTTLE
-        || entity_type == &vanilla_entities::SHULKER_BULLET
-        || entity_type.has_tag(&EntityTypeTag::IMPACT_PROJECTILES)
+    ALWAYS_ACTIVE_ENTITY_TYPES.contains(&(ptr::from_ref(entity_type) as usize))
 }
 
 /// Squared 2D Euclidean distance from point `(px, pz)` to line segment `(ax, az) -> (bx, bz)`.

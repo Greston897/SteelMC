@@ -124,6 +124,7 @@ pub use cache::{
 };
 pub use data_layer::{DataLayer, DataLayerLengthError};
 pub use packet::{build_chunk_light_update_packet, build_chunk_light_update_packet_for_sections};
+pub(crate) use propagation::propagate_block_light_changes_in_cache;
 pub use propagation::{
     BlockLightChunkEdgeChecks, BlockLightPropagationContext, BlockLightPropagationContextError,
     BlockLightUpdateResult, check_block_light_chunk_edges, force_load_block_light_chunk,
@@ -137,6 +138,7 @@ pub use queue::{
     QueuedLightUpdate,
 };
 pub use section_storage::{LightSectionRange, LightSectionRangeError};
+pub(crate) use sky_propagation::propagate_sky_light_changes_in_cache;
 pub use sky_propagation::{
     SkyLightChunkEdgeChecks, SkyLightPropagationContext, SkyLightPropagationContextError,
     SkyLightUpdateResult, check_sky_light_chunk_edges, force_load_sky_light_chunk,

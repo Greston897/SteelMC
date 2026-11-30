@@ -56,9 +56,8 @@ use crate::chunk::gameplay_chunk_lookup_cache::{
 use crate::chunk::light::{
     LIGHT_CACHE_RADIUS, LightCacheLayout, LightCacheSetupRadius, LightLayer,
     LightSectionEmptinessChange, LightSectionRange, LightWorkWindowGate, LightWorkset,
-    build_chunk_light_update_packet_for_sections,
-    propagate_block_light_changes_with_empty_sections,
-    propagate_sky_light_changes_with_empty_sections,
+    PooledPackedLightQueues, build_chunk_light_update_packet_for_sections,
+    propagate_block_light_changes_in_cache, propagate_sky_light_changes_in_cache,
 };
 use crate::chunk::player_chunk_view::PlayerChunkView;
 use crate::chunk::simulation_ticket_manager::SimulationLevelChange;
@@ -1531,15 +1530,43 @@ impl ChunkMap {
         {
             let _span = tracing::trace_span!("schedule_generation").entered();
             let start = Instant::now();
-            timings.scheduled_count = holders_to_schedule
-                .iter()
-                .filter(|(holder, level)| {
+            if holders_to_schedule.len() >= 2 {
+                let mut holder_cache = FxHashMap::with_capacity_and_hasher(
+                    holders_to_schedule.len().saturating_mul(2),
+                    FxBuildHasher,
+                );
+                for (holder, _) in &holders_to_schedule {
+                    holder_cache.insert(holder.pos, Arc::clone(holder));
+                }
+                let mut newly_scheduled = Vec::with_capacity(holders_to_schedule.len());
+                for (holder, level) in &holders_to_schedule {
                     let Some(status) = generation_status(Some(*level)) else {
-                        return false;
+                        continue;
                     };
-                    holder.schedule_chunk_generation_task_b(status, self)
-                })
-                .count();
+                    holder.schedule_chunk_generation_task_batched(
+                        status,
+                        self,
+                        &mut holder_cache,
+                        &mut newly_scheduled,
+                    );
+                }
+                timings.scheduled_count = newly_scheduled.len();
+                if !newly_scheduled.is_empty() {
+                    let mut pending = self.pending_generation_tasks.lock();
+                    pending.extend(newly_scheduled);
+                    self.has_pending_generation_tasks.store(true, Ordering::Release);
+                }
+            } else {
+                timings.scheduled_count = holders_to_schedule
+                    .iter()
+                    .filter(|(holder, level)| {
+                        let Some(status) = generation_status(Some(*level)) else {
+                            return false;
+                        };
+                        holder.schedule_chunk_generation_task_b(status, self)
+                    })
+                    .count();
+            }
             timings.schedule_generation = start.elapsed();
         }
 

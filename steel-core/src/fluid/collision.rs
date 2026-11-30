@@ -2,7 +2,10 @@
 //!
 //! Equivalent to various collision checks in FlowingFluid.java.
 
-use std::sync::Arc;
+use std::ptr;
+use std::sync::{Arc, LazyLock};
+
+use rustc_hash::FxHashSet;
 
 use crate::behavior::BlockStateBehaviorExt;
 use crate::behavior::{BLOCK_BEHAVIORS, FLUID_BEHAVIORS};
@@ -14,7 +17,7 @@ use steel_registry::blocks::block_state_ext::BlockStateExt;
 use steel_registry::blocks::properties::Direction;
 use steel_registry::fluid::FluidRef;
 use steel_registry::vanilla_block_tags::BlockTag;
-use steel_registry::vanilla_blocks;
+use steel_registry::{REGISTRY, TaggedRegistryExt as _, vanilla_blocks};
 use steel_utils::{BlockPos, BlockStateId};
 
 // Vanilla caches these wall checks in a 200-entry thread-local LRU. Steel calls
@@ -57,7 +60,9 @@ pub fn can_pass_through_wall(
 /// `blocksMotion()` = `block != Cobweb && block != BambooSapling && isSolid()`.
 #[must_use]
 pub fn can_hold_any_fluid_state(state: BlockStateId) -> bool {
-    let block = state.get_block();
+    if state.is_air() {
+        return true;
+    }
 
     // Vanilla: block instanceof LiquidBlockContainer → true
     if state.is_liquid_container() {
@@ -70,21 +75,38 @@ pub fn can_hold_any_fluid_state(state: BlockStateId) -> bool {
     }
 
     // Non-solid blocks that still reject fluid.
-    !is_fluid_excluded_block(block)
+    !is_fluid_excluded_block(state.get_block())
 }
+
+/// Precomputed pointer set of vanilla fluid-excluded blocks (explicit blocks plus
+/// `#minecraft:signs` and `#minecraft:doors`), avoiding repeated tag string hashing
+/// inside the flowing-fluid DFS hot loop.
+static FLUID_EXCLUDED_BLOCKS: LazyLock<FxHashSet<usize>> = LazyLock::new(|| {
+    let mut excluded = FxHashSet::default();
+    for block in [
+        &vanilla_blocks::LADDER,
+        &vanilla_blocks::CACTUS,
+        &vanilla_blocks::SUGAR_CANE,
+        &vanilla_blocks::BUBBLE_COLUMN,
+        &vanilla_blocks::NETHER_PORTAL,
+        &vanilla_blocks::END_PORTAL,
+        &vanilla_blocks::END_GATEWAY,
+        &vanilla_blocks::STRUCTURE_VOID,
+    ] {
+        excluded.insert(ptr::from_ref(block) as usize);
+    }
+    for block in REGISTRY.blocks.iter_tag(&BlockTag::SIGNS) {
+        excluded.insert(ptr::from_ref(block) as usize);
+    }
+    for block in REGISTRY.blocks.iter_tag(&BlockTag::DOORS) {
+        excluded.insert(ptr::from_ref(block) as usize);
+    }
+    excluded
+});
 
 /// Returns true if a block is in the vanilla fluid exclusion list.
 fn is_fluid_excluded_block(block: BlockRef) -> bool {
-    block == &vanilla_blocks::LADDER
-        || block == &vanilla_blocks::CACTUS
-        || block == &vanilla_blocks::SUGAR_CANE
-        || block == &vanilla_blocks::BUBBLE_COLUMN
-        || block == &vanilla_blocks::NETHER_PORTAL
-        || block == &vanilla_blocks::END_PORTAL
-        || block == &vanilla_blocks::END_GATEWAY
-        || block == &vanilla_blocks::STRUCTURE_VOID
-        || block.has_tag(&BlockTag::SIGNS)
-        || block.has_tag(&BlockTag::DOORS)
+    FLUID_EXCLUDED_BLOCKS.contains(&(ptr::from_ref(block) as usize))
 }
 
 /// Vanilla equivalent: `FlowingFluid.canHoldSpecificFluid(BlockGetter, BlockPos, BlockState, Fluid)`.

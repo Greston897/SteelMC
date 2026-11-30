@@ -186,23 +186,23 @@ impl ExactSizeIterator for LightCacheSetupChunks {}
 impl FusedIterator for LightCacheSetupChunks {}
 
 /// Optional value slots for `ScalableLux`'s 5x5 chunk cache arrays.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct LightChunkSlotArray<T> {
-    values: Box<[Option<T>]>,
+    values: [Option<T>; LIGHT_CACHE_CHUNK_SLOTS],
 }
 
 impl<T> LightChunkSlotArray<T> {
     /// Creates an empty 5x5 chunk slot array.
     #[must_use]
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
-            values: empty_option_slots(LIGHT_CACHE_CHUNK_SLOTS),
+            values: [const { None }; LIGHT_CACHE_CHUNK_SLOTS],
         }
     }
 
     /// Returns the number of chunk slots.
     #[must_use]
-    pub fn slot_count(&self) -> usize {
+    pub const fn slot_count(&self) -> usize {
         self.values.len()
     }
 
