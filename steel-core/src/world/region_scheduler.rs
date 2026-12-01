@@ -1,24 +1,36 @@
-//! Deterministic O(N) region-wave parallel scheduler for chunk-keyed world phases.
+//! Deterministic region-wave parallel scheduler for chunk-keyed world phases.
 //!
 //! Partitions arbitrary chunk-centered tasks into conflict-free parallel waves
 //! separated by a configurable Chebyshev conflict radius (`conflict_radius` chunks).
 //!
 //! # Algorithm
 //!
-//! Let `stride = conflict_radius.max(1)`. Each chunk `(cx, cz)` maps to a
-//! macro-tile `(tx, tz) = (cx.div_euclid(stride), cz.div_euclid(stride))` and a
-//! 4-color parity class `color = ((tx & 1) << 1) | (tz & 1)` in `0..4`.
-//!
-//! Any two distinct macro-tiles of the same color differ by at least 2 in `tx`
-//! or `tz`, guaranteeing a minimum Chebyshev separation of `stride + 1 > conflict_radius`
-//! across all positive, zero, and negative coordinates. Selecting at most one
-//! task per tile within a single color produces a mathematically conflict-free
-//! wave in `O(N)` time without `O(N^2)` pairwise overlap checks.
+//! - For small bursts (`<= SMALL_BATCH_GREEDY_LIMIT`), greedy conflict packing
+//!   maximizes wave parallelism even inside tight clusters (e.g. a 7x7 area
+//!   around a farm or blast where opposite corners do not overlap).
+//! - For larger bursts, `O(N)` 4-color macro-tile partitioning maps each chunk
+//!   `(cx, cz)` to `(tx, tz) = (cx.div_euclid(stride), cz.div_euclid(stride))`
+//!   with `stride = conflict_radius.max(1)` and parity color
+//!   `((tx & 1) << 1) | (tz & 1)` in `0..4`. Any two distinct tiles of the same
+//!   color differ by at least 2 in `tx` or `tz`, guaranteeing a minimum
+//!   Chebyshev distance of `stride + 1 > conflict_radius` with zero pairwise scans.
 
 use std::collections::VecDeque;
 
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use steel_utils::ChunkPos;
+
+const SMALL_BATCH_GREEDY_LIMIT: usize = 64;
+
+type TileCoord = (i32, i32);
+type TileQueue<T> = VecDeque<(ChunkPos, T)>;
+type ColorBucket<T> = FxHashMap<TileCoord, TileQueue<T>>;
+
+#[inline]
+const fn chunks_conflict(left: ChunkPos, right: ChunkPos, conflict_radius: u32) -> bool {
+    left.0.x.abs_diff(right.0.x) <= conflict_radius
+        && left.0.y.abs_diff(right.0.y) <= conflict_radius
+}
 
 /// Partitions `(ChunkPos, T)` items into deterministic, conflict-free parallel waves.
 ///
@@ -37,8 +49,46 @@ pub(crate) fn partition_non_overlapping_waves<T>(
         return vec![items];
     }
 
-    let stride = conflict_radius.max(1);
-    let mut color_buckets: [FxHashMap<(i32, i32), VecDeque<(ChunkPos, T)>>; 4] = [
+    if items.len() <= SMALL_BATCH_GREEDY_LIMIT {
+        return partition_small_batch_greedy(items, conflict_radius.cast_unsigned());
+    }
+
+    partition_large_batch_four_color(items, conflict_radius.max(1))
+}
+
+fn partition_small_batch_greedy<T>(
+    mut items: Vec<(ChunkPos, T)>,
+    conflict_radius: u32,
+) -> Vec<Vec<(ChunkPos, T)>> {
+    items.sort_unstable_by_key(|(pos, _)| (pos.0.x, pos.0.y));
+    let mut waves: Vec<Vec<(ChunkPos, T)>> = Vec::new();
+    let mut remaining = items;
+
+    while !remaining.is_empty() {
+        let mut wave: Vec<(ChunkPos, T)> = Vec::new();
+        let mut next_remaining = Vec::new();
+        for (pos, item) in remaining {
+            let conflicts = wave
+                .iter()
+                .any(|(active, _)| chunks_conflict(pos, *active, conflict_radius));
+            if conflicts {
+                next_remaining.push((pos, item));
+            } else {
+                wave.push((pos, item));
+            }
+        }
+        waves.push(wave);
+        remaining = next_remaining;
+    }
+
+    waves
+}
+
+fn partition_large_batch_four_color<T>(
+    items: Vec<(ChunkPos, T)>,
+    stride: i32,
+) -> Vec<Vec<(ChunkPos, T)>> {
+    let mut color_buckets: [ColorBucket<T>; 4] = [
         FxHashMap::with_capacity_and_hasher(8, FxBuildHasher),
         FxHashMap::with_capacity_and_hasher(8, FxBuildHasher),
         FxHashMap::with_capacity_and_hasher(8, FxBuildHasher),
@@ -60,7 +110,7 @@ pub(crate) fn partition_non_overlapping_waves<T>(
         if bucket.is_empty() {
             continue;
         }
-        let mut tiles: Vec<((i32, i32), VecDeque<(ChunkPos, T)>)> = bucket.into_iter().collect();
+        let mut tiles: Vec<(TileCoord, TileQueue<T>)> = bucket.into_iter().collect();
         tiles.sort_unstable_by_key(|(tile, _)| *tile);
 
         loop {
@@ -87,8 +137,27 @@ mod tests {
 
     use super::partition_non_overlapping_waves;
 
+    fn assert_waves_valid(waves: &[Vec<(ChunkPos, usize)>], expected_total: usize, radius: u32) {
+        let mut seen = 0usize;
+        for wave in waves {
+            assert_ne!(wave.as_slice(), []);
+            for (i, (left, _)) in wave.iter().enumerate() {
+                for (right, _) in wave.iter().skip(i + 1) {
+                    let dx = left.0.x.abs_diff(right.0.x);
+                    let dz = left.0.y.abs_diff(right.0.y);
+                    assert!(
+                        dx > radius || dz > radius,
+                        "wave conflict between {left:?} and {right:?} (dx={dx}, dz={dz})"
+                    );
+                }
+            }
+            seen += wave.len();
+        }
+        assert_eq!(seen, expected_total);
+    }
+
     #[test]
-    fn waves_have_zero_conflicts_across_negative_and_positive_coords() {
+    fn large_batch_four_color_waves_have_zero_conflicts() {
         let conflict_radius = 4;
         let mut items = Vec::new();
         let mut id = 0usize;
@@ -100,25 +169,28 @@ mod tests {
                 }
             }
         }
+        assert!(items.len() > 64);
         let total = items.len();
         let waves = partition_non_overlapping_waves(items, conflict_radius);
+        assert_waves_valid(&waves, total, conflict_radius.cast_unsigned());
+    }
 
-        let mut seen = 0usize;
-        for wave in &waves {
-            assert!(!wave.is_empty());
-            for (i, (left, _)) in wave.iter().enumerate() {
-                for (right, _) in wave.iter().skip(i + 1) {
-                    let dx = left.0.x.abs_diff(right.0.x);
-                    let dz = left.0.y.abs_diff(right.0.y);
-                    assert!(
-                        dx > conflict_radius as u32 || dz > conflict_radius as u32,
-                        "wave conflict between {left:?} and {right:?} (dx={dx}, dz={dz})"
-                    );
-                }
+    #[test]
+    fn small_tight_grid_packs_non_conflicting_corners_in_parallel() {
+        let conflict_radius = 4;
+        let mut items = Vec::new();
+        let mut id = 0usize;
+        for x in -3..=3 {
+            for z in -3..=3 {
+                items.push((ChunkPos::new(x, z), id));
+                id += 1;
             }
-            seen += wave.len();
         }
-        assert_eq!(seen, total);
+        let total = items.len();
+        let waves = partition_non_overlapping_waves(items, conflict_radius);
+        assert_waves_valid(&waves, total, conflict_radius.cast_unsigned());
+        assert!(waves.len() < total);
+        assert!(waves[0].len() >= 4);
     }
 
     #[test]

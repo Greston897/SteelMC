@@ -965,17 +965,15 @@ impl ChunkMap {
                     block_state,
                 };
 
-                match EncodedPacket::from_bare(
+                let Ok(encoded) = EncodedPacket::from_bare(
                     update_packet,
                     world.compression,
                     ConnectionProtocol::Play,
-                ) {
-                    Ok(encoded) => block_packets.push(encoded),
-                    Err(_) => {
-                        log::warn!("Failed to encode block update packet");
-                        continue;
-                    }
-                }
+                ) else {
+                    log::warn!("Failed to encode block update packet");
+                    continue;
+                };
+                block_packets.push(encoded);
                 if may_have_block_entities {
                     block_entity_positions.push(block_pos);
                 }
@@ -1025,18 +1023,16 @@ impl ChunkMap {
                     changes,
                 };
 
-                match EncodedPacket::from_bare_with_capacity(
+                let Ok(encoded) = EncodedPacket::from_bare_with_capacity(
                     packet,
                     capacity_hint,
                     world.compression,
                     ConnectionProtocol::Play,
-                ) {
-                    Ok(encoded) => block_packets.push(encoded),
-                    Err(_) => {
-                        log::warn!("Failed to encode section block update packet");
-                        continue;
-                    }
-                }
+                ) else {
+                    log::warn!("Failed to encode section block update packet");
+                    continue;
+                };
+                block_packets.push(encoded);
                 if may_have_block_entities {
                     for &packed in &changed_positions {
                         block_entity_positions.push(section_pos.relative_to_block_pos(packed));
