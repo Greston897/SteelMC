@@ -1028,6 +1028,10 @@ impl Server {
         );
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the profiler records timings next to each vanilla tick phase"
+    )]
     #[tracing::instrument(level = "trace", skip(self, workers), name = "tick_worlds")]
     pub(super) async fn tick_worlds_game(
         &self,

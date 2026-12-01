@@ -10,6 +10,7 @@ use steel_utils::locks::SyncMutex;
 
 use super::*;
 use crate::behavior::{BLOCK_BEHAVIORS, InventoryTickContext, MOB_EFFECT_BEHAVIORS};
+use crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache;
 use crate::entity::consume_effect::apply_consume_effect;
 use crate::entity::damage::RecentDamageSource;
 use crate::entity::pushing::EntityPush;
@@ -3765,7 +3766,7 @@ fn random_teleport_ground_y_avoiding(
     let mut pos = BlockPos::containing(x, y, z);
     let mut current_y = y;
     let mut chunk_cache =
-        crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache::new();
+        LocalFullChunkHolderCache::new();
     while pos.y() > world.get_min_y() {
         let below = pos.below();
         let state = world.get_block_state_with_local_holder_cache(below, &mut chunk_cache);
@@ -3897,6 +3898,7 @@ pub fn create_wither_rose(dead: &dyn Entity, source: &DamageSource) {
 #[cfg(test)]
 mod shield_tests {
     use super::*;
+    use steel_registry::init_vanilla_registry;
 
     #[test]
     fn shield_component_is_present_on_shield_items() {

@@ -7,6 +7,7 @@ use steel_registry::{vanilla_attributes, vanilla_blocks};
 use steel_utils::{BlockPos, ChunkPos};
 
 use super::{Mob, TARGET_REACH_DISTANCE_SQR};
+use crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache;
 use crate::entity::ai::goal::{Goal, GoalControl};
 use crate::entity::ai::navigation::{
     NavigationPathRequest, NavigationRecomputeRequest, NavigationTickContext,
@@ -81,7 +82,7 @@ fn ground_navigation_surface_y<M: Mob + ?Sized>(mob: &M, world: &World, can_floa
     let block_y = mob.block_position().y();
     let mut surface = block_y;
     let mut chunk_cache =
-        crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache::new();
+        LocalFullChunkHolderCache::new();
     let mut state = world.get_block_state_with_local_holder_cache(
         BlockPos::containing(position.x, f64::from(surface), position.z),
         &mut chunk_cache,

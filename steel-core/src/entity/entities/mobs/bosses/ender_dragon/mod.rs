@@ -71,6 +71,7 @@ use self::phase_ticks::{
     FLAME_DURATION, PhaseAction, SITTING_FLAME_RADIUS, phase_fly_target, tick_phase,
 };
 use self::phases::{DragonPhase, DragonPhaseManager, turn_speed};
+use crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache;
 use crate::chunk::heightmap::HeightmapType::MotionBlockingNoLeaves;
 use crate::entity::damage::DamageSource;
 use crate::entity::entities::ExperienceOrbEntity;
@@ -1094,7 +1095,7 @@ impl EnderDragonEntity {
         let mut hit_wall = false;
         let mut destroyed_block = false;
         let mut chunk_cache =
-            crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache::new();
+            LocalFullChunkHolderCache::new();
 
         for x in x0..=x1 {
             for y in y0..=y1 {

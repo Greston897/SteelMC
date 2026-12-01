@@ -36,6 +36,7 @@ use steel_utils::types::Difficulty::Normal;
 use steel_utils::types::Difficulty::Peaceful;
 use steel_utils::{DowncastType, DowncastTypeKey};
 
+use crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache;
 use crate::enchantment_helper::is_immune_to_damage;
 use crate::entity::MobEffectInstance;
 use crate::entity::RemovalReason::Discarded;
@@ -320,14 +321,13 @@ impl WitherBossEntity {
             }
         };
         if destroy && world.get_game_rule(&MOB_GRIEFING) {
-            use crate::world::LevelReader as _;
             use steel_registry::blocks::block_state_ext::BlockStateExt as _;
             let center = self.block_position();
             let width = (self.bounding_box().width() * 0.5 + 1.0).floor() as i32;
             let height = self.bounding_box().height().floor() as i32;
             let mut destroyed = false;
             let mut chunk_cache =
-                crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache::new();
+                LocalFullChunkHolderCache::new();
             for x in -width..=width {
                 for z in -width..=width {
                     for y in 0..=height {

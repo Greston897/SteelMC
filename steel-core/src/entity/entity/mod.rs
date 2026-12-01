@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use super::*;
+use crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache;
 use crate::behavior::InteractionResult;
 use crate::behavior::InteractionResult::Pass;
 use crate::entity::{
@@ -4343,7 +4344,7 @@ fn try_fast_stationary_ground_move<E: Entity + ?Sized>(
     let z_start = (bbox.min_z() + 1.0e-4).floor() as i32;
     let z_end = (bbox.max_z() - 1.0e-4).floor() as i32;
     let mut chunk_cache =
-        crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache::new();
+        LocalFullChunkHolderCache::new();
     for block_x in x_start..=x_end {
         for block_z in z_start..=z_end {
             let state = world.get_block_state_with_local_holder_cache(
