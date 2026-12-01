@@ -326,8 +326,7 @@ impl WitherBossEntity {
             let width = (self.bounding_box().width() * 0.5 + 1.0).floor() as i32;
             let height = self.bounding_box().height().floor() as i32;
             let mut destroyed = false;
-            let mut chunk_cache =
-                LocalFullChunkHolderCache::new();
+            let mut chunk_cache = LocalFullChunkHolderCache::new();
             for x in -width..=width {
                 for z in -width..=width {
                     for y in 0..=height {
