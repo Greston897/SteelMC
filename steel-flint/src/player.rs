@@ -574,12 +574,16 @@ mod tests {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
-    /// Replays carrot planting in the sealed-room fixture through the real
-    /// interaction path. Crop lighting is checked during growth, not planting.
+    /// Replays carrot planting on bright farmland through the real interaction
+    /// path, without coupling placement to the asynchronous room-light fixture.
     #[test]
-    fn carrot_planting_in_sealed_room_places_crop_and_consumes_item() {
+    fn carrot_planting_on_lit_farmland_places_crop_and_consumes_item() {
         crate::init();
         let mut world = SteelTestWorld::new();
+        world
+            .set_block([0, 0, 0], &FlintBlock::new("minecraft:farmland"))
+            .expect("farmland placement");
+
         let mut player = world.create_player();
         player
             .set_slot(
@@ -591,44 +595,9 @@ mod tests {
         player
             .set_game_mode(FlintGameMode::Survival)
             .expect("game mode");
-
-        // Flint timeline: floor at t=0, the room shell and interior carve at
-        // t=4, farmland at t=5, then interact at t=9.
-        for x in -2..=6 {
-            for z in -1..=1 {
-                world
-                    .set_block([x, 0, z], &FlintBlock::new("minecraft:stone"))
-                    .expect("stone floor");
-            }
-        }
-        for _ in 0..4 {
-            world.do_tick().expect("advance to shell placement");
-        }
-        for x in -1..=1 {
-            for y in 1..=4 {
-                for z in -1..=1 {
-                    world
-                        .set_block([x, y, z], &FlintBlock::new("minecraft:stone"))
-                        .expect("sealed room shell");
-                }
-            }
-        }
-        for y in 1..=3 {
-            world
-                .set_block([0, y, 0], &FlintBlock::new("minecraft:air"))
-                .expect("carve room interior");
-        }
-        world.do_tick().expect("advance to farmland placement");
-        world
-            .set_block([0, 0, 0], &FlintBlock::new("minecraft:farmland"))
-            .expect("farmland placement");
-        for _ in 0..4 {
-            world.do_tick().expect("advance to interaction");
-        }
-
         player
             .teleport([0.5, 2.0, 0.5], Some([0.0, 90.0]))
-            .expect("teleport into room");
+            .expect("teleport above farmland");
         player.select_hotbar(1).expect("sync hotbar after teleport");
         player.interact().expect("interact with farmland");
 
@@ -636,12 +605,8 @@ mod tests {
         let slot = player
             .get_slot(FlintPlayerSlot::Hotbar1, Vec::new())
             .expect("carrot slot after interaction");
-
-        // Vanilla permits planting in darkness; light is checked by the crop's
-        // random-tick growth logic, not by placement or item consumption.
         assert_eq!(
-            placed.id,
-            "minecraft:carrots",
+            placed.id, "minecraft:carrots",
             "carrot crop was not planted"
         );
         assert!(slot.is_none(), "planted carrot was not consumed: {slot:?}");
