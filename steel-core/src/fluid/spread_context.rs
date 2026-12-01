@@ -136,24 +136,12 @@ impl<'a> SpreadContext<'a> {
             Direction::West => 3,
             Direction::Up | Direction::Down => {
                 return can_pass_through_wall(
-                    self.world,
-                    from,
-                    from_state,
-                    to,
-                    to_state,
-                    direction,
+                    self.world, from, from_state, to, to_state, direction,
                 );
             }
         };
         let Some(from_index) = self.grid_index(from) else {
-            return can_pass_through_wall(
-                self.world,
-                from,
-                from_state,
-                to,
-                to_state,
-                direction,
-            );
+            return can_pass_through_wall(self.world, from, from_state, to, to_state, direction);
         };
         let cache_index = from_index * HORIZONTAL_DIRECTIONS + direction_index;
         match self.wall_grid[cache_index] {
@@ -163,14 +151,7 @@ impl<'a> SpreadContext<'a> {
             _ => unreachable!("invalid wall cache state"),
         }
 
-        let can_pass = can_pass_through_wall(
-            self.world,
-            from,
-            from_state,
-            to,
-            to_state,
-            direction,
-        );
+        let can_pass = can_pass_through_wall(self.world, from, from_state, to, to_state, direction);
         self.wall_grid[cache_index] = if can_pass { WALL_TRUE } else { WALL_FALSE };
         can_pass
     }

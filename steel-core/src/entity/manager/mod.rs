@@ -796,7 +796,7 @@ impl fmt::Debug for WorldEntityManager {
             .field("unloading_chunks", &state.unloading_by_chunk.len())
             .field("hard_collision_cells", &hard_collision_cells)
             .field("ticking_entities", &ticking_entities)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -2076,6 +2076,8 @@ impl WorldEntityManager {
         let mut despawn_batch: Option<FxHashMap<&'static str, BatchAccum>> =
             profiler.map(|_| FxHashMap::with_capacity_and_hasher(32, FxBuildHasher));
 
+        // Keep the candidate vector's allocation for the next tick instead of consuming it.
+        #[allow(clippy::iter_with_drain)]
         for (entity, entity_chunk, decision) in tick_candidates.drain(..) {
             if entity.is_removed() {
                 continue;

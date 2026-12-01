@@ -349,14 +349,8 @@ pub fn get_spread(
     drop_off: u8,
     slope_find_distance: u8,
 ) -> Vec<(Direction, FluidState)> {
-    let (spreads, spread_count) = get_spread_inline(
-        world,
-        pos,
-        state,
-        fluid_id,
-        drop_off,
-        slope_find_distance,
-    );
+    let (spreads, spread_count) =
+        get_spread_inline(world, pos, state, fluid_id, drop_off, slope_find_distance);
     spreads.into_iter().take(spread_count).flatten().collect()
 }
 

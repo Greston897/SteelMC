@@ -63,8 +63,8 @@ impl ChunkMap {
             let mut chunk_cache = LocalFullChunkHolderCache::new();
             for (index, tick) in batch.ticks().iter().enumerate() {
                 batch.start(index);
-                let state = world
-                    .get_block_state_with_local_holder_cache(tick.pos, &mut chunk_cache);
+                let state =
+                    world.get_block_state_with_local_holder_cache(tick.pos, &mut chunk_cache);
                 if state.get_block() != tick.tick_type {
                     continue;
                 }
@@ -105,8 +105,8 @@ impl ChunkMap {
             let mut chunk_cache = LocalFullChunkHolderCache::new();
             for (index, tick) in batch.ticks().iter().enumerate() {
                 batch.start(index);
-                let state = world
-                    .get_block_state_with_local_holder_cache(tick.pos, &mut chunk_cache);
+                let state =
+                    world.get_block_state_with_local_holder_cache(tick.pos, &mut chunk_cache);
                 let fluid_state = state.get_fluid_state();
 
                 // Only execute if the fluid at this location still matches the scheduled tick
