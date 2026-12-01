@@ -2077,7 +2077,10 @@ impl WorldEntityManager {
             profiler.map(|_| FxHashMap::with_capacity_and_hasher(32, FxBuildHasher));
 
         // Keep the candidate vector's allocation for the next tick instead of consuming it.
-        #[allow(clippy::iter_with_drain)]
+        #[expect(
+            clippy::iter_with_drain,
+            reason = "reuse the candidate allocation on the next tick",
+        )]
         for (entity, entity_chunk, decision) in tick_candidates.drain(..) {
             if entity.is_removed() {
                 continue;
