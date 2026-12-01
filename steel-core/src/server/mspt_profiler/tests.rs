@@ -845,13 +845,24 @@ fn mspt_probe_entity_crowd_collision_and_ai() {
 
     let workers =
         WorldTickWorkers::spawn(server.worlds.values()).expect("world tick workers should start");
+    // The terrain fixture queues light work through normal block updates. Drain
+    // setup before profiling so the first sample measures steady entity/collision
+    // work rather than construction of the 5x5 test arena.
+    runtime.block_on(async {
+        for warmup in 1..=2u64 {
+            server
+                .tick_worlds_game(&workers, warmup, true)
+                .await
+                .expect("crowd setup warmup should succeed");
+        }
+    });
     server.mspt_profiler.reset();
     let ticks = stress_ticks(60, 5);
     runtime.block_on(async {
         for tick in 1..=ticks as u64 {
             let t0 = Instant::now();
             server
-                .tick_worlds_game(&workers, tick, true)
+                .tick_worlds_game(&workers, tick + 2, true)
                 .await
                 .expect("crowd tick should succeed");
             server.mspt_profiler.record_tick_total(t0.elapsed());
@@ -922,13 +933,23 @@ fn mspt_probe_chunk_random_ticks_fluids_and_block_entities() {
 
     let workers =
         WorldTickWorkers::spawn(server.worlds.values()).expect("world tick workers should start");
+    // Settle fixture block/light updates before measurement; otherwise the first
+    // timed tick absorbs the full initial light propagation over the 7x7 arena.
+    runtime.block_on(async {
+        for warmup in 1..=2u64 {
+            server
+                .tick_worlds_game(&workers, warmup, true)
+                .await
+                .expect("random-tick setup warmup should succeed");
+        }
+    });
     server.mspt_profiler.reset();
     let ticks = stress_ticks(60, 5);
     runtime.block_on(async {
         for tick in 1..=ticks as u64 {
             let t0 = Instant::now();
             server
-                .tick_worlds_game(&workers, tick, true)
+                .tick_worlds_game(&workers, tick + 2, true)
                 .await
                 .expect("chunk/BE tick should succeed");
             server.mspt_profiler.record_tick_total(t0.elapsed());

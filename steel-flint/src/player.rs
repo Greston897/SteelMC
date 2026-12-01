@@ -574,6 +574,91 @@ mod tests {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
+    /// Replays Flint's sealed-room carrot scenario through the real placement
+    /// and lighting paths. A failed placement must leave the seed item intact.
+    #[test]
+    fn carrot_planting_in_sealed_dark_room_preserves_item() {
+        use steel_core::world::LevelReader;
+        use steel_utils::BlockPos;
+
+        crate::init();
+        let mut world = SteelTestWorld::new();
+        let mut player = world.create_player();
+        player
+            .set_slot(
+                FlintPlayerSlot::Hotbar1,
+                Some(&flint_core::Item::new("minecraft:carrot")),
+            )
+            .expect("carrot slot");
+        player.select_hotbar(1).expect("hotbar selection");
+        player
+            .set_game_mode(FlintGameMode::Survival)
+            .expect("game mode");
+
+        // Flint timeline: floor at t=0, the room shell and interior carve at
+        // t=4, farmland at t=5, then interact at t=9.
+        for x in -2..=6 {
+            for z in -1..=1 {
+                world
+                    .set_block([x, 0, z], &FlintBlock::new("minecraft:stone"))
+                    .expect("stone floor");
+            }
+        }
+        for _ in 0..4 {
+            world.do_tick().expect("advance to shell placement");
+        }
+        for x in -1..=1 {
+            for y in 1..=4 {
+                for z in -1..=1 {
+                    world
+                        .set_block([x, y, z], &FlintBlock::new("minecraft:stone"))
+                        .expect("sealed room shell");
+                }
+            }
+        }
+        for y in 1..=3 {
+            world
+                .set_block([0, y, 0], &FlintBlock::new("minecraft:air"))
+                .expect("carve room interior");
+        }
+        world.do_tick().expect("advance to farmland placement");
+        world
+            .set_block([0, 0, 0], &FlintBlock::new("minecraft:farmland"))
+            .expect("farmland placement");
+        for _ in 0..4 {
+            world.do_tick().expect("advance to interaction");
+        }
+
+        player
+            .teleport([0.5, 2.0, 0.5], Some([0.0, 90.0]))
+            .expect("teleport into room");
+        player.select_hotbar(1).expect("sync hotbar after teleport");
+        player.interact().expect("interact with farmland");
+
+        let placed = world.get_block([0, 1, 0], &[]).expect("crop position");
+        let slot = player
+            .get_slot(FlintPlayerSlot::Hotbar1, Vec::new())
+            .expect("carrot slot after interaction");
+        let concrete = player
+            .as_any_mut()
+            .downcast_mut::<SteelTestPlayer>()
+            .expect("steel player");
+        let brightness = concrete
+            .player
+            .get_world()
+            .raw_brightness(BlockPos::new(0, 1, 0), 0);
+
+        assert!(
+            brightness < 8,
+            "Flint's sealed room should be too dark for crops (raw brightness {brightness})"
+        );
+        assert_eq!(placed.id, "minecraft:air", "unexpected crop placement");
+        assert!(
+            slot.is_some(),
+            "carrot was consumed in darkness (raw brightness {brightness}): {slot:?}"
+        );
+    }
+
     #[test]
     fn stack_conversion_reports_requested_plain_components() {
         crate::init();
