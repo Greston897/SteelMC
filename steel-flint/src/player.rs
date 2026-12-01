@@ -574,10 +574,9 @@ mod tests {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
-    /// Replays carrot planting on bright farmland through the real interaction
-    /// path, without coupling placement to the asynchronous room-light fixture.
+    /// Tests carrot planting through the normal player interaction path.
     #[test]
-    fn carrot_planting_on_lit_farmland_places_crop_and_consumes_item() {
+    fn carrot_planting_consumes_item() {
         crate::init();
         let mut world = SteelTestWorld::new();
         world
