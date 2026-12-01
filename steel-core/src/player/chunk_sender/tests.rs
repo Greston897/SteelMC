@@ -718,4 +718,3 @@ fn multi_player_batch_encoding_deduplicates_shared_chunks_via_shared_cache() {
     assert_eq!(resolved_one[0].pos, shared_chunk.pos);
     assert_eq!(resolved_two[0].pos, shared_chunk.pos);
 }
-

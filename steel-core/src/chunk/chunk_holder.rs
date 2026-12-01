@@ -494,7 +494,10 @@ impl ChunkHolder {
 
     /// Takes all pending light-section changes.
     pub fn take_changed_light_sections(&self) -> ChangedLightSections {
-        if !self.has_changed_light_sections.swap(false, Ordering::AcqRel) {
+        if !self
+            .has_changed_light_sections
+            .swap(false, Ordering::AcqRel)
+        {
             return ChangedLightSections::default();
         }
         let mut guard = self.changed_light_sections.lock();

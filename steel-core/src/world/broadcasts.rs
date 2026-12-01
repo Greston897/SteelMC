@@ -40,7 +40,7 @@ impl TickPlayerLookup {
     }
 
     #[inline]
-    pub(super) fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         match self {
             Self::Small(entries) => entries.is_empty(),
             Self::Map(map) => map.is_empty(),
@@ -48,7 +48,7 @@ impl TickPlayerLookup {
     }
 
     #[inline]
-    pub(super) fn get(&self, entity_id: i32) -> Option<&Arc<Player>> {
+    pub(crate) fn get(&self, entity_id: i32) -> Option<&Arc<Player>> {
         match self {
             Self::Small(entries) => entries
                 .iter()

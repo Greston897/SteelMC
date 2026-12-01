@@ -857,9 +857,7 @@ impl ChunkMap {
         }
 
         let mut light_packet = None;
-        if has_publishable_light_changes
-            && let Some(chunk) = holder.try_chunk(ChunkStatus::Full)
-        {
+        if has_publishable_light_changes && let Some(chunk) = holder.try_chunk(ChunkStatus::Full) {
             let tracking_players = world.get_light_packet_tracking_players(chunk_pos);
             if !tracking_players.is_empty() {
                 let light_data = {
