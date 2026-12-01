@@ -4,9 +4,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use steel_registry::blocks::block_state_ext::BlockStateExt as _;
 use steel_registry::item_stack::ItemStack;
 use steel_utils::BlockPos;
+use steel_utils::Identifier;
 use steel_utils::random::Random;
 use steel_utils::types::UpdateFlags;
-use steel_utils::Identifier;
 
 use crate::behavior::BLOCK_BEHAVIORS;
 use crate::behavior::blocks::FireBlock;
@@ -308,7 +308,6 @@ mod tests {
 
     #[test]
     fn repeated_explosion_drops_keep_only_one_open_collector_per_stack_batch() {
-        const DROP_COUNT: usize = 10_000;
         const EXPECTED_COLLECTOR_COUNT: usize = 625;
 
         init_vanilla_registry();
@@ -327,7 +326,8 @@ mod tests {
             "the earliest compatible collector retains its original drop position"
         );
         assert_eq!(
-            stacks.collectors
+            stacks
+                .collectors
                 .iter()
                 .map(|collector| collector.stack.count())
                 .sum::<i32>(),
