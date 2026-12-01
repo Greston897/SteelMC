@@ -139,29 +139,28 @@ impl EncodedChunkCache {
             return;
         }
         let mut guard = self.inner.write();
-        let capacity = guard.capacity;
+        let EncodedChunkCacheInner {
+            entries: cache_entries,
+            order,
+            capacity,
+        } = &mut *guard;
+        let capacity = *capacity;
         if capacity == 0 {
             return;
         }
         for (key, encoded) in entries {
-            if guard.entries.insert(*key, encoded.clone()).is_none() {
-                guard.order.push_back(*key);
+            if cache_entries.insert(*key, encoded.clone()).is_none() {
+                order.push_back(*key);
             }
         }
-        while guard.entries.len() > capacity {
-            let Some(evict_key) = guard.order.pop_front() else {
+        while cache_entries.len() > capacity {
+            let Some(evict_key) = order.pop_front() else {
                 break;
             };
-            guard.entries.remove(&evict_key);
+            cache_entries.remove(&evict_key);
         }
-        if guard.order.len() > capacity.saturating_mul(2) {
-            let mut compacted = VecDeque::with_capacity(guard.entries.len());
-            for key in guard.order.drain(..) {
-                if guard.entries.contains_key(&key) {
-                    compacted.push_back(key);
-                }
-            }
-            guard.order = compacted;
+        if order.len() > capacity.saturating_mul(2) {
+            order.retain(|key| cache_entries.contains_key(key));
         }
     }
 
@@ -425,7 +424,6 @@ impl ChunkSender {
         shared_cache: Option<&EncodedChunkCache>,
         compression: Option<CompressionInfo>,
     ) -> Option<EncodedChunk> {
-        let holder = &prepared.holder;
         let pos = prepared.pos;
 
         if let Some(cached) = cached_chunks.get(&pos)
