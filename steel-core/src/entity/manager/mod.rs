@@ -2005,7 +2005,10 @@ impl WorldEntityManager {
                 return FxHashSet::default();
             }
             let cap = if activation_active.is_some() {
-                (state.tick_list.len() / 2).clamp(8, 256)
+                // Sleeping filters usually reduce this set, but dense active crowds
+                // often retain most entities. Reserve the existing bounded maximum
+                // up front so the candidate buffer does not grow and copy mid-scan.
+                state.tick_list.len().clamp(8, 256)
             } else {
                 state.tick_list.len()
             };
