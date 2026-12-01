@@ -643,14 +643,17 @@ mod tests {
             .as_any_mut()
             .downcast_mut::<SteelTestPlayer>()
             .expect("steel player");
-        let brightness = concrete
-            .player
-            .get_world()
-            .raw_brightness(BlockPos::new(0, 1, 0), 0);
+        let game_world = concrete.player.get_world();
+        let brightness = game_world.raw_brightness(BlockPos::new(0, 1, 0), 0);
+        // Compare against an explicit queue drain after recording the gameplay
+        // value. This distinguishes stale pending light work from bad propagation.
+        game_world.chunk_map.propagate_queued_light_changes();
+        let brightness_after_drain =
+            game_world.raw_brightness(BlockPos::new(0, 1, 0), 0);
 
         assert!(
             brightness < 8,
-            "Flint's sealed room should be too dark for crops (raw brightness {brightness})"
+            "Flint's sealed room should be too dark for crops (raw brightness {brightness}, after explicit drain {brightness_after_drain})"
         );
         assert_eq!(placed.id, "minecraft:air", "unexpected crop placement");
         assert!(
