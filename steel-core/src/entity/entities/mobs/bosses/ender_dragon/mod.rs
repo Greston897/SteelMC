@@ -1094,8 +1094,7 @@ impl EnderDragonEntity {
         let mob_griefing = world.get_game_rule(&vanilla_game_rules::MOB_GRIEFING);
         let mut hit_wall = false;
         let mut destroyed_block = false;
-        let mut chunk_cache =
-            LocalFullChunkHolderCache::new();
+        let mut chunk_cache = LocalFullChunkHolderCache::new();
 
         for x in x0..=x1 {
             for y in y0..=y1 {

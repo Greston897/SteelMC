@@ -81,8 +81,7 @@ fn ground_navigation_surface_y<M: Mob + ?Sized>(mob: &M, world: &World, can_floa
     let position = mob.position();
     let block_y = mob.block_position().y();
     let mut surface = block_y;
-    let mut chunk_cache =
-        LocalFullChunkHolderCache::new();
+    let mut chunk_cache = LocalFullChunkHolderCache::new();
     let mut state = world.get_block_state_with_local_holder_cache(
         BlockPos::containing(position.x, f64::from(surface), position.z),
         &mut chunk_cache,

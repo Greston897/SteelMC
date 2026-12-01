@@ -3765,8 +3765,7 @@ fn random_teleport_ground_y_avoiding(
 ) -> Option<f64> {
     let mut pos = BlockPos::containing(x, y, z);
     let mut current_y = y;
-    let mut chunk_cache =
-        LocalFullChunkHolderCache::new();
+    let mut chunk_cache = LocalFullChunkHolderCache::new();
     while pos.y() > world.get_min_y() {
         let below = pos.below();
         let state = world.get_block_state_with_local_holder_cache(below, &mut chunk_cache);
@@ -3898,7 +3897,10 @@ pub fn create_wither_rose(dead: &dyn Entity, source: &DamageSource) {
 #[cfg(test)]
 mod shield_tests {
     use super::*;
+    use crate::behavior::init_behaviors;
+    use crate::test_support::{fresh_test_world, insert_ready_full_chunk};
     use steel_registry::init_vanilla_registry;
+    use steel_utils::types::UpdateFlags;
 
     #[test]
     fn shield_component_is_present_on_shield_items() {
@@ -3915,14 +3917,14 @@ mod shield_tests {
     #[test]
     fn teleport_ground_probe_reads_the_floor_in_a_cached_chunk_scope() {
         init_vanilla_registry();
-        crate::behavior::init_behaviors();
-        let fixture = crate::test_support::fresh_test_world("teleport_ground_probe_cache");
+        init_behaviors();
+        let fixture = fresh_test_world("teleport_ground_probe_cache");
         let world = &fixture.world;
-        crate::test_support::insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+        insert_ready_full_chunk(world, ChunkPos::new(0, 0));
         assert!(world.set_block(
             BlockPos::new(0, 2, 0),
             vanilla_blocks::STONE.default_state(),
-            steel_utils::types::UpdateFlags::UPDATE_NONE,
+            UpdateFlags::UPDATE_NONE,
         ));
         let _lookup_scope =
             crate::chunk::gameplay_chunk_lookup_cache::GameplayChunkLookupCacheScope::enter(
