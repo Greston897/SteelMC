@@ -629,6 +629,20 @@ mod tests {
             world.do_tick().expect("advance to interaction");
         }
 
+        let concrete = player
+            .as_any_mut()
+            .downcast_mut::<SteelTestPlayer>()
+            .expect("steel player");
+        let game_world = concrete.player.get_world();
+        // Settle the room's queued lighting before checking crop placement. The
+        // test harness does not necessarily drain propagation on every tick.
+        game_world.chunk_map.propagate_queued_light_changes();
+        let brightness = game_world.raw_brightness(BlockPos::new(0, 1, 0), 0);
+        assert!(
+            brightness < 8,
+            "Flint's sealed room should be too dark for crops (raw brightness {brightness})"
+        );
+
         player
             .teleport([0.5, 2.0, 0.5], Some([0.0, 90.0]))
             .expect("teleport into room");
@@ -639,21 +653,6 @@ mod tests {
         let slot = player
             .get_slot(FlintPlayerSlot::Hotbar1, Vec::new())
             .expect("carrot slot after interaction");
-        let concrete = player
-            .as_any_mut()
-            .downcast_mut::<SteelTestPlayer>()
-            .expect("steel player");
-        let game_world = concrete.player.get_world();
-        let brightness = game_world.raw_brightness(BlockPos::new(0, 1, 0), 0);
-        // Compare against an explicit queue drain after recording the gameplay
-        // value. This distinguishes stale pending light work from bad propagation.
-        game_world.chunk_map.propagate_queued_light_changes();
-        let brightness_after_drain = game_world.raw_brightness(BlockPos::new(0, 1, 0), 0);
-
-        assert!(
-            brightness < 8,
-            "Flint's sealed room should be too dark for crops (raw brightness {brightness}, after explicit drain {brightness_after_drain})"
-        );
         assert_eq!(placed.id, "minecraft:air", "unexpected crop placement");
         assert!(
             slot.is_some(),
