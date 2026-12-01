@@ -648,8 +648,7 @@ mod tests {
         // Compare against an explicit queue drain after recording the gameplay
         // value. This distinguishes stale pending light work from bad propagation.
         game_world.chunk_map.propagate_queued_light_changes();
-        let brightness_after_drain =
-            game_world.raw_brightness(BlockPos::new(0, 1, 0), 0);
+        let brightness_after_drain = game_world.raw_brightness(BlockPos::new(0, 1, 0), 0);
 
         assert!(
             brightness < 8,
