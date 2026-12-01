@@ -1041,19 +1041,67 @@ impl Server {
             self.worlds.advance_domain_game_times();
             // Vanilla advances `ServerScoreboard` stopwatches once per tick,
             // alongside the game time.
+            let stopwatch_start = prof_enabled.then(Instant::now);
             let () = self.scoreboards.tick_stopwatches();
+            if let Some(start) = stopwatch_start {
+                self.mspt_profiler.record_span(
+                    MsptCategory::Server,
+                    "server",
+                    "server.scoreboard_stopwatches",
+                    start.elapsed(),
+                    1,
+                    "steel-core/src/server/run_loop.rs (tick_worlds_game)",
+                    "Skip stopwatch iteration when no objectives have active timers.",
+                );
+            }
         }
         // Vanilla ticks locator-bar transmission after the world tick, from the
         // per-world `WaypointManager`; it only needs the post-move positions.
         for world in self.worlds.values() {
+            let waypoint_start = prof_enabled.then(Instant::now);
             world.waypoints.tick(world);
+            if let Some(start) = waypoint_start {
+                self.mspt_profiler.record_world_span(
+                    MsptCategory::World,
+                    world.profiler_world_tag(),
+                    "world.waypoints",
+                    start.elapsed(),
+                    1,
+                    "steel-core/src/world/waypoint.rs (WaypointManager::tick)",
+                    "Index waypoint candidates spatially while preserving exact range and spectator rules.",
+                );
+            }
             // Vanilla ticks `ServerLevel.raidManager` every tick: it advances the
             // waves, stops finished raids and grants hero of the village.
             if runs_normally {
+                let raid_start = prof_enabled.then(Instant::now);
                 world.raids.tick(world);
+                if let Some(start) = raid_start {
+                    self.mspt_profiler.record_world_span(
+                        MsptCategory::World,
+                        world.profiler_world_tag(),
+                        "world.raids",
+                        start.elapsed(),
+                        1,
+                        "steel-core/src/world/raid.rs (RaidManager::tick)",
+                        "Short-circuit inactive raids and update only their current members.",
+                    );
+                }
             }
         }
+        let damage_history_start = prof_enabled.then(Instant::now);
         self.damage_history.expire();
+        if let Some(start) = damage_history_start {
+            self.mspt_profiler.record_span(
+                MsptCategory::Server,
+                "server",
+                "server.damage_history_expire",
+                start.elapsed(),
+                1,
+                "steel-core/src/entity/damage/history.rs (DamageHistory::expire)",
+                "Use expiry or ownership indexes to avoid scanning all retained records every tick.",
+            );
+        }
         if let Some(start) = t0 {
             self.mspt_profiler.record_span(
                 MsptCategory::Server,

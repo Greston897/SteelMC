@@ -1093,12 +1093,15 @@ impl EnderDragonEntity {
         let mob_griefing = world.get_game_rule(&vanilla_game_rules::MOB_GRIEFING);
         let mut hit_wall = false;
         let mut destroyed_block = false;
+        let mut chunk_cache =
+            crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache::new();
 
         for x in x0..=x1 {
             for y in y0..=y1 {
                 for z in z0..=z1 {
                     let pos = BlockPos::new(x, y, z);
-                    let state = world.get_block_state(pos);
+                    let state =
+                        world.get_block_state_with_local_holder_cache(pos, &mut chunk_cache);
                     let block = state.get_block();
                     if state.is_air() || DRAGON_TRANSPARENT_BLOCKS.contains(&block) {
                         continue;

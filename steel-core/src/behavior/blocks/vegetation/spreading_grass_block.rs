@@ -1,5 +1,6 @@
 use super::snowy_block::is_snowy_setting;
 use crate::behavior::BlockRef;
+use crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache;
 use crate::chunk::light::{MAX_LIGHT_LEVEL, get_light_block_into};
 use crate::world::{LevelReader, World};
 use std::sync::Arc;
@@ -14,9 +15,15 @@ use steel_utils::{BlockPos, BlockStateId};
 pub struct SpreadingGrassBlock {}
 
 impl SpreadingGrassBlock {
-    fn can_stay_alive(state: BlockStateId, level: &Arc<World>, pos: BlockPos) -> bool {
+    fn can_stay_alive(
+        state: BlockStateId,
+        level: &Arc<World>,
+        pos: BlockPos,
+        chunk_cache: &mut LocalFullChunkHolderCache,
+    ) -> bool {
         let above = pos.above();
-        let above_state: BlockStateId = level.get_block_state(above);
+        let above_state: BlockStateId =
+            level.get_block_state_with_local_holder_cache(above, chunk_cache);
         if above_state.get_block() == &vanilla_blocks::SNOW
             && above_state.get_value(&BlockStateProperties::LAYERS) == 1
         {
@@ -34,10 +41,15 @@ impl SpreadingGrassBlock {
         );
         light_dampening_top_face < MAX_LIGHT_LEVEL
     }
-    fn can_propagate(state: BlockStateId, level: &Arc<World>, pos: BlockPos) -> bool {
-        Self::can_stay_alive(state, level, pos)
+    fn can_propagate(
+        state: BlockStateId,
+        level: &Arc<World>,
+        pos: BlockPos,
+        chunk_cache: &mut LocalFullChunkHolderCache,
+    ) -> bool {
+        Self::can_stay_alive(state, level, pos, chunk_cache)
             && !level
-                .get_block_state(pos.above())
+                .get_block_state_with_local_holder_cache(pos.above(), chunk_cache)
                 .get_fluid_state()
                 .fluid_id
                 .has_tag(&FluidTag::WATER)
@@ -52,7 +64,8 @@ impl SpreadingGrassBlock {
         world: &Arc<World>,
         pos: BlockPos,
     ) {
-        if !Self::can_stay_alive(state, world, pos) {
+        let mut chunk_cache = LocalFullChunkHolderCache::new();
+        if !Self::can_stay_alive(state, world, pos, &mut chunk_cache) {
             world.set_block(pos, base.default_state(), UpdateFlags::UPDATE_ALL);
         } else if world.max_local_raw_brightness(pos.above(), world.sky_darkening()) >= 9 {
             let default_block_state = own.default_state();
@@ -63,14 +76,19 @@ impl SpreadingGrassBlock {
                     rand::random_range(-3..2),
                     rand::random_range(-1..2),
                 );
-                if world.get_block_state(test_pos).get_block() == base
-                    && Self::can_propagate(default_block_state, world, test_pos)
+                if world
+                    .get_block_state_with_local_holder_cache(test_pos, &mut chunk_cache)
+                    .get_block()
+                    == base
+                    && Self::can_propagate(default_block_state, world, test_pos, &mut chunk_cache)
                 {
+                    let above_state = world
+                        .get_block_state_with_local_holder_cache(test_pos.above(), &mut chunk_cache);
                     world.set_block(
                         test_pos,
                         default_block_state.set_value(
                             &BlockStateProperties::SNOWY,
-                            is_snowy_setting(world.get_block_state(test_pos.above())),
+                            is_snowy_setting(above_state),
                         ),
                         UpdateFlags::UPDATE_ALL,
                     );

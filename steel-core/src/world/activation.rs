@@ -461,10 +461,10 @@ impl WorldActivationSnapshot {
             let cz1 = fast_floor(max_z) >> GRID_CELL_SHIFT;
             for cx in cx0..=cx1 {
                 for cz in cz0..=cz1 {
-                    let bucket = grid.entry((cx, cz)).or_default();
-                    if !bucket.contains(&anchor_idx) {
-                        bucket.push(anchor_idx);
-                    }
+                    // Each anchor visits every grid coordinate exactly once, so
+                    // this index cannot already be in the bucket. Avoid scanning
+                    // the bucket as player counts grow.
+                    grid.entry((cx, cz)).or_default().push(anchor_idx);
                 }
             }
         }

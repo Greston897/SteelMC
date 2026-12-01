@@ -90,14 +90,19 @@ impl DamageHistory {
         // Entity destructors can re-enter history; release the mutex before dropping sources.
         let (expired, released) = {
             let mut records = self.records.lock();
+            let mut released = Vec::new();
             let expired: Vec<_> = records
-                .extract_if(|_, record| record.is_expired())
+                .extract_if(|_, record| {
+                    let expired = record.is_expired();
+                    if !expired
+                        && record.owner.strong_count() == 0
+                        && let Some(source) = record.retained.take()
+                    {
+                        released.push(source);
+                    }
+                    expired
+                })
                 .map(|(_, record)| record)
-                .collect();
-            let released: Vec<_> = records
-                .values_mut()
-                .filter(|record| record.owner.strong_count() == 0)
-                .filter_map(|record| record.retained.take())
                 .collect();
             (expired, released)
         };

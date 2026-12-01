@@ -13,6 +13,7 @@ use std::{
 };
 
 use glam::IVec3;
+use rustc_hash::FxHashSet;
 use steel_math::trig::cos;
 use steel_math::trig::sin;
 use steel_protocol::packets::game::CTakeItemEntity;
@@ -241,7 +242,7 @@ pub(crate) struct RaidSavedData {
 #[derive(Debug, Default)]
 pub struct RaidManager {
     raids: SyncMutex<Vec<Raid>>,
-    viewers: SyncMutex<BTreeMap<Uuid, Vec<Uuid>>>,
+    viewers: SyncMutex<BTreeMap<Uuid, FxHashSet<Uuid>>>,
     next_id: SyncMutex<i32>,
     has_active_state: AtomicBool,
 }
@@ -792,7 +793,7 @@ impl RaidManager {
                         BossBarOverlay::Progress,
                         0,
                     ));
-                    shown.push(*id);
+                    shown.insert(*id);
                 } else if raid.ticks_active % 20 == 0 || raid.status != RaidStatus::Ongoing {
                     player.send_packet(CBossEvent::update_progress(
                         raid.uuid,

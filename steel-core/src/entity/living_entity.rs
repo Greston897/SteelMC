@@ -1943,12 +1943,9 @@ pub trait LivingEntity: Entity {
         !self.is_sleeping() && Entity::is_in_wall(self)
     }
 
-    /// Applies vanilla living in-wall damage from `baseTick`.
+    /// Applies vanilla living in-wall damage after the caller confirms that the entity is alive and
+    /// in a wall.
     fn tick_in_wall_damage(&self) {
-        if !LivingEntity::is_alive(self) || !LivingEntity::is_in_wall(self) {
-            return;
-        }
-
         if let Some(world) = self.level() {
             self.hurt(
                 &world,
@@ -2401,7 +2398,8 @@ pub trait LivingEntity: Entity {
 
     /// Applies the powder snow speed penalty modifier if the entity is frozen and can freeze.
     fn try_add_frost(&self) {
-        if !self.is_on_non_air_block_for_frost() || self.ticks_frozen() <= 0 {
+        // Frozen ticks are usually zero, so reject before looking up the block underfoot.
+        if self.ticks_frozen() <= 0 || !self.is_on_non_air_block_for_frost() {
             return;
         }
 
@@ -3766,9 +3764,11 @@ fn random_teleport_ground_y_avoiding(
 ) -> Option<f64> {
     let mut pos = BlockPos::containing(x, y, z);
     let mut current_y = y;
+    let mut chunk_cache =
+        crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache::new();
     while pos.y() > world.get_min_y() {
         let below = pos.below();
-        let state = world.get_block_state(below);
+        let state = world.get_block_state_with_local_holder_cache(below, &mut chunk_cache);
         if state.blocks_motion() {
             // Vanilla rejects the candidate when the supporting block is tagged
             // as forbidden for this teleport.
@@ -3908,5 +3908,28 @@ mod shield_tests {
     fn non_shield_items_do_not_block() {
         let dirt = ItemStack::new(&vanilla_items::DIRT);
         assert!(!dirt.has(BLOCKS_ATTACKS));
+    }
+
+    #[test]
+    fn teleport_ground_probe_reads_the_floor_in_a_cached_chunk_scope() {
+        init_vanilla_registry();
+        crate::behavior::init_behaviors();
+        let fixture = crate::test_support::fresh_test_world("teleport_ground_probe_cache");
+        let world = &fixture.world;
+        crate::test_support::insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+        assert!(world.set_block(
+            BlockPos::new(0, 2, 0),
+            vanilla_blocks::STONE.default_state(),
+            steel_utils::types::UpdateFlags::UPDATE_NONE,
+        ));
+        let _lookup_scope =
+            crate::chunk::gameplay_chunk_lookup_cache::GameplayChunkLookupCacheScope::enter(
+                &world.chunk_map,
+            );
+
+        assert_eq!(
+            random_teleport_ground_y_avoiding(world, 0.5, 5.0, 0.5, None),
+            Some(3.0)
+        );
     }
 }

@@ -27,6 +27,9 @@ pub(super) fn tick_path_navigation_target<M: Mob + ?Sized>(
 ) {
     let (target, speed_modifier) = {
         let mut navigation = mob.mob_base().navigation().lock();
+        if navigation.is_done() {
+            return;
+        }
         let ground_mob_position =
             ground_navigation_temp_mob_pos(mob, world.as_ref(), navigation.can_float());
         let context = NavigationTickContext {
@@ -77,19 +80,19 @@ fn ground_navigation_surface_y<M: Mob + ?Sized>(mob: &M, world: &World, can_floa
     let position = mob.position();
     let block_y = mob.block_position().y();
     let mut surface = block_y;
-    let mut state = world.get_block_state(BlockPos::containing(
-        position.x,
-        f64::from(surface),
-        position.z,
-    ));
+    let mut chunk_cache =
+        crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache::new();
+    let mut state = world.get_block_state_with_local_holder_cache(
+        BlockPos::containing(position.x, f64::from(surface), position.z),
+        &mut chunk_cache,
+    );
     let mut steps = 0;
     while state.get_block() == &vanilla_blocks::WATER {
         surface += 1;
-        state = world.get_block_state(BlockPos::containing(
-            position.x,
-            f64::from(surface),
-            position.z,
-        ));
+        state = world.get_block_state_with_local_holder_cache(
+            BlockPos::containing(position.x, f64::from(surface), position.z),
+            &mut chunk_cache,
+        );
         steps += 1;
         if steps > 16 {
             return block_y;

@@ -164,7 +164,8 @@ impl HopperBlockEntity {
             }
             return inserted;
         }
-        if let Some(entity) = world.get_block_entity(above)
+        let above_entity = world.get_block_entity(above);
+        if let Some(entity) = above_entity.as_ref()
             && let Some(jukebox) = entity.downcast_ref::<super::JukeboxBlockEntity>()
         {
             // Vanilla requires an empty receiver slot, not just merge space.
@@ -185,9 +186,7 @@ impl HopperBlockEntity {
             }
             return inserted;
         }
-        if let Some(source) = world
-            .get_block_entity(pos.above())
-            .and_then(ContainerRef::from_block_entity)
+        if let Some(source) = above_entity.and_then(ContainerRef::from_block_entity)
             && self.try_take_from_container(&source)
         {
             return true;
@@ -379,7 +378,8 @@ impl HopperBlockEntity {
             self.base.set_changed();
             return true;
         }
-        if let Some(entity) = world.get_block_entity(destination_pos)
+        let destination_entity = world.get_block_entity(destination_pos);
+        if let Some(entity) = destination_entity.as_ref()
             && let Some(jukebox) = entity.downcast_ref::<super::JukeboxBlockEntity>()
         {
             for slot in 0..HOPPER_SLOTS {
@@ -398,10 +398,7 @@ impl HopperBlockEntity {
             }
             return false;
         }
-        let Some(destination) = world
-            .get_block_entity(pos.relative(facing))
-            .and_then(ContainerRef::from_block_entity)
-        else {
+        let Some(destination) = destination_entity.and_then(ContainerRef::from_block_entity) else {
             return false;
         };
         // Try every occupied source slot in order: a rejected first item must

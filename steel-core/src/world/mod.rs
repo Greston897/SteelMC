@@ -1804,6 +1804,7 @@ impl World {
 
         // Refresh per-tick player proximity + predictive wake-up corridors (O(players),
         // lock-free reads for ChunkMap, WorldEntityManager, and ChunkSender).
+        let activation_start = profiler.as_ref().map(|_| Instant::now());
         let activation = {
             let perf = **self.performance_config.load();
             let snapshot = Arc::new(self.motion_tracker.lock().build_snapshot(
@@ -1814,6 +1815,17 @@ impl World {
             self.activation_snapshot.store(Arc::clone(&snapshot));
             snapshot
         };
+        if let (Some(prof), Some(start)) = (profiler.as_deref(), activation_start) {
+            prof.record_world_span(
+                MsptCategory::World,
+                world_tag,
+                "world.activation_snapshot",
+                start.elapsed(),
+                1,
+                "steel-core/src/world/activation.rs (PlayerMotionTracker::build_snapshot)",
+                "Avoid per-anchor grid bucket scans and rebuild only data needed for current players.",
+            );
+        }
 
         let early_lookup_stats = lookup_cache_scope.finish();
         if let (Some(prof), Some(start)) = (profiler.as_deref(), env_start) {

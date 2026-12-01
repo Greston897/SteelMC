@@ -4342,9 +4342,14 @@ fn try_fast_stationary_ground_move<E: Entity + ?Sized>(
     let x_end = (bbox.max_x() - 1.0e-4).floor() as i32;
     let z_start = (bbox.min_z() + 1.0e-4).floor() as i32;
     let z_end = (bbox.max_z() - 1.0e-4).floor() as i32;
+    let mut chunk_cache =
+        crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache::new();
     for block_x in x_start..=x_end {
         for block_z in z_start..=z_end {
-            let state = world.get_block_state(BlockPos::new(block_x, by, block_z));
+            let state = world.get_block_state_with_local_holder_cache(
+                BlockPos::new(block_x, by, block_z),
+                &mut chunk_cache,
+            );
             if !is_simple_solid_floor_block(state) {
                 return None;
             }
@@ -4353,7 +4358,13 @@ fn try_fast_stationary_ground_move<E: Entity + ?Sized>(
 
     let feet_pos = BlockPos::new(pos.x.floor() as i32, by + 1, pos.z.floor() as i32);
     let head_pos = BlockPos::new(feet_pos.x(), by + 2, feet_pos.z());
-    if !world.get_block_state(feet_pos).is_air() || !world.get_block_state(head_pos).is_air() {
+    if !world
+        .get_block_state_with_local_holder_cache(feet_pos, &mut chunk_cache)
+        .is_air()
+        || !world
+            .get_block_state_with_local_holder_cache(head_pos, &mut chunk_cache)
+            .is_air()
+    {
         return None;
     }
 

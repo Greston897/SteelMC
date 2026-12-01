@@ -2,6 +2,7 @@
 
 use std::cmp::Ordering;
 
+use smallvec::SmallVec;
 use steel_utils::BlockPos;
 
 use crate::entity::ai::node::{Node, NodeHeap, Target};
@@ -55,7 +56,7 @@ impl PathFinder {
             self.prepare_search(evaluator, from, request.targets)?;
         let max_visited_nodes_adjusted =
             (self.max_visited_nodes as f32 * request.max_visited_nodes_multiplier) as i32;
-        let mut reached_targets = Vec::new();
+        let mut reached_targets: SmallVec<[usize; 4]> = SmallVec::new();
         let mut count = 0;
         while !self.open_set.is_empty() {
             count += 1;
@@ -82,9 +83,8 @@ impl PathFinder {
                     <= request.reach_range as f32
                 {
                     target.target.set_reached();
-                    if !reached_targets.contains(&index) {
-                        reached_targets.push(index);
-                    }
+                    // Each target index occurs once in this pass, so a membership scan is redundant.
+                    reached_targets.push(index);
                 }
             }
             if !reached_targets.is_empty() {
@@ -156,7 +156,7 @@ impl PathFinder {
         evaluator: &mut WalkNodeEvaluator,
         from: i32,
         targets: &[BlockPos],
-    ) -> Option<(NodePoint, Vec<PathTarget>)> {
+    ) -> Option<(NodePoint, SmallVec<[PathTarget; 1]>)> {
         if targets.is_empty() {
             return None;
         }
@@ -167,7 +167,7 @@ impl PathFinder {
             .iter()
             .copied()
             .map(PathTarget::new)
-            .collect::<Vec<_>>();
+            .collect::<SmallVec<[PathTarget; 1]>>();
         let from_point = NodePoint::from_node(evaluator.node(from)?);
         let from_h = Self::get_best_h(evaluator.node(from)?, &mut target_entries);
         {
