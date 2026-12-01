@@ -5,9 +5,11 @@
 //! time on the per-player `ChunkSender` mutex so that game-tick operations like
 //! `mark_chunk_pending_to_send` and `drop_chunk` are never blocked for long.
 use rayon::{ThreadPool, prelude::*};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 use std::{
+    cell::RefCell,
+    collections::VecDeque,
     mem,
     sync::{Arc, Weak},
 };
@@ -17,7 +19,7 @@ use steel_protocol::packets::game::{
     CChunkBatchFinished, CChunkBatchStart, CForgetLevelChunk, CLevelChunkWithLight,
 };
 use steel_protocol::utils::ConnectionProtocol;
-use steel_utils::locks::SyncMutex;
+use steel_utils::locks::{SyncMutex, SyncRwLock};
 use steel_utils::{ChunkPos, PackedChunkPos};
 
 use crate::{
@@ -38,6 +40,137 @@ const MAX_CHUNKS_PER_TICK: f32 = 64.0;
 const START_CHUNKS_PER_TICK: f32 = 9.0;
 /// Maximum unacknowledged batches after first ack (vanilla: 10)
 const MAX_UNACKNOWLEDGED_BATCHES: u16 = 10;
+/// Maximum number of encoded full-chunk packets retained in a world's bounded
+/// cross-tick cache (~6-10 MB worst-case RAM cap while covering busy spawn hubs
+/// and back-and-forth movement).
+const DEFAULT_ENCODED_CHUNK_CACHE_CAPACITY: usize = 512;
+
+thread_local! {
+    /// Per-thread cached `CChunkBatchStart` packet keyed by connection compression.
+    /// The packet carries zero payload fields, so its wire frame is identical across batches.
+    static CACHED_BATCH_START: RefCell<Option<(Option<CompressionInfo>, EncodedPacket)>> =
+        const { RefCell::new(None) };
+}
+
+fn encoded_chunk_batch_start(compression: Option<CompressionInfo>) -> EncodedPacket {
+    CACHED_BATCH_START.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if let Some((cached_compression, packet)) = slot.as_ref()
+            && *cached_compression == compression
+        {
+            return packet.clone();
+        }
+        let encoded =
+            EncodedPacket::from_bare(CChunkBatchStart {}, compression, ConnectionProtocol::Play)
+                .expect("Failed to encode chunk batch start packet");
+        *slot = Some((compression, encoded.clone()));
+        encoded
+    })
+}
+
+/// Cache key for a serialized full-chunk packet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct EncodedChunkCacheKey {
+    /// Chunk coordinates.
+    pub pos: ChunkPos,
+    /// Whether the dimension includes a skylight layer.
+    pub has_skylight: bool,
+    /// Compression settings used to frame the packet.
+    pub compression: Option<CompressionInfo>,
+}
+
+struct EncodedChunkCacheInner {
+    entries: FxHashMap<EncodedChunkCacheKey, EncodedChunk>,
+    order: VecDeque<EncodedChunkCacheKey>,
+    capacity: usize,
+}
+
+/// Bounded, revision-validated cross-tick cache of encoded `CLevelChunkWithLight` packets.
+///
+/// Entries are validated against the holder's identity (`Arc::ptr_eq`), ticking readiness,
+/// and `packet_content_revision()`. Any block, light, or block-entity change bumps
+/// `packet_content_revision()` and immediately invalidates the cached bytes without extra
+/// write-path bookkeeping.
+pub struct EncodedChunkCache {
+    inner: SyncRwLock<EncodedChunkCacheInner>,
+}
+
+impl Default for EncodedChunkCache {
+    fn default() -> Self {
+        Self::with_capacity(DEFAULT_ENCODED_CHUNK_CACHE_CAPACITY)
+    }
+}
+
+impl EncodedChunkCache {
+    /// Creates a new bounded cache holding at most `capacity` encoded chunks.
+    #[must_use]
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            inner: SyncRwLock::new(EncodedChunkCacheInner {
+                entries: FxHashMap::with_capacity_and_hasher(capacity.min(1024), FxBuildHasher),
+                order: VecDeque::with_capacity(capacity.min(1024)),
+                capacity,
+            }),
+        }
+    }
+
+    /// Returns a cached encoded chunk if it is still current for `prepared`.
+    #[must_use]
+    pub fn get_current(
+        &self,
+        prepared: &PreparedChunk,
+        has_skylight: bool,
+        compression: Option<CompressionInfo>,
+    ) -> Option<EncodedChunk> {
+        let key = EncodedChunkCacheKey {
+            pos: prepared.pos,
+            has_skylight,
+            compression,
+        };
+        let guard = self.inner.read();
+        let cached = guard.entries.get(&key)?;
+        cached.is_current_for(prepared).then(|| cached.clone())
+    }
+
+    /// Inserts a batch of newly encoded chunks under a single write lock,
+    /// evicting oldest entries once capacity is exceeded.
+    pub fn insert_batch(&self, entries: &[(EncodedChunkCacheKey, EncodedChunk)]) {
+        if entries.is_empty() {
+            return;
+        }
+        let mut guard = self.inner.write();
+        let capacity = guard.capacity;
+        if capacity == 0 {
+            return;
+        }
+        for (key, encoded) in entries {
+            if guard.entries.insert(*key, encoded.clone()).is_none() {
+                guard.order.push_back(*key);
+            }
+        }
+        while guard.entries.len() > capacity {
+            let Some(evict_key) = guard.order.pop_front() else {
+                break;
+            };
+            guard.entries.remove(&evict_key);
+        }
+        if guard.order.len() > capacity.saturating_mul(2) {
+            let mut compacted = VecDeque::with_capacity(guard.entries.len());
+            for key in guard.order.drain(..) {
+                if guard.entries.contains_key(&key) {
+                    compacted.push_back(key);
+                }
+            }
+            guard.order = compacted;
+        }
+    }
+
+    /// Removes all cached variants for an unloaded chunk position.
+    pub fn evict_chunk(&self, pos: ChunkPos) {
+        let mut guard = self.inner.write();
+        guard.entries.retain(|key, _| key.pos != pos);
+    }
+}
 
 /// Connection-wide pacing, shared across world changes and player replacements.
 ///
@@ -289,6 +422,7 @@ impl ChunkSender {
         prepared: &PreparedChunk,
         has_skylight: bool,
         cached_chunks: &FxHashMap<ChunkPos, EncodedChunk>,
+        shared_cache: Option<&EncodedChunkCache>,
         compression: Option<CompressionInfo>,
     ) -> Option<EncodedChunk> {
         let holder = &prepared.holder;
@@ -300,6 +434,23 @@ impl ChunkSender {
             return Some(cached.clone());
         }
 
+        if let Some(shared) = shared_cache
+            && let Some(cached) = shared.get_current(prepared, has_skylight, compression)
+        {
+            return Some(cached);
+        }
+
+        Self::encode_fresh_chunk(prepared, has_skylight, compression)
+    }
+
+    fn encode_fresh_chunk(
+        prepared: &PreparedChunk,
+        has_skylight: bool,
+        compression: Option<CompressionInfo>,
+    ) -> Option<EncodedChunk> {
+        let holder = &prepared.holder;
+        let pos = prepared.pos;
+
         if !prepared.readiness.is_block_ticking()
             || holder.ticking_readiness_snapshot() != prepared.readiness
         {
@@ -308,13 +459,22 @@ impl ChunkSender {
         let revision_before = holder.packet_content_revision();
         let chunk = holder.try_full_chunk()?;
 
-        let packet = EncodedPacket::from_bare(
+        let chunk_data = chunk.extract_chunk_data();
+        let light_data = chunk.extract_light_data(has_skylight);
+        let capacity_hint = chunk_data
+            .data
+            .len()
+            .saturating_add(light_data.sky_updates.len().saturating_mul(2048))
+            .saturating_add(light_data.block_updates.len().saturating_mul(2048))
+            .saturating_add(512);
+        let packet = EncodedPacket::from_bare_with_capacity(
             CLevelChunkWithLight {
                 x: pos.0.x,
                 z: pos.0.y,
-                chunk_data: chunk.extract_chunk_data(),
-                light_data: chunk.extract_light_data(has_skylight),
+                chunk_data,
+                light_data,
             },
+            capacity_hint,
             compression,
             ConnectionProtocol::Play,
         )
@@ -349,6 +509,21 @@ impl ChunkSender {
         compression: Option<CompressionInfo>,
         encoding_pool: &ThreadPool,
     ) -> Vec<EncodedChunk> {
+        Self::encode_batch_with_shared_cache(batch, cache, None, compression, encoding_pool)
+    }
+
+    /// Encodes a single player's batch while consulting and populating the world's
+    /// bounded cross-tick [`EncodedChunkCache`].
+    ///
+    /// # Panics
+    /// Panics if a chunk packet fails to encode.
+    pub(crate) fn encode_batch_with_shared_cache(
+        batch: &PreparedBatch,
+        cache: &mut FxHashMap<ChunkPos, EncodedChunk>,
+        shared_cache: Option<&EncodedChunkCache>,
+        compression: Option<CompressionInfo>,
+        encoding_pool: &ThreadPool,
+    ) -> Vec<EncodedChunk> {
         let cached_chunks = &*cache;
         let encoded_chunks: Vec<EncodedChunk> =
             if batch.chunks.len() <= 1 || encoding_pool.current_num_threads() <= 1 {
@@ -360,6 +535,7 @@ impl ChunkSender {
                             prepared,
                             batch.has_skylight,
                             cached_chunks,
+                            shared_cache,
                             compression,
                         )
                     })
@@ -374,6 +550,7 @@ impl ChunkSender {
                                 prepared,
                                 batch.has_skylight,
                                 cached_chunks,
+                                shared_cache,
                                 compression,
                             )
                         })
@@ -381,11 +558,121 @@ impl ChunkSender {
                 })
             };
 
-        for encoded in &encoded_chunks {
-            cache.insert(encoded.pos, encoded.clone());
+        if let Some(shared) = shared_cache {
+            let mut newly_cached = Vec::with_capacity(encoded_chunks.len());
+            for encoded in &encoded_chunks {
+                cache.insert(encoded.pos, encoded.clone());
+                newly_cached.push((
+                    EncodedChunkCacheKey {
+                        pos: encoded.pos,
+                        has_skylight: batch.has_skylight,
+                        compression,
+                    },
+                    encoded.clone(),
+                ));
+            }
+            shared.insert_batch(&newly_cached);
+        } else {
+            for encoded in &encoded_chunks {
+                cache.insert(encoded.pos, encoded.clone());
+            }
         }
 
         encoded_chunks
+    }
+
+    /// Deduplicates and encodes unique chunk misses across multiple players' prepared
+    /// batches in parallel, populating both `shared_cache` and `encode_cache`.
+    ///
+    /// When 100 players share chunks around spawn or a busy hub, each unique chunk
+    /// is serialized and compressed only once per content revision instead of once
+    /// per player.
+    pub(crate) fn encode_unique_for_batches<'a>(
+        batches: &[(&'a PreparedBatch, Option<CompressionInfo>)],
+        shared_cache: &EncodedChunkCache,
+        encode_cache: &mut FxHashMap<EncodedChunkCacheKey, EncodedChunk>,
+        encoding_pool: &ThreadPool,
+    ) {
+        let mut misses: Vec<(EncodedChunkCacheKey, &'a PreparedChunk)> = Vec::new();
+        let mut queued_keys: FxHashSet<EncodedChunkCacheKey> =
+            FxHashSet::with_capacity_and_hasher(64, FxBuildHasher);
+
+        for (batch, compression) in batches {
+            for prepared in &batch.chunks {
+                let key = EncodedChunkCacheKey {
+                    pos: prepared.pos,
+                    has_skylight: batch.has_skylight,
+                    compression: *compression,
+                };
+                if let Some(existing) = encode_cache.get(&key)
+                    && existing.is_current_for(prepared)
+                {
+                    continue;
+                }
+                if let Some(cached) =
+                    shared_cache.get_current(prepared, batch.has_skylight, *compression)
+                {
+                    encode_cache.insert(key, cached);
+                    continue;
+                }
+                if queued_keys.insert(key) {
+                    misses.push((key, prepared));
+                }
+            }
+        }
+
+        if misses.is_empty() {
+            return;
+        }
+
+        let newly_encoded: Vec<(EncodedChunkCacheKey, EncodedChunk)> =
+            if misses.len() <= 1 || encoding_pool.current_num_threads() <= 1 {
+                misses
+                    .iter()
+                    .filter_map(|(key, prepared)| {
+                        Self::encode_fresh_chunk(prepared, key.has_skylight, key.compression)
+                            .map(|encoded| (*key, encoded))
+                    })
+                    .collect()
+            } else {
+                encoding_pool.install(|| {
+                    misses
+                        .par_iter()
+                        .filter_map(|(key, prepared)| {
+                            Self::encode_fresh_chunk(prepared, key.has_skylight, key.compression)
+                                .map(|encoded| (*key, encoded))
+                        })
+                        .collect()
+                })
+            };
+
+        shared_cache.insert_batch(&newly_encoded);
+        for (key, encoded) in newly_encoded {
+            encode_cache.insert(key, encoded);
+        }
+    }
+
+    /// Resolves a player's batch against an already-populated multi-player `encode_cache`.
+    #[must_use]
+    pub(crate) fn resolve_batch_from_cache(
+        batch: &PreparedBatch,
+        compression: Option<CompressionInfo>,
+        encode_cache: &FxHashMap<EncodedChunkCacheKey, EncodedChunk>,
+    ) -> Vec<EncodedChunk> {
+        let mut result = Vec::with_capacity(batch.chunks.len());
+        for prepared in &batch.chunks {
+            let key = EncodedChunkCacheKey {
+                pos: prepared.pos,
+                has_skylight: batch.has_skylight,
+                compression,
+            };
+            if let Some(encoded) = encode_cache.get(&key)
+                && encoded.is_current_for(prepared)
+            {
+                result.push(encoded.clone());
+            }
+        }
+        result
     }
 
     /// Phase 3: Lock briefly to verify generation counter and send the batch.
@@ -414,7 +701,7 @@ impl ChunkSender {
 
         self.pacing.commit_batch(valid_chunks.len());
 
-        Self::send_packet(connection, CChunkBatchStart {});
+        connection.send_encoded(encoded_chunk_batch_start(connection.compression()));
 
         let batch_size = valid_chunks.len();
         for encoded in &valid_chunks {
@@ -481,7 +768,55 @@ impl ChunkSender {
 
         let lead_len_sq = predictive_lead_chunks.0 * predictive_lead_chunks.0
             + predictive_lead_chunks.1 * predictive_lead_chunks.1;
-        if lead_len_sq > 0.04 {
+        let use_predictive = lead_len_sq > 0.04;
+
+        let mut chunks_to_send = Vec::with_capacity(max_batch_size);
+        let probe_limit = max_batch_size.saturating_mul(4);
+
+        // When many chunks are pending (e.g. login, teleport, fast flight), partition
+        // the closest `probe_limit` candidates in O(N) instead of sorting the entire set.
+        if probe_limit > 0 && candidates.len() > probe_limit {
+            if use_predictive {
+                candidates.select_nth_unstable_by_key(probe_limit - 1, |pos| {
+                    Self::predictive_chunk_sort_key(*pos, player_chunk_pos, predictive_lead_chunks)
+                });
+                candidates[..probe_limit].sort_by_key(|pos| {
+                    Self::predictive_chunk_sort_key(*pos, player_chunk_pos, predictive_lead_chunks)
+                });
+            } else {
+                candidates.select_nth_unstable_by_key(probe_limit - 1, |pos| {
+                    Self::chunk_distance_squared(*pos, player_chunk_pos)
+                });
+                candidates[..probe_limit]
+                    .sort_by_key(|pos| Self::chunk_distance_squared(*pos, player_chunk_pos));
+            }
+            Self::push_ready_candidates(
+                world,
+                &candidates[..probe_limit],
+                max_batch_size,
+                &mut chunks_to_send,
+            );
+            if chunks_to_send.len() >= max_batch_size {
+                return chunks_to_send;
+            }
+            if use_predictive {
+                candidates[probe_limit..].sort_by_key(|pos| {
+                    Self::predictive_chunk_sort_key(*pos, player_chunk_pos, predictive_lead_chunks)
+                });
+            } else {
+                candidates[probe_limit..]
+                    .sort_by_key(|pos| Self::chunk_distance_squared(*pos, player_chunk_pos));
+            }
+            Self::push_ready_candidates(
+                world,
+                &candidates[probe_limit..],
+                max_batch_size,
+                &mut chunks_to_send,
+            );
+            return chunks_to_send;
+        }
+
+        if use_predictive {
             candidates.sort_by_key(|pos| {
                 Self::predictive_chunk_sort_key(*pos, player_chunk_pos, predictive_lead_chunks)
             });
@@ -489,10 +824,18 @@ impl ChunkSender {
             candidates.sort_by_key(|pos| Self::chunk_distance_squared(*pos, player_chunk_pos));
         }
 
-        let mut chunks_to_send = Vec::new();
+        Self::push_ready_candidates(world, &candidates, max_batch_size, &mut chunks_to_send);
+        chunks_to_send
+    }
 
-        for pos in candidates {
-            if chunks_to_send.len() >= max_batch_size {
+    fn push_ready_candidates(
+        world: &Arc<World>,
+        candidates: &[ChunkPos],
+        max_batch_size: usize,
+        out: &mut Vec<PreparedChunk>,
+    ) {
+        for &pos in candidates {
+            if out.len() >= max_batch_size {
                 break;
             }
 
@@ -504,7 +847,7 @@ impl ChunkSender {
             {
                 let readiness = holder.ticking_readiness_snapshot();
                 if readiness.is_block_ticking() {
-                    chunks_to_send.push(PreparedChunk {
+                    out.push(PreparedChunk {
                         pos,
                         holder,
                         readiness,
@@ -512,7 +855,6 @@ impl ChunkSender {
                 }
             }
         }
-        chunks_to_send
     }
 
     fn chunk_distance_squared(pos: ChunkPos, player_chunk_pos: ChunkPos) -> u64 {

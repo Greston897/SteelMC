@@ -14,8 +14,9 @@ use super::{
 };
 use crate::command::BackgroundCommandResult;
 use crate::entity::Entity;
-use crate::player::chunk_sender::PreparedBatch;
+use crate::player::chunk_sender::{EncodedChunkCacheKey, PreparedBatch};
 use crate::server::schedule::ScheduleMode::Append;
+use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -883,10 +884,10 @@ impl Server {
 
             let enc_start = prof_enabled.then(Instant::now);
             let batch_count = prepared.len() as u64;
+            let shared_chunk_cache = world.chunk_map.encoded_chunk_cache();
             if prepared.len() == 1 || encoding_pool.current_num_threads() <= 1 {
                 // MSPT/RAM имба: пре-резерв 64 чанка — до 90% хитрейта encode_batch, 0 realloc на вид дистансе 10
-                let mut encode_cache =
-                    rustc_hash::FxHashMap::with_capacity_and_hasher(64, rustc_hash::FxBuildHasher);
+                let mut encode_cache = FxHashMap::with_capacity_and_hasher(64, FxBuildHasher);
                 for (player, batch) in &prepared {
                     Self::encode_and_commit_chunks_for_player(
                         player,
@@ -897,29 +898,34 @@ impl Server {
                     );
                 }
             } else {
-                // `install` moves the whole scope onto the encoding pool, so the
-                // spawned players are distributed across its workers instead of
-                // running on whichever thread happens to call in.
-                encoding_pool.install(|| {
-                    rayon::scope(|scope| {
-                        for (player, batch) in &prepared {
-                            scope.spawn(|_| {
-                                let mut encode_cache =
-                                    rustc_hash::FxHashMap::with_capacity_and_hasher(
-                                        64,
-                                        rustc_hash::FxBuildHasher,
-                                    );
-                                Self::encode_and_commit_chunks_for_player(
-                                    player,
-                                    world,
-                                    batch,
-                                    &mut encode_cache,
-                                    encoding_pool,
-                                );
-                            });
-                        }
-                    });
-                });
+                // Deduplicate unique chunk misses across all players in the world before
+                // parallel encoding so shared spawn/hub chunks are serialized and zlib-compressed
+                // only once instead of once per player, and reuse the world's bounded cross-tick
+                // cache for unchanged chunks.
+                let mut encode_cache: FxHashMap<EncodedChunkCacheKey, EncodedChunk> =
+                    FxHashMap::with_capacity_and_hasher(
+                        prepared.len().saturating_mul(8).min(512),
+                        FxBuildHasher,
+                    );
+                let batch_refs: Vec<(&PreparedBatch, _)> = prepared
+                    .iter()
+                    .map(|(player, batch)| (batch, player.connection.compression()))
+                    .collect();
+                ChunkSender::encode_unique_for_batches(
+                    &batch_refs,
+                    shared_chunk_cache,
+                    &mut encode_cache,
+                    encoding_pool,
+                );
+
+                for (player, batch) in &prepared {
+                    let encoded = ChunkSender::resolve_batch_from_cache(
+                        batch,
+                        player.connection.compression(),
+                        &encode_cache,
+                    );
+                    Self::commit_encoded_chunks_for_player(player, world, batch, encoded);
+                }
             }
             if let Some(start) = enc_start {
                 self.mspt_profiler.record_world_span(
@@ -954,14 +960,27 @@ impl Server {
         player: &Arc<Player>,
         world: &Arc<World>,
         batch: &PreparedBatch,
-        encode_cache: &mut rustc_hash::FxHashMap<ChunkPos, EncodedChunk>,
+        encode_cache: &mut FxHashMap<ChunkPos, EncodedChunk>,
         encoding_pool: &ThreadPool,
     ) {
-        let connection = &player.connection;
+        let compression = player.connection.compression();
+        let encoded = ChunkSender::encode_batch_with_shared_cache(
+            batch,
+            encode_cache,
+            Some(world.chunk_map.encoded_chunk_cache()),
+            compression,
+            encoding_pool,
+        );
+        Self::commit_encoded_chunks_for_player(player, world, batch, encoded);
+    }
 
-        // Phase 2: encode (no lock held — uses per-tick local cache)
-        let compression = connection.compression();
-        let encoded = ChunkSender::encode_batch(batch, encode_cache, compression, encoding_pool);
+    fn commit_encoded_chunks_for_player(
+        player: &Arc<Player>,
+        world: &Arc<World>,
+        batch: &PreparedBatch,
+        encoded: Vec<EncodedChunk>,
+    ) {
+        let connection = &player.connection;
 
         // Phase 3: commit while holding the tracking view that world detachment invalidates.
         // This makes membership validation, packet commit, and tracker refresh one side of
@@ -994,7 +1013,7 @@ impl Server {
     fn send_chunks_for_player(
         player: &Arc<Player>,
         world: &Arc<World>,
-        encode_cache: &mut rustc_hash::FxHashMap<ChunkPos, EncodedChunk>,
+        encode_cache: &mut FxHashMap<ChunkPos, EncodedChunk>,
         encoding_pool: &ThreadPool,
     ) {
         let Some(batch) = Self::prepare_chunks_for_player(player, world) else {

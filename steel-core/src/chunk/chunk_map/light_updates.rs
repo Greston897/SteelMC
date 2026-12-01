@@ -1,3 +1,5 @@
+use crate::world::region_scheduler::partition_non_overlapping_waves;
+
 use super::{
     Arc, BlockPos, ChunkHolder, ChunkMap, ChunkPos, ChunkStatus, InFlightLightUpdates,
     LightCacheLayout, LightCacheSetupRadius, LightLayer, LightSectionEmptinessChange,
@@ -99,7 +101,7 @@ impl ChunkMap {
             return;
         };
 
-        let mut remaining: Vec<(ChunkPos, PendingChunkLightUpdates)> = tasks
+        let remaining: Vec<(ChunkPos, PendingChunkLightUpdates)> = tasks
             .into_iter()
             .filter(|(_, task)| !task.is_empty())
             .collect();
@@ -109,7 +111,10 @@ impl ChunkMap {
         }
 
         if remaining.len() == 1 {
-            let (center, task) = remaining.remove(0);
+            let Some((center, task)) = remaining.into_iter().next() else {
+                drop(in_flight_updates);
+                return;
+            };
             if let Some(reservation) = self.light_work_window_gate.try_reserve_centered(center) {
                 self.propagate_queued_light_change(center, task);
                 drop(reservation);
@@ -120,38 +125,31 @@ impl ChunkMap {
             return;
         }
 
+        // Partition dirty light centers into O(N) conflict-free 4-color region waves so
+        // non-overlapping 5x5 light windows run in parallel without O(N^2) overlap scans.
+        let planned_waves =
+            partition_non_overlapping_waves(remaining, LightWorkWindowGate::CONFLICT_RADIUS);
         let mut blocked_tasks = Vec::new();
-        while !remaining.is_empty() {
-            let mut wave = Vec::new();
-            let mut next_remaining = Vec::new();
-            let mut wave_blocked = Vec::new();
-
-            for (center, task) in remaining {
-                if wave.iter().any(|(active_center, _, _): &(ChunkPos, _, _)| {
-                    LightWorkWindowGate::windows_overlap(center, *active_center)
-                }) {
-                    next_remaining.push((center, task));
-                    continue;
-                }
-
+        for planned_wave in planned_waves {
+            let mut wave = Vec::with_capacity(planned_wave.len());
+            for (center, task) in planned_wave {
                 if let Some(reservation) = self.light_work_window_gate.try_reserve_centered(center)
                 {
                     wave.push((center, task, reservation));
                 } else {
-                    wave_blocked.push((center, task));
+                    blocked_tasks.push((center, task));
                 }
             }
 
             if wave.is_empty() {
-                blocked_tasks.extend(wave_blocked);
-                blocked_tasks.extend(next_remaining);
-                break;
+                continue;
             }
 
             if wave.len() == 1 {
-                let (center, task, reservation) = wave.remove(0);
-                self.propagate_queued_light_change(center, task);
-                drop(reservation);
+                if let Some((center, task, reservation)) = wave.into_iter().next() {
+                    self.propagate_queued_light_change(center, task);
+                    drop(reservation);
+                }
             } else {
                 self.chunk_encoding_pool.install(|| {
                     rayon::scope(|scope| {
@@ -164,9 +162,6 @@ impl ChunkMap {
                     });
                 });
             }
-
-            blocked_tasks.extend(wave_blocked);
-            remaining = next_remaining;
         }
 
         if !blocked_tasks.is_empty() {

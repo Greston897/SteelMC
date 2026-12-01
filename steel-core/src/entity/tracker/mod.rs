@@ -481,7 +481,7 @@ impl EntityTracker {
         Passengers: FnMut(i32, CSetPassengers),
         EntityLink: FnMut(i32, CSetEntityLink),
     {
-        self.send_changes_profiled(get_players_in_chunk, get_player, senders, None);
+        self.send_changes_profiled(get_players_in_chunk, get_player, senders, None, false);
     }
 
     /// Sends tracker-owned changes while optionally reporting phase timings to `MsptProfiler`.
@@ -513,6 +513,7 @@ impl EntityTracker {
             EntityLink,
         >,
         profiler: Option<(&MsptProfiler, &Arc<str>)>,
+        skip_unseen_broadcasts: bool,
     ) where
         Movement: FnMut(i32, EntityMovementSyncPacket),
         SelfMovement: FnMut(i32, EntityMovementSyncPacket),
@@ -580,6 +581,37 @@ impl EntityTracker {
                 return;
             }
 
+            let has_viewers =
+                !skip_unseen_broadcasts || tracked.seen_count.load(Ordering::Relaxed) > 0;
+            let is_player = entity.entity_type() == &vanilla_entities::PLAYER;
+
+            // Fast path for entities with zero viewing players: clear dirty flags without
+            // acquiring `server_entity` or queuing packets that broadcast fanout would discard.
+            if !has_viewers
+                && !is_player
+                && !entity.has_passengers()
+                && !tracked.had_passengers.load(Ordering::Relaxed)
+            {
+                if entity.needs_velocity_sync() {
+                    entity.clear_velocity_sync();
+                }
+                if entity.hurt_marked() {
+                    entity.clear_hurt_mark();
+                }
+                let _ = entity.pack_dirty_entity_data();
+                if let Some(living) = entity.as_living_entity() {
+                    let _ = living.drain_dirty_syncable_attributes();
+                    let _ = living.drain_dirty_mob_effects();
+                    let _ = living.drain_dirty_equipment();
+                }
+                if tracked.is_leashable {
+                    let leash_holder_id = leash_holder_id(entity.as_ref());
+                    let mut last_leash_holder_id = tracked.last_leash_holder_id.lock();
+                    *last_leash_holder_id = leash_holder_id;
+                }
+                return;
+            }
+
             entity.update_data_before_sync();
 
             if entity.has_passengers() || tracked.had_passengers.load(Ordering::Relaxed) {
@@ -591,21 +623,23 @@ impl EntityTracker {
                         &passenger_ids,
                         &get_player,
                     );
-                    let seen_by = tracked.seen_by.read();
-                    for player_id in seen_by.iter() {
-                        if changed_player_passenger_ids.contains(player_id) {
-                            continue;
-                        }
-                        passenger_packets_to_send.push((
-                            *player_id,
-                            CSetPassengers::new(
-                                entity_id,
-                                self.direct_passenger_ids_seen_by_player(
-                                    entity.as_ref(),
-                                    *player_id,
+                    if has_viewers {
+                        let seen_by = tracked.seen_by.read();
+                        for player_id in seen_by.iter() {
+                            if changed_player_passenger_ids.contains(player_id) {
+                                continue;
+                            }
+                            passenger_packets_to_send.push((
+                                *player_id,
+                                CSetPassengers::new(
+                                    entity_id,
+                                    self.direct_passenger_ids_seen_by_player(
+                                        entity.as_ref(),
+                                        *player_id,
+                                    ),
                                 ),
-                            ),
-                        ));
+                            ));
+                        }
                     }
                     tracked
                         .had_passengers
@@ -618,40 +652,46 @@ impl EntityTracker {
             let dirty_entity_data = entity.pack_dirty_entity_data();
             let has_dirty_entity_data = dirty_entity_data.is_some();
             let needs_velocity_sync = entity.needs_velocity_sync();
-            let result = tracked.server_entity.lock().record_send_changes_lazy(
-                needs_velocity_sync,
-                has_dirty_entity_data,
-                || {
-                    let sync = entity.base().movement_sync_snapshot();
-                    ServerEntityMovementSyncUpdate {
-                        entity_type: entity.entity_type(),
-                        vertical_collision: sync.vertical_collision,
-                        horizontal_collision: sync.horizontal_collision,
-                        requires_precise_position: sync.requires_precise_position,
-                        entity_id,
-                        is_passenger: entity.is_passenger(),
-                        position: sync.position,
-                        velocity: sync.velocity,
-                        body_rotation: sync.rotation,
-                        head_yaw: entity.head_yaw(),
-                        on_ground: sync.on_ground,
-                        needs_velocity_sync,
-                        has_dirty_entity_data,
-                        force_velocity_sync: entity.forces_fall_flying_velocity_sync(),
-                    }
-                },
-            );
-            if result.should_clear_velocity_sync() {
+            if has_viewers {
+                let result = tracked.server_entity.lock().record_send_changes_lazy(
+                    needs_velocity_sync,
+                    has_dirty_entity_data,
+                    || {
+                        let sync = entity.base().movement_sync_snapshot();
+                        ServerEntityMovementSyncUpdate {
+                            entity_type: entity.entity_type(),
+                            vertical_collision: sync.vertical_collision,
+                            horizontal_collision: sync.horizontal_collision,
+                            requires_precise_position: sync.requires_precise_position,
+                            entity_id,
+                            is_passenger: entity.is_passenger(),
+                            position: sync.position,
+                            velocity: sync.velocity,
+                            body_rotation: sync.rotation,
+                            head_yaw: entity.head_yaw(),
+                            on_ground: sync.on_ground,
+                            needs_velocity_sync,
+                            has_dirty_entity_data,
+                            force_velocity_sync: entity.forces_fall_flying_velocity_sync(),
+                        }
+                    },
+                );
+                if result.should_clear_velocity_sync() {
+                    entity.clear_velocity_sync();
+                }
+                result.for_each_packet(|packet| packets_to_broadcast.push((entity_id, packet)));
+            } else if needs_velocity_sync {
                 entity.clear_velocity_sync();
             }
-            result.for_each_packet(|packet| packets_to_broadcast.push((entity_id, packet)));
             if entity.hurt_marked() {
                 let velocity = entity.velocity();
-                packets_to_broadcast.push((
-                    entity_id,
-                    EntityMovementSyncPacket::from(CSetEntityMotion::new(entity_id, velocity)),
-                ));
-                if entity.entity_type() == &vanilla_entities::PLAYER {
+                if has_viewers {
+                    packets_to_broadcast.push((
+                        entity_id,
+                        EntityMovementSyncPacket::from(CSetEntityMotion::new(entity_id, velocity)),
+                    ));
+                }
+                if is_player {
                     self_movement_packets.push((
                         entity_id,
                         EntityMovementSyncPacket::from(CSetEntityMotion::new(entity_id, velocity)),
@@ -659,19 +699,19 @@ impl EntityTracker {
                 }
                 entity.clear_hurt_mark();
             }
-            if let Some(dirty_entity_data) = dirty_entity_data {
+            if let Some(dirty_entity_data) = dirty_entity_data
+                && (has_viewers || is_player)
+            {
                 entity_data_to_broadcast.push((entity_id, dirty_entity_data));
             }
             if let Some(living) = entity.as_living_entity() {
                 let dirty_attributes = living.drain_dirty_syncable_attributes();
-                if !dirty_attributes.is_empty() {
+                if !dirty_attributes.is_empty() && (has_viewers || is_player) {
                     attributes_to_broadcast.push((entity_id, dirty_attributes));
                 }
                 let dirty_mob_effects = living.drain_dirty_mob_effects();
                 if !dirty_mob_effects.is_empty() {
-                    if entity.entity_type() == &vanilla_entities::PLAYER
-                        && get_player(entity_id).is_some()
-                    {
+                    if is_player && get_player(entity_id).is_some() {
                         for change in &dirty_mob_effects {
                             mob_effect_packets_to_send
                                 .push((entity_id, change.packet(entity_id, true)));
@@ -693,7 +733,7 @@ impl EntityTracker {
                     }
                 }
                 let dirty_equipment = living.drain_dirty_equipment();
-                if !dirty_equipment.is_empty() {
+                if !dirty_equipment.is_empty() && has_viewers {
                     equipment_to_broadcast.push((entity_id, dirty_equipment));
                 }
             }
@@ -702,10 +742,12 @@ impl EntityTracker {
                 let leash_holder_id = leash_holder_id(entity.as_ref());
                 let mut last_leash_holder_id = tracked.last_leash_holder_id.lock();
                 if *last_leash_holder_id != leash_holder_id {
-                    entity_links_to_broadcast.push((
-                        entity_id,
-                        CSetEntityLink::new(entity_id, leash_holder_id.unwrap_or_default()),
-                    ));
+                    if has_viewers {
+                        entity_links_to_broadcast.push((
+                            entity_id,
+                            CSetEntityLink::new(entity_id, leash_holder_id.unwrap_or_default()),
+                        ));
+                    }
                     *last_leash_holder_id = leash_holder_id;
                 }
             }

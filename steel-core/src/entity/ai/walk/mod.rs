@@ -9,6 +9,7 @@ pub use collision::WalkNodeCollision;
 pub use node_evaluator::WalkNodeEvaluator;
 pub use path_evaluator::WalkPathEvaluator;
 use path_evaluator::does_block_have_partial_collision;
+pub(crate) use path_evaluator::warm_path_evaluator_tables;
 pub use settings::MobPathSettings;
 
 use std::sync::OnceLock;

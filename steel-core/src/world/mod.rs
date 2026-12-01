@@ -151,7 +151,7 @@ mod block_event;
 mod block_region;
 pub(crate) mod block_updates;
 mod border;
-mod broadcasts;
+pub(crate) mod broadcasts;
 pub(crate) mod clock;
 mod domain_entity_directory;
 pub mod dragon_fight;
@@ -171,6 +171,7 @@ mod properties;
 pub mod raid;
 pub(crate) mod raycast;
 mod redstone;
+pub(crate) mod region_scheduler;
 mod signal_getter;
 mod sleep;
 mod sleep_status;
@@ -411,6 +412,9 @@ pub struct World {
     /// World-shared path-type cache (vanilla `ServerLevel.pathTypesByPosCache`) and reusable
     /// walk node evaluator scratch buffers shared across mob pathfinding calls.
     pathfinding_scratch: SyncMutex<WorldPathfindingScratch>,
+    /// Lock-free indicator set once mob pathfinding has populated `pathfinding_scratch`,
+    /// avoiding a mutex lock on every `set_block` in worlds without active pathfinding.
+    has_path_type_cache_entries: AtomicBool,
     /// Weather Data needed for animating starting and stopping of rain clientside
     pub weather: SyncMutex<Weather>,
     /// Lock-free mirror of [`Self::is_raining`].
@@ -672,6 +676,7 @@ impl World {
                 entity_tracker: EntityTracker::new(),
                 navigating_mobs: NavigatingMobTracker::new(),
                 pathfinding_scratch: SyncMutex::new(WorldPathfindingScratch::new()),
+                has_path_type_cache_entries: AtomicBool::new(false),
                 weather: SyncMutex::new(weather),
                 is_raining_cached: AtomicBool::new(is_raining_cached),
                 is_thundering_cached: AtomicBool::new(is_thundering_cached),
@@ -690,6 +695,9 @@ impl World {
 
     /// Invalidates a single block position in the world-shared `PathTypeCache`.
     pub(crate) fn invalidate_path_type(&self, pos: BlockPos) {
+        if !self.has_path_type_cache_entries.load(Ordering::Acquire) {
+            return;
+        }
         self.pathfinding_scratch
             .lock()
             .path_type_cache
@@ -703,6 +711,8 @@ impl World {
         settings: MobPathSettings,
         f: impl FnOnce(&mut PathTypeCache, &mut WalkNodeEvaluator) -> R,
     ) -> R {
+        self.has_path_type_cache_entries
+            .store(true, Ordering::Release);
         let mut scratch = self.pathfinding_scratch.lock();
         let WorldPathfindingScratch {
             path_type_cache,
@@ -2215,6 +2225,7 @@ impl World {
                     },
                 },
                 profiler_arg,
+                true,
             );
             if let (Some(prof), Some(start)) = (profiler.as_deref(), tracker_start) {
                 prof.record_world_span(

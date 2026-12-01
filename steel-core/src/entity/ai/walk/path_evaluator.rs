@@ -3,6 +3,13 @@ use super::*;
 static PATH_TYPE_BY_STATE: OnceLock<Box<[PathType]>> = OnceLock::new();
 static FLOOR_HEIGHT_OFFSET_BY_STATE: OnceLock<Box<[f32]>> = OnceLock::new();
 
+/// Pre-warms `PATH_TYPE_BY_STATE` and `FLOOR_HEIGHT_OFFSET_BY_STATE` during startup
+/// so the first villager/mob pathfinding tick never stalls for ~15–20ms.
+pub(crate) fn warm_path_evaluator_tables() {
+    let _ = path_type_lookup_table();
+    let _ = floor_height_offset_lookup_table();
+}
+
 fn has_context_dependent_collision_shape(block_state: BlockStateId) -> bool {
     let block = block_state.get_block();
     block == &vanilla_blocks::SCAFFOLDING

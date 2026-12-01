@@ -185,6 +185,7 @@ pub struct MobBase {
     sensing: SyncMutex<Sensing>,
     controls: SyncMutex<MobControls>,
     navigation: SyncMutex<PathNavigation>,
+    navigation_recompute_eligible: Arc<AtomicBool>,
     pathfinding_malus: SyncMutex<PathfindingMalus>,
     persistence_required: AtomicBool,
     can_join_raid: AtomicBool,
@@ -217,6 +218,7 @@ impl MobHomeRestriction {
 impl MobBase {
     #[must_use]
     pub fn new() -> Self {
+        let navigation_recompute_eligible = Arc::new(AtomicBool::new(false));
         Self {
             goal_selector: SyncMutex::new(GoalSelector::new()),
             target_selector: SyncMutex::new(GoalSelector::new()),
@@ -224,7 +226,11 @@ impl MobBase {
             has_target: AtomicBool::new(false),
             sensing: SyncMutex::new(Sensing::new()),
             controls: SyncMutex::new(MobControls::new()),
-            navigation: SyncMutex::new(PathNavigation::new()),
+            navigation: SyncMutex::new(
+                PathNavigation::new()
+                    .with_recompute_flag(Arc::clone(&navigation_recompute_eligible)),
+            ),
+            navigation_recompute_eligible,
             pathfinding_malus: SyncMutex::new(PathfindingMalus::new()),
             persistence_required: AtomicBool::new(false),
             can_join_raid: AtomicBool::new(false),
@@ -261,6 +267,13 @@ impl MobBase {
     #[must_use]
     pub(crate) fn has_target_hint(&self) -> bool {
         self.has_target.load(Ordering::Acquire)
+    }
+
+    /// Returns the shared lock-free recomputation eligibility flag for this mob's navigation.
+    #[inline]
+    #[must_use]
+    pub(crate) fn navigation_recompute_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.navigation_recompute_eligible)
     }
 
     #[must_use]

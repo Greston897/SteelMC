@@ -173,6 +173,8 @@ pub struct ChunkHolder {
     height: i32,
     /// Whether any sections have pending block changes.
     has_changed_sections: AtomicBool,
+    /// Whether any sections have pending light changes.
+    has_changed_light_sections: AtomicBool,
     /// Whether this holder is already queued for the next broadcast flush.
     queued_for_broadcast: AtomicBool,
     /// Monotonic revision for client-visible chunk packet content.
@@ -322,6 +324,7 @@ impl ChunkHolder {
             min_y,
             height,
             has_changed_sections: AtomicBool::new(false),
+            has_changed_light_sections: AtomicBool::new(false),
             queued_for_broadcast: AtomicBool::new(false),
             packet_content_revision: AtomicU64::new(0),
             ticking_readiness: AtomicU64::new(0),
@@ -423,10 +426,15 @@ impl ChunkHolder {
 
         let inserted = {
             let mut guard = self.changed_light_sections.lock();
-            match layer {
+            let inserted = match layer {
                 LightLayer::Sky => guard.sky.insert(section_pos),
                 LightLayer::Block => guard.block.insert(section_pos),
+            };
+            if inserted {
+                self.has_changed_light_sections
+                    .store(true, Ordering::Release);
             }
+            inserted
         };
 
         if !inserted {
@@ -486,10 +494,15 @@ impl ChunkHolder {
 
     /// Takes all pending light-section changes.
     pub fn take_changed_light_sections(&self) -> ChangedLightSections {
+        if !self.has_changed_light_sections.swap(false, Ordering::AcqRel) {
+            return ChangedLightSections::default();
+        }
         let mut guard = self.changed_light_sections.lock();
+        let sky = mem::take(&mut guard.sky);
+        let block = mem::take(&mut guard.block);
         ChangedLightSections {
-            sky: guard.sky.drain().collect(),
-            block: guard.block.drain().collect(),
+            sky: sky.into_iter().collect(),
+            block: block.into_iter().collect(),
         }
     }
 

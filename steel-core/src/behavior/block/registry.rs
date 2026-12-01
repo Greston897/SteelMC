@@ -43,6 +43,13 @@ impl BlockBehavior for DefaultBlockBehavior {
 /// default behaviors, then custom behaviors are registered for specific blocks.
 pub struct BlockBehaviorRegistry {
     behaviors: Vec<Box<dyn BlockBehavior>>,
+    /// O(1) lookup indicating whether a block still uses [`DefaultBlockBehavior`].
+    ///
+    /// Default behaviors have guaranteed no-op `handle_neighbor_changed`,
+    /// `update_indirect_neighbour_shapes`, `has_analog_output_signal`, and
+    /// non-waterlogged `update_shape`, allowing block-update hot paths to skip
+    /// dynamic dispatch and neighbor-updater lock churn with exact vanilla parity.
+    is_default_behavior: Vec<bool>,
 }
 
 impl BlockBehaviorRegistry {
@@ -64,13 +71,27 @@ impl BlockBehaviorRegistry {
             behaviors.push(Box::new(DefaultBlockBehavior::new(block)));
         }
 
-        Self { behaviors }
+        Self {
+            behaviors,
+            is_default_behavior: vec![true; block_count],
+        }
     }
 
     /// Sets a custom behavior for a block.
     pub fn set_behavior(&mut self, block: BlockRef, behavior: Box<dyn BlockBehavior>) {
         let id = block.id();
         self.behaviors[id] = behavior;
+        self.is_default_behavior[id] = false;
+    }
+
+    /// Returns `true` if `block` still uses [`DefaultBlockBehavior`].
+    #[inline]
+    #[must_use]
+    pub fn is_default_behavior(&self, block: BlockRef) -> bool {
+        self.is_default_behavior
+            .get(block.id())
+            .copied()
+            .unwrap_or(false)
     }
 
     /// Gets the behavior for a block.

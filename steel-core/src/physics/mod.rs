@@ -97,6 +97,22 @@ fn compute_collision_state_meta(state: BlockStateId) -> u8 {
     meta
 }
 
+/// Pre-warms `COLLISION_STATE_META` once during startup so the first live mob
+/// or explosion tick never pays a multi-millisecond cold table initialization spike.
+pub(crate) fn warm_collision_state_table() {
+    let state_count = REGISTRY.blocks.next_state_id;
+    if state_count == 0 {
+        return;
+    }
+    let _ = COLLISION_STATE_META.get_or_init(|| {
+        let mut entries = Vec::with_capacity(usize::from(state_count));
+        for raw_id in 0..state_count {
+            entries.push(compute_collision_state_meta(BlockStateId(raw_id)));
+        }
+        entries.into_boxed_slice()
+    });
+}
+
 #[inline]
 fn collision_state_meta(state: BlockStateId) -> u8 {
     let state_count = REGISTRY.blocks.next_state_id;

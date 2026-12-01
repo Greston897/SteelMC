@@ -195,6 +195,7 @@ impl ChunkMap {
         }
 
         if let Some((_, holder)) = self.chunks.remove_sync(&pos) {
+            self.encoded_chunk_cache.evict_chunk(pos);
             let _ = self.unloading_chunks.insert_sync(pos, holder);
         }
     }

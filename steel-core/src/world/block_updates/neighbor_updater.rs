@@ -3,13 +3,15 @@
 //! The feature-gated experimental redstone `Orientation` is intentionally absent.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use steel_registry::blocks::BlockRef;
+use steel_registry::blocks::{BlockRef, block_state_ext::BlockStateExt as _};
 use steel_utils::locks::SyncMutex;
 use steel_utils::types::UpdateFlags;
 use steel_utils::{BlockPos, BlockStateId, Direction};
 
+use crate::behavior::BLOCK_BEHAVIORS;
+use crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache;
 use crate::world::World;
 
 pub(in crate::world) const UPDATE_ORDER: [Direction; 6] = [
@@ -24,16 +26,17 @@ pub(in crate::world) const UPDATE_ORDER: [Direction; 6] = [
 pub(in crate::world) struct CollectingNeighborUpdater {
     max_chained_neighbor_updates: i32,
     enqueue_epoch: AtomicU32,
+    running: AtomicBool,
     state: SyncMutex<CollectingState<NeighborUpdate>>,
 }
 
 pub(in crate::world) struct ShapeUpdate {
-    direction: Direction,
-    neighbor_state: BlockStateId,
-    pos: BlockPos,
-    neighbor_pos: BlockPos,
-    flags: UpdateFlags,
-    update_limit: i32,
+    pub(super) direction: Direction,
+    pub(super) neighbor_state: BlockStateId,
+    pub(super) pos: BlockPos,
+    pub(super) neighbor_pos: BlockPos,
+    pub(super) flags: UpdateFlags,
+    pub(super) update_limit: i32,
 }
 
 impl ShapeUpdate {
@@ -61,8 +64,17 @@ impl CollectingNeighborUpdater {
         Self {
             max_chained_neighbor_updates,
             enqueue_epoch: AtomicU32::new(0),
+            running: AtomicBool::new(false),
             state: SyncMutex::new(CollectingState::default()),
         }
+    }
+
+    /// Returns `true` when no chained update is active and the update limit allows
+    /// bypassing the queue for provably no-op top-level updates without changing
+    /// chained-update counting semantics.
+    #[inline]
+    pub(in crate::world) fn can_fast_skip_noop(&self) -> bool {
+        self.max_chained_neighbor_updates != 0 && !self.running.load(Ordering::Acquire)
     }
 
     pub(in crate::world) fn shape_update(&self, world: &Arc<World>, update: ShapeUpdate) {
@@ -105,6 +117,32 @@ impl CollectingNeighborUpdater {
         source_block: BlockRef,
         skip_direction: Option<Direction>,
     ) {
+        let mut start_index = usize::from(skip_direction == Some(UPDATE_ORDER[0]));
+        if self.can_fast_skip_noop() {
+            let block_behaviors = &*BLOCK_BEHAVIORS;
+            let mut chunk_cache = LocalFullChunkHolderCache::new();
+            let mut first_active = None;
+            for (index, &direction) in UPDATE_ORDER.iter().enumerate().skip(start_index) {
+                if Some(direction) == skip_direction {
+                    continue;
+                }
+                let neighbor_pos = pos.relative(direction);
+                if !world.is_in_valid_bounds(neighbor_pos) {
+                    continue;
+                }
+                let neighbor_state =
+                    world.get_block_state_with_local_holder_cache(neighbor_pos, &mut chunk_cache);
+                if !block_behaviors.is_default_behavior(neighbor_state.get_block()) {
+                    first_active = Some(index);
+                    break;
+                }
+            }
+            let Some(active_index) = first_active else {
+                return;
+            };
+            start_index = active_index;
+        }
+
         self.add_and_run(
             world,
             pos,
@@ -112,7 +150,7 @@ impl CollectingNeighborUpdater {
                 source_pos: pos,
                 source_block,
                 skip_direction,
-                index: usize::from(skip_direction == Some(UPDATE_ORDER[0])),
+                index: start_index,
             },
         );
     }
@@ -121,6 +159,9 @@ impl CollectingNeighborUpdater {
         let result = {
             let mut state = self.state.lock();
             let result = state.enqueue(self.max_chained_neighbor_updates, update);
+            if result.should_run {
+                self.running.store(true, Ordering::Release);
+            }
             self.enqueue_epoch.fetch_add(1, Ordering::Release);
             result
         };
@@ -142,12 +183,14 @@ impl CollectingNeighborUpdater {
             updater: self,
             armed: true,
         };
+        let mut chunk_cache = LocalFullChunkHolderCache::new();
         loop {
             let (next, epoch) = {
                 let mut state = self.state.lock();
                 let next = state.take_next();
                 if next.is_none() {
                     state.reset();
+                    self.running.store(false, Ordering::Release);
                     reset_guard.armed = false;
                 }
                 (next, self.enqueue_epoch.load(Ordering::Relaxed))
@@ -157,7 +200,7 @@ impl CollectingNeighborUpdater {
             };
 
             loop {
-                if !update.run_next(world) {
+                if !update.run_next(world, &mut chunk_cache) {
                     break;
                 }
                 // Fast path: when no nested updates were enqueued during `run_next`,
@@ -174,6 +217,7 @@ impl CollectingNeighborUpdater {
 
     fn reset(&self) {
         self.state.lock().reset();
+        self.running.store(false, Ordering::Release);
     }
 }
 
@@ -211,7 +255,11 @@ enum NeighborUpdate {
 }
 
 impl NeighborUpdate {
-    fn run_next(&mut self, world: &Arc<World>) -> bool {
+    fn run_next(
+        &mut self,
+        world: &Arc<World>,
+        chunk_cache: &mut LocalFullChunkHolderCache,
+    ) -> bool {
         match self {
             Self::Full {
                 state,
@@ -231,7 +279,8 @@ impl NeighborUpdate {
                 let direction = UPDATE_ORDER[*index];
                 *index += 1;
                 let neighbor_pos = source_pos.relative(direction);
-                let state = world.get_block_state(neighbor_pos);
+                let state =
+                    world.get_block_state_with_local_holder_cache(neighbor_pos, chunk_cache);
                 world.execute_neighbor_update(state, neighbor_pos, source_block, false);
                 if *index < UPDATE_ORDER.len() && Some(UPDATE_ORDER[*index]) == *skip_direction {
                     *index += 1;
@@ -239,18 +288,11 @@ impl NeighborUpdate {
                 *index < UPDATE_ORDER.len()
             }
             Self::Shape(update) => {
-                world.execute_neighbor_shape_update(
-                    update.direction,
-                    update.pos,
-                    update.neighbor_pos,
-                    update.neighbor_state,
-                    update.flags,
-                    update.update_limit,
-                );
+                world.execute_neighbor_shape_update_cached(update, chunk_cache);
                 false
             }
             Self::Simple { pos, source_block } => {
-                let state = world.get_block_state(*pos);
+                let state = world.get_block_state_with_local_holder_cache(*pos, chunk_cache);
                 world.execute_neighbor_update(state, *pos, source_block, false);
                 false
             }

@@ -1,5 +1,5 @@
 use arc_swap::ArcSwap;
-use rayon::ThreadPool;
+use rayon::{ThreadPool, prelude::*};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use std::{
     io, mem,
@@ -69,9 +69,10 @@ use crate::chunk::{
     status::ChunkStatus,
 };
 use crate::chunk_saver::ChunkStorage;
-use crate::player::connection::NetworkConnection;
+use crate::player::chunk_sender::EncodedChunkCache;
 use crate::server::mspt_profiler::{MsptCategory, MsptProfiler};
 use crate::world::World;
+use crate::world::broadcasts::{TickPlayerLookup, send_encoded_to_player_ids};
 use crate::world::tick_scheduler::{BlockTick, FluidTick, ScheduledTickRunBatch};
 use crate::worldgen::{ChunkGeneratorType, WorldGenContext};
 use crate::{entity::Entity, player::Player};
@@ -247,6 +248,8 @@ pub struct ChunkMap {
     pub generation_pool: Arc<ThreadPool>,
     /// The thread pool to use for CPU-heavy chunk persistence work.
     chunk_encoding_pool: Arc<ThreadPool>,
+    /// Bounded cross-tick cache of encoded `CLevelChunkWithLight` packets.
+    encoded_chunk_cache: EncodedChunkCache,
     /// The thread pool to use for chunk ticking (latency-oriented).
     //pub tick_pool: Arc<ThreadPool>,
     /// The runtime to use for chunk tasks.
@@ -284,6 +287,13 @@ pub struct ChunkMap {
     /// Parent cancellation token for all generation tasks.
     /// Child tokens are created per-task; cancelling this cancels everything.
     pub cancel_token: CancellationToken,
+}
+
+struct HolderBroadcast {
+    light_packet: Option<(Vec<i32>, EncodedPacket)>,
+    block_tracking_players: Vec<i32>,
+    block_packets: Vec<EncodedPacket>,
+    block_entity_positions: Vec<BlockPos>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -413,6 +423,7 @@ impl ChunkMap {
             )),
             generation_pool,
             chunk_encoding_pool,
+            encoded_chunk_cache: EncodedChunkCache::default(),
             chunk_runtime,
             storage,
             chunks_to_broadcast: SyncMutex::new(Vec::new()),
@@ -755,11 +766,13 @@ impl ChunkMap {
         true
     }
 
+    /// Returns the world's bounded cross-tick encoded chunk packet cache.
+    #[must_use]
+    pub(crate) const fn encoded_chunk_cache(&self) -> &EncodedChunkCache {
+        &self.encoded_chunk_cache
+    }
+
     /// Broadcasts pending block changes and completed light changes to nearby players.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "block and light packet construction share the same holder drain"
-    )]
     pub fn broadcast_changed_chunks(&self) {
         self.propagate_queued_light_changes();
 
@@ -776,206 +789,274 @@ impl ChunkMap {
             mem::take(&mut *guard)
         };
 
-        let mut world = None;
-
-        for holder in holders {
-            let chunk_pos = holder.get_pos();
-            // Vanilla publishes block changes independently of unfinished light propagation.
-            let world = world.get_or_insert_with(|| self.world_gen_context.world());
-            let has_skylight = world.dimension_type.has_skylight;
-            let min_y = holder.min_y();
-            holder.clear_broadcast_queued();
-
-            let light_changes = holder.take_changed_light_sections();
-            // Take all pending changes from this chunk holder
-            let changes_by_section = holder.take_changed_blocks();
-            let has_publishable_light_changes =
-                !light_changes.block.is_empty() || (has_skylight && !light_changes.sky.is_empty());
-
-            if !has_publishable_light_changes && changes_by_section.is_empty() {
-                continue;
+        let world = self.world_gen_context.world();
+        let player_lookup = TickPlayerLookup::from_players(&world.players);
+        if player_lookup.is_empty() {
+            for holder in holders {
+                holder.clear_broadcast_queued();
+                let _ = holder.take_changed_light_sections();
+                let _ = holder.take_changed_blocks();
             }
+            return;
+        }
 
-            if has_publishable_light_changes
-                && let Some(chunk) = holder.try_chunk(ChunkStatus::Full)
-            {
-                let tracking_players = world.get_light_packet_tracking_players(chunk_pos);
-                if !tracking_players.is_empty() {
-                    let light_data = {
-                        let light = chunk.light();
-                        let sky_sections = if has_skylight {
-                            light_changes.sky.as_slice()
-                        } else {
-                            &[]
-                        };
-                        build_chunk_light_update_packet_for_sections(
-                            chunk_pos,
-                            &light,
-                            has_skylight,
-                            sky_sections,
-                            &light_changes.block,
-                        )
-                    };
-                    let light_packet = CLightUpdate {
-                        x: chunk_pos.0.x,
-                        z: chunk_pos.0.y,
-                        light_data,
-                    };
+        // Encode independent per-chunk light and block delta packets in parallel
+        // across `chunk_encoding_pool` when a burst dirties multiple chunks (e.g.
+        // TNT chains, flowing water waves, or piston/redstone contraptions).
+        let broadcasts: Vec<HolderBroadcast> =
+            if holders.len() >= 4 && self.chunk_encoding_pool.current_num_threads() > 1 {
+                self.chunk_encoding_pool.install(|| {
+                    holders
+                        .par_iter()
+                        .filter_map(|holder| Self::encode_holder_broadcast(holder, &world))
+                        .collect()
+                })
+            } else {
+                holders
+                    .iter()
+                    .filter_map(|holder| Self::encode_holder_broadcast(holder, &world))
+                    .collect()
+            };
 
-                    let Ok(encoded) = EncodedPacket::from_bare(
-                        light_packet,
-                        world.compression,
-                        ConnectionProtocol::Play,
-                    ) else {
-                        log::warn!("Failed to encode light update packet");
-                        continue;
-                    };
-
-                    for entity_id in &tracking_players {
-                        if let Some(player) = world.players.get_by_entity_id(*entity_id) {
-                            player.connection.send_encoded(encoded.clone());
-                        }
-                    }
-                }
+        for broadcast in broadcasts {
+            if let Some((recipients, encoded)) = broadcast.light_packet {
+                send_encoded_to_player_ids(&player_lookup, &recipients, None, encoded);
             }
-
-            if changes_by_section.is_empty() {
-                continue;
+            for encoded in broadcast.block_packets {
+                send_encoded_to_player_ids(
+                    &player_lookup,
+                    &broadcast.block_tracking_players,
+                    None,
+                    encoded,
+                );
             }
-
-            // Get players whose client already has the base chunk packet.
-            let tracking_players = world.get_packet_tracking_players(chunk_pos);
-            if tracking_players.is_empty() {
-                continue;
+            for block_pos in broadcast.block_entity_positions {
+                world.broadcast_block_entity_if_needed(block_pos);
             }
+        }
+    }
 
-            let full_chunk = holder.try_full_chunk();
-            let may_have_block_entities =
-                full_chunk.is_none_or(|chunk| !chunk.common().block_entities.is_empty());
+    #[expect(
+        clippy::too_many_lines,
+        reason = "block and light packet construction share the same holder drain"
+    )]
+    fn encode_holder_broadcast(holder: &ChunkHolder, world: &World) -> Option<HolderBroadcast> {
+        let chunk_pos = holder.get_pos();
+        // Vanilla publishes block changes independently of unfinished light propagation.
+        let has_skylight = world.dimension_type.has_skylight;
+        let min_y = holder.min_y();
+        holder.clear_broadcast_queued();
 
-            // For each section with changes, send appropriate packet
-            for (section_index, changed_positions) in changes_by_section {
-                let section_y = min_y / 16 + section_index as i32;
-                let section_pos = SectionPos::new(chunk_pos.0.x, section_y, chunk_pos.0.y);
-                let section = full_chunk
-                    .as_ref()
-                    .and_then(|chunk| chunk.sections().sections.get(section_index));
+        let light_changes = holder.take_changed_light_sections();
+        let changes_by_section = holder.take_changed_blocks();
+        let has_publishable_light_changes =
+            !light_changes.block.is_empty() || (has_skylight && !light_changes.sky.is_empty());
 
-                if changed_positions.len() == 1 {
-                    // Single block change - use CBlockUpdate
-                    let Some(&packed) = changed_positions.iter().next() else {
-                        continue;
-                    };
-                    let block_pos = section_pos.relative_to_block_pos(packed);
-                    let block_state = section.map_or_else(
-                        || world.get_block_state(block_pos),
-                        |sec| {
-                            sec.read().states().get(
-                                (block_pos.0.x & 15) as usize,
-                                (block_pos.0.y & 15) as usize,
-                                (block_pos.0.z & 15) as usize,
-                            )
-                        },
-                    );
+        if !has_publishable_light_changes && changes_by_section.is_empty() {
+            return None;
+        }
 
-                    tracing::trace!(
-                        ?block_pos,
-                        ?block_state,
-                        player_count = tracking_players.len(),
-                        "Broadcasting single block update"
-                    );
-
-                    let update_packet = CBlockUpdate {
-                        pos: block_pos,
-                        block_state,
-                    };
-
-                    let Ok(encoded) = EncodedPacket::from_bare(
-                        update_packet,
-                        world.compression,
-                        ConnectionProtocol::Play,
-                    ) else {
-                        log::warn!("Failed to encode block update packet");
-                        continue;
-                    };
-
-                    for entity_id in &tracking_players {
-                        if let Some(player) = world.players.get_by_entity_id(*entity_id) {
-                            player.connection.send_encoded(encoded.clone());
-                        }
-                    }
-                    if may_have_block_entities {
-                        world.broadcast_block_entity_if_needed(block_pos);
-                    }
-                } else {
-                    // Multiple block changes - use CSectionBlocksUpdate
-                    let changes: Vec<BlockChange> = if let Some(sec) = section {
-                        let guard = sec.read();
-                        let states = guard.states();
-                        changed_positions
-                            .iter()
-                            .map(|&packed| {
-                                let block_pos = section_pos.relative_to_block_pos(packed);
-                                let block_state = states.get(
-                                    (block_pos.0.x & 15) as usize,
-                                    (block_pos.0.y & 15) as usize,
-                                    (block_pos.0.z & 15) as usize,
-                                );
-                                BlockChange {
-                                    pos: packed,
-                                    block_state,
-                                }
-                            })
-                            .collect()
+        let mut light_packet = None;
+        if has_publishable_light_changes
+            && let Some(chunk) = holder.try_chunk(ChunkStatus::Full)
+        {
+            let tracking_players = world.get_light_packet_tracking_players(chunk_pos);
+            if !tracking_players.is_empty() {
+                let light_data = {
+                    let light = chunk.light();
+                    let sky_sections = if has_skylight {
+                        light_changes.sky.as_slice()
                     } else {
-                        changed_positions
-                            .iter()
-                            .map(|&packed| {
-                                let block_pos = section_pos.relative_to_block_pos(packed);
-                                let block_state = world.get_block_state(block_pos);
-                                BlockChange {
-                                    pos: packed,
-                                    block_state,
-                                }
-                            })
-                            .collect()
+                        &[]
                     };
+                    build_chunk_light_update_packet_for_sections(
+                        chunk_pos,
+                        &light,
+                        has_skylight,
+                        sky_sections,
+                        &light_changes.block,
+                    )
+                };
+                let capacity_hint = light_data
+                    .sky_updates
+                    .len()
+                    .saturating_add(light_data.block_updates.len())
+                    .saturating_mul(2048)
+                    .saturating_add(128);
+                let packet = CLightUpdate {
+                    x: chunk_pos.0.x,
+                    z: chunk_pos.0.y,
+                    light_data,
+                };
 
-                    tracing::trace!(
-                        change_count = changes.len(),
-                        ?section_pos,
-                        player_count = tracking_players.len(),
-                        "Broadcasting section block updates"
-                    );
-
-                    let packet = CSectionBlocksUpdate {
-                        section_pos,
-                        changes,
-                    };
-
-                    let Ok(encoded) = EncodedPacket::from_bare(
-                        packet,
-                        world.compression,
-                        ConnectionProtocol::Play,
-                    ) else {
-                        log::warn!("Failed to encode section block update packet");
-                        continue;
-                    };
-
-                    for entity_id in &tracking_players {
-                        if let Some(player) = world.players.get_by_entity_id(*entity_id) {
-                            player.connection.send_encoded(encoded.clone());
-                        }
+                match EncodedPacket::from_bare_with_capacity(
+                    packet,
+                    capacity_hint,
+                    world.compression,
+                    ConnectionProtocol::Play,
+                ) {
+                    Ok(encoded) => {
+                        light_packet = Some((tracking_players, encoded));
                     }
-                    if may_have_block_entities {
-                        for &packed in &changed_positions {
-                            let block_pos = section_pos.relative_to_block_pos(packed);
-                            world.broadcast_block_entity_if_needed(block_pos);
-                        }
+                    Err(_) => {
+                        log::warn!("Failed to encode light update packet");
                     }
                 }
             }
         }
+
+        if changes_by_section.is_empty() {
+            return light_packet.map(|light_packet| HolderBroadcast {
+                light_packet: Some(light_packet),
+                block_tracking_players: Vec::new(),
+                block_packets: Vec::new(),
+                block_entity_positions: Vec::new(),
+            });
+        }
+
+        // Get players whose client already has the base chunk packet.
+        let block_tracking_players = world.get_packet_tracking_players(chunk_pos);
+        if block_tracking_players.is_empty() {
+            return light_packet.map(|light_packet| HolderBroadcast {
+                light_packet: Some(light_packet),
+                block_tracking_players: Vec::new(),
+                block_packets: Vec::new(),
+                block_entity_positions: Vec::new(),
+            });
+        }
+
+        let full_chunk = holder.try_full_chunk();
+        let may_have_block_entities =
+            full_chunk.is_none_or(|chunk| !chunk.common().block_entities.is_empty());
+
+        let mut block_packets = Vec::with_capacity(changes_by_section.len());
+        let mut block_entity_positions = Vec::new();
+
+        for (section_index, changed_positions) in changes_by_section {
+            let section_y = min_y / 16 + section_index as i32;
+            let section_pos = SectionPos::new(chunk_pos.0.x, section_y, chunk_pos.0.y);
+            let section = full_chunk
+                .as_ref()
+                .and_then(|chunk| chunk.sections().sections.get(section_index));
+
+            if changed_positions.len() == 1 {
+                let Some(&packed) = changed_positions.iter().next() else {
+                    continue;
+                };
+                let block_pos = section_pos.relative_to_block_pos(packed);
+                let block_state = section.map_or_else(
+                    || world.get_block_state(block_pos),
+                    |sec| {
+                        sec.read().states().get(
+                            (block_pos.0.x & 15) as usize,
+                            (block_pos.0.y & 15) as usize,
+                            (block_pos.0.z & 15) as usize,
+                        )
+                    },
+                );
+
+                tracing::trace!(
+                    ?block_pos,
+                    ?block_state,
+                    player_count = block_tracking_players.len(),
+                    "Broadcasting single block update"
+                );
+
+                let update_packet = CBlockUpdate {
+                    pos: block_pos,
+                    block_state,
+                };
+
+                match EncodedPacket::from_bare(
+                    update_packet,
+                    world.compression,
+                    ConnectionProtocol::Play,
+                ) {
+                    Ok(encoded) => block_packets.push(encoded),
+                    Err(_) => {
+                        log::warn!("Failed to encode block update packet");
+                        continue;
+                    }
+                }
+                if may_have_block_entities {
+                    block_entity_positions.push(block_pos);
+                }
+            } else {
+                let changes: Vec<BlockChange> = if let Some(sec) = section {
+                    let guard = sec.read();
+                    let states = guard.states();
+                    changed_positions
+                        .iter()
+                        .map(|&packed| {
+                            let block_pos = section_pos.relative_to_block_pos(packed);
+                            let block_state = states.get(
+                                (block_pos.0.x & 15) as usize,
+                                (block_pos.0.y & 15) as usize,
+                                (block_pos.0.z & 15) as usize,
+                            );
+                            BlockChange {
+                                pos: packed,
+                                block_state,
+                            }
+                        })
+                        .collect()
+                } else {
+                    changed_positions
+                        .iter()
+                        .map(|&packed| {
+                            let block_pos = section_pos.relative_to_block_pos(packed);
+                            let block_state = world.get_block_state(block_pos);
+                            BlockChange {
+                                pos: packed,
+                                block_state,
+                            }
+                        })
+                        .collect()
+                };
+
+                tracing::trace!(
+                    change_count = changes.len(),
+                    ?section_pos,
+                    player_count = block_tracking_players.len(),
+                    "Broadcasting section block updates"
+                );
+
+                let capacity_hint = changes.len().saturating_mul(6).saturating_add(16);
+                let packet = CSectionBlocksUpdate {
+                    section_pos,
+                    changes,
+                };
+
+                match EncodedPacket::from_bare_with_capacity(
+                    packet,
+                    capacity_hint,
+                    world.compression,
+                    ConnectionProtocol::Play,
+                ) {
+                    Ok(encoded) => block_packets.push(encoded),
+                    Err(_) => {
+                        log::warn!("Failed to encode section block update packet");
+                        continue;
+                    }
+                }
+                if may_have_block_entities {
+                    for &packed in &changed_positions {
+                        block_entity_positions.push(section_pos.relative_to_block_pos(packed));
+                    }
+                }
+            }
+        }
+
+        if light_packet.is_none() && block_packets.is_empty() && block_entity_positions.is_empty() {
+            return None;
+        }
+
+        Some(HolderBroadcast {
+            light_packet,
+            block_tracking_players,
+            block_packets,
+            block_entity_positions,
+        })
     }
 
     /// Returns the number of currently tracked chunk holders in this map.

@@ -26,6 +26,9 @@ impl ServerExplosion<'_> {
             let state = self
                 .world
                 .get_block_state_with_local_holder_cache(pos, &mut full_chunks);
+            if state.is_air() {
+                continue;
+            }
             BLOCK_BEHAVIORS
                 .get_behavior(state.get_block())
                 .on_explosion_hit(state, self.world, pos, self, &mut |stack, stack_pos| {
@@ -45,10 +48,17 @@ impl ServerExplosion<'_> {
     }
 
     fn create_fire_with(&self, affected: &[BlockPos], mut next_int: impl FnMut() -> i32) {
+        let mut full_chunks = LocalFullChunkHolderCache::new();
         for &pos in affected {
             if next_int() == 0
-                && self.world.get_block_state(pos).is_air()
-                && self.world.get_block_state(pos.below()).is_solid_render()
+                && self
+                    .world
+                    .get_block_state_with_local_holder_cache(pos, &mut full_chunks)
+                    .is_air()
+                && self
+                    .world
+                    .get_block_state_with_local_holder_cache(pos.below(), &mut full_chunks)
+                    .is_solid_render()
             {
                 self.world.set_block(
                     pos,

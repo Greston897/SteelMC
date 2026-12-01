@@ -1,4 +1,4 @@
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use smallvec::SmallVec;
@@ -27,7 +27,7 @@ const fn is_hurting_projectile(entity_type: EntityTypeRef) -> bool {
 }
 
 pub(super) struct NavigatingMobTracker {
-    mobs: SyncMutex<FxHashMap<i32, WeakEntity>>,
+    mobs: SyncMutex<FxHashMap<i32, (WeakEntity, Arc<AtomicBool>)>>,
     count: AtomicUsize,
 }
 
@@ -45,9 +45,10 @@ impl NavigatingMobTracker {
     }
 
     pub(super) fn track(&self, entity: &SharedEntity) {
-        if entity.as_pathfinder_mob().is_some() {
+        if let Some(pathfinder) = entity.as_pathfinder_mob() {
+            let flag = pathfinder.mob_base().navigation_recompute_flag();
             let mut mobs = self.mobs.lock();
-            mobs.insert(entity.id(), Arc::downgrade(entity));
+            mobs.insert(entity.id(), (Arc::downgrade(entity), flag));
             self.count.store(mobs.len(), Ordering::Release);
         }
     }
@@ -74,7 +75,15 @@ impl NavigatingMobTracker {
     ) -> SmallVec<[(SharedEntity, NavigationRecomputeRequest); 4]> {
         let mut mobs = self.mobs.lock();
         let mut requests = SmallVec::new();
-        mobs.retain(|_, weak| {
+        mobs.retain(|_, (weak, recompute_eligible)| {
+            if weak.strong_count() == 0 {
+                return false;
+            }
+            // Fast lock-free skip for idle or delayed mobs without upgrading the
+            // Weak pointer or acquiring their per-mob `PathNavigation` mutex.
+            if !recompute_eligible.load(Ordering::Acquire) {
+                return true;
+            }
             let Some(entity) = weak.upgrade() else {
                 return false;
             };

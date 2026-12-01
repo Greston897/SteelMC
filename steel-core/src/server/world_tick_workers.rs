@@ -1,6 +1,7 @@
 use std::{io, sync::Arc, thread};
 
 use crossbeam::channel::{self, Sender};
+use smallvec::SmallVec;
 use thiserror::Error;
 use tokio::sync::oneshot;
 
@@ -107,13 +108,15 @@ impl WorldTickWorkers {
         runs_normally: bool,
     ) -> Result<Vec<WorldGameTickTimings>, WorldTickWorkerError> {
         // When only a single dimension is active (e.g. Overworld with empty Nether/End),
-        // tick all dimensions inline to avoid two cross-thread futex wakeups per tick.
-        // Whenever 2+ dimensions are active, run active worlds in parallel on their
-        // dedicated workers while completely idle dimensions tick inline.
+        // tick all dimensions inline to avoid cross-thread futex wakeups per tick.
+        // Whenever 2+ dimensions are active, dispatch secondary active worlds to their
+        // dedicated workers and run the primary active world (plus any idle worlds)
+        // inline on the caller thread in parallel — eliminating one full thread hop
+        // and keeping the caller thread productive.
         let mut results = Vec::with_capacity(self.workers.len());
         results.resize_with(self.workers.len(), || None);
-        let mut active_indices = Vec::new();
-        let mut inline_indices = Vec::new();
+        let mut active_indices = SmallVec::<[usize; 4]>::new();
+        let mut inline_indices = SmallVec::<[usize; 4]>::new();
         for (index, worker) in self.workers.iter().enumerate() {
             if worker.world.is_idle_for_inline_tick() {
                 inline_indices.push(index);
@@ -128,14 +131,23 @@ impl WorldTickWorkers {
                 results[index] = Some(timings);
             }
         } else {
-            let mut dispatched = Vec::with_capacity(active_indices.len());
-            for index in active_indices {
+            let primary_active = active_indices[0];
+            let mut dispatched =
+                SmallVec::<[(usize, oneshot::Receiver<WorldGameTickTimings>); 4]>::with_capacity(
+                    active_indices.len() - 1,
+                );
+            for &index in &active_indices[1..] {
                 let response = self.workers[index].start_tick(tick_count, runs_normally)?;
                 dispatched.push((index, response));
             }
 
-            // Run idle worlds inline while active worlds execute in parallel on
-            // their dedicated workers.
+            // Execute the primary active world and any idle worlds inline while
+            // secondary active worlds execute concurrently on their worker threads.
+            results[primary_active] = Some(
+                self.workers[primary_active]
+                    .world
+                    .tick_game(tick_count, runs_normally),
+            );
             for index in inline_indices {
                 let timings = self.workers[index]
                     .world

@@ -10,14 +10,14 @@ use super::{
 };
 
 /// Per-tick snapshot of world players for lock-free, zero-clone lookups during
-/// entity-tracker packet broadcasts.
-pub(super) enum TickPlayerLookup {
+/// entity-tracker and chunk-delta packet broadcasts.
+pub(crate) enum TickPlayerLookup {
     Small(SmallVec<[(i32, Arc<Player>); 8]>),
     Map(FxHashMap<i32, Arc<Player>>),
 }
 
 impl TickPlayerLookup {
-    pub(super) fn from_players(players: &PlayerMap) -> Self {
+    pub(crate) fn from_players(players: &PlayerMap) -> Self {
         let len = players.len();
         if len == 0 {
             return Self::Small(SmallVec::new());
@@ -61,7 +61,7 @@ impl TickPlayerLookup {
 /// Sends an already-encoded packet to `recipient_ids` plus an optional `self_player`,
 /// moving `encoded` into the final live recipient to avoid unnecessary clones on the
 /// common single-viewer path.
-pub(super) fn send_encoded_to_player_ids(
+pub(crate) fn send_encoded_to_player_ids(
     player_lookup: &TickPlayerLookup,
     recipient_ids: &[i32],
     self_player: Option<&Arc<Player>>,

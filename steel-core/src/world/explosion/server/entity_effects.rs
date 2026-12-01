@@ -72,6 +72,14 @@ impl ServerExplosion<'_> {
         let mut cache_valid = true;
 
         for entity in entities {
+            if entity.ignore_explosion(self) {
+                continue;
+            }
+            let distance = entity.position().distance(self.center) / double_radius;
+            if distance > 1.0 {
+                continue;
+            }
+
             let inert_entity = builtin_entity_effects && is_inert_explosion_target(entity.as_ref());
             if !cache_valid {
                 exposure_raycast.clear();
@@ -79,14 +87,6 @@ impl ServerExplosion<'_> {
             }
             if !inert_entity {
                 cache_valid = false;
-            }
-
-            if entity.ignore_explosion(self) {
-                continue;
-            }
-            let distance = entity.position().distance(self.center) / double_radius;
-            if distance > 1.0 {
-                continue;
             }
 
             let delta = entity.explosion_damage_origin() - self.center;

@@ -607,3 +607,115 @@ fn feedback_limits_match_vanilla_literals_not_local_constants() {
         assert_eq!(pacing.desired_chunks_per_tick.to_bits(), expected.to_bits());
     }
 }
+
+#[test]
+fn encoded_chunk_cache_reuses_current_entries_evicts_and_invalidates_on_change() {
+    init_vanilla_registry();
+    init_behaviors();
+    let prepared_a = prepared_full_chunk(ChunkPos::new(0, 0));
+    let prepared_b = prepared_full_chunk(ChunkPos::new(1, 0));
+    let prepared_c = prepared_full_chunk(ChunkPos::new(2, 0));
+
+    let cache = EncodedChunkCache::with_capacity(2);
+    let key_a = EncodedChunkCacheKey {
+        pos: prepared_a.pos,
+        has_skylight: true,
+        compression: None,
+    };
+    let key_b = EncodedChunkCacheKey {
+        pos: prepared_b.pos,
+        has_skylight: true,
+        compression: None,
+    };
+    let key_c = EncodedChunkCacheKey {
+        pos: prepared_c.pos,
+        has_skylight: true,
+        compression: None,
+    };
+
+    let enc_a =
+        ChunkSender::encode_fresh_chunk(&prepared_a, true, None).expect("chunk A should encode");
+    let enc_b =
+        ChunkSender::encode_fresh_chunk(&prepared_b, true, None).expect("chunk B should encode");
+    let enc_c =
+        ChunkSender::encode_fresh_chunk(&prepared_c, true, None).expect("chunk C should encode");
+
+    cache.insert_batch(&[(key_a, enc_a), (key_b, enc_b)]);
+    assert!(cache.get_current(&prepared_a, true, None).is_some());
+    assert!(cache.get_current(&prepared_b, true, None).is_some());
+
+    // Bounded capacity (2) evicts the oldest entry (key_a) when key_c is inserted.
+    cache.insert_batch(&[(key_c, enc_c)]);
+    assert!(cache.get_current(&prepared_a, true, None).is_none());
+    assert!(cache.get_current(&prepared_b, true, None).is_some());
+    assert!(cache.get_current(&prepared_c, true, None).is_some());
+
+    // Explicit chunk unload eviction clears all entries at that ChunkPos.
+    cache.evict_chunk(prepared_b.pos);
+    assert!(cache.get_current(&prepared_b, true, None).is_none());
+    assert!(cache.get_current(&prepared_c, true, None).is_some());
+
+    // Bumping the chunk's content revision invalidates the cached bytes.
+    prepared_c.holder.mark_packet_content_changed();
+    assert!(cache.get_current(&prepared_c, true, None).is_none());
+}
+
+#[test]
+fn multi_player_batch_encoding_deduplicates_shared_chunks_via_shared_cache() {
+    use rayon::ThreadPoolBuilder;
+
+    init_vanilla_registry();
+    init_behaviors();
+    let shared_chunk = prepared_full_chunk(ChunkPos::new(4, -3));
+    let other_chunk = prepared_full_chunk(ChunkPos::new(5, -3));
+
+    let batch_one = PreparedBatch {
+        chunks: vec![
+            PreparedChunk {
+                pos: shared_chunk.pos,
+                holder: Arc::clone(&shared_chunk.holder),
+                readiness: shared_chunk.readiness,
+            },
+            PreparedChunk {
+                pos: other_chunk.pos,
+                holder: Arc::clone(&other_chunk.holder),
+                readiness: other_chunk.readiness,
+            },
+        ],
+        has_skylight: true,
+        epoch_snapshot: 0,
+    };
+    let batch_two = PreparedBatch {
+        chunks: vec![PreparedChunk {
+            pos: shared_chunk.pos,
+            holder: Arc::clone(&shared_chunk.holder),
+            readiness: shared_chunk.readiness,
+        }],
+        has_skylight: true,
+        epoch_snapshot: 0,
+    };
+
+    let encoding_pool = ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .expect("test chunk encoding pool should initialize");
+    let shared_cache = EncodedChunkCache::default();
+    let mut encode_cache = FxHashMap::default();
+    let batches = [(&batch_one, None), (&batch_two, None)];
+
+    ChunkSender::encode_unique_for_batches(
+        &batches,
+        &shared_cache,
+        &mut encode_cache,
+        &encoding_pool,
+    );
+
+    assert_eq!(encode_cache.len(), 2);
+    let resolved_one = ChunkSender::resolve_batch_from_cache(&batch_one, None, &encode_cache);
+    let resolved_two = ChunkSender::resolve_batch_from_cache(&batch_two, None, &encode_cache);
+    assert_eq!(resolved_one.len(), 2);
+    assert_eq!(resolved_two.len(), 1);
+    assert_eq!(resolved_one[0].pos, shared_chunk.pos);
+    assert_eq!(resolved_two[0].pos, shared_chunk.pos);
+}
+
