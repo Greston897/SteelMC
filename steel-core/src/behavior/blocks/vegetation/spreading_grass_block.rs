@@ -82,14 +82,14 @@ impl SpreadingGrassBlock {
                     == base
                     && Self::can_propagate(default_block_state, world, test_pos, &mut chunk_cache)
                 {
-                    let above_state = world
-                        .get_block_state_with_local_holder_cache(test_pos.above(), &mut chunk_cache);
+                    let above_state = world.get_block_state_with_local_holder_cache(
+                        test_pos.above(),
+                        &mut chunk_cache,
+                    );
                     world.set_block(
                         test_pos,
-                        default_block_state.set_value(
-                            &BlockStateProperties::SNOWY,
-                            is_snowy_setting(above_state),
-                        ),
+                        default_block_state
+                            .set_value(&BlockStateProperties::SNOWY, is_snowy_setting(above_state)),
                         UpdateFlags::UPDATE_ALL,
                     );
                 }
