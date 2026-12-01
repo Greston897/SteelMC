@@ -639,7 +639,11 @@ mod tests {
 
         // Vanilla permits planting in darkness; light is checked by the crop's
         // random-tick growth logic, not by placement or item consumption.
-        assert_eq!(placed.id, "minecraft:carrots", "carrot crop was not planted");
+        assert_eq!(
+            placed.id,
+            "minecraft:carrots",
+            "carrot crop was not planted"
+        );
         assert!(slot.is_none(), "planted carrot was not consumed: {slot:?}");
     }
 
