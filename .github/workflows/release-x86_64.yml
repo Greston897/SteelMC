@@ -5,6 +5,11 @@ on:
     branches:
       - arena/4abf3571-steelmc
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Optional tag for the new x86_64 release (defaults to a tag derived from the source commit)
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -79,9 +84,15 @@ jobs:
       - name: Publish separate GitHub Release (x86_64-unknown-linux-gnu only)
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG_INPUT: ${{ inputs.release_tag }}
         run: |
-          TAG="mc26.3-protocol-fix-x86_64"
-          TITLE="SteelMC 26.3 Protocol Fix (x86_64-unknown-linux-gnu)"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          TAG="${RELEASE_TAG_INPUT:-mc26.3-protocol-fix-x86_64-${SHORT_SHA}}"
+          if [[ ! "$TAG" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "Invalid release tag: $TAG"
+            exit 1
+          fi
+          TITLE="SteelMC 26.3 Protocol Fix (x86_64-unknown-linux-gnu, ${SHORT_SHA})"
           cat <<'EOF' > /tmp/release-notes.md
           Отдельный релиз SteelMC для Minecraft 26.3 (protocol 777), собранный только для `x86_64-unknown-linux-gnu` (`cargo build --release -p steel --features stand-alone --target x86_64-unknown-linux-gnu`). Существующий релиз `v26.3` не затрагивался.
 
