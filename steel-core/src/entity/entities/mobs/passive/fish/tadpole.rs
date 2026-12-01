@@ -3,6 +3,7 @@
 //! Tadpoles are the juvenile form of frogs. They swim, flop on land like fish,
 //! grow into a frog and accelerate that growth when fed slime balls.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 use glam::DVec3;
@@ -14,18 +15,21 @@ use steel_registry::entity_type::{
     EntityAttachmentPoint, EntityAttachments, EntityDimensions, EntityTypeRef,
 };
 use steel_registry::item_stack::ItemStack;
+use steel_registry::items::ItemRef;
 use steel_registry::sound_event::SoundEventRef;
 use steel_registry::vanilla_attributes;
 use steel_registry::vanilla_entity_data::TadpoleEntityData;
 use steel_registry::vanilla_item_tags::ItemTag;
-use steel_registry::{REGISTRY, TaggedRegistryExt, sound_events};
+use steel_registry::{REGISTRY, TaggedRegistryExt, sound_events, vanilla_items};
 use steel_utils::locks::SyncMutex;
+use steel_utils::nbt::NbtValueInput as _;
 use steel_utils::types::InteractionHand;
 use steel_utils::{DowncastType, DowncastTypeKey};
 
 use crate::behavior::InteractionResult;
 use crate::entity::ai::goal::{PanicGoal, RandomSwimmingGoal};
 use crate::entity::ai::path::PathType;
+use crate::entity::bucketable::{self, Bucketable};
 use crate::entity::damage::DamageSource;
 use crate::entity::entities::mobs::passive::fish::{
     check_water_animal_spawn_rules, flop, tick_breathing, travel_in_water,
@@ -75,6 +79,7 @@ pub struct TadpoleEntity {
     mob_base: MobBase,
     ageable_base: AgeableMobBase,
     entity_data: SyncMutex<TadpoleEntityData>,
+    from_bucket: AtomicBool,
 }
 
 // SAFETY: This key is owned by Steel and uniquely identifies `TadpoleEntity`.
@@ -141,7 +146,19 @@ impl TadpoleEntity {
             mob_base,
             ageable_base: AgeableMobBase::new(),
             entity_data: SyncMutex::new(entity_data),
+            from_bucket: AtomicBool::new(false),
         }
+    }
+
+    /// Returns whether this tadpole was released from a bucket.
+    #[must_use]
+    pub fn is_from_bucket(&self) -> bool {
+        self.from_bucket.load(Ordering::Relaxed)
+    }
+
+    /// Marks whether this tadpole was released from a bucket.
+    pub fn set_from_bucket(&self, from_bucket: bool) {
+        self.from_bucket.store(from_bucket, Ordering::Relaxed);
     }
 
     fn handle_air_supply(&self, pre_tick_air_supply: i32) {
@@ -215,11 +232,15 @@ impl Entity for TadpoleEntity {
     fn save_additional(&self, nbt: &mut NbtCompound) {
         self.save_mob(nbt);
         self.save_ageable_mob(nbt);
+        nbt.insert("FromBucket", u8::from(self.is_from_bucket()));
     }
 
     fn load_additional(&self, nbt: BorrowedNbtCompoundView<'_, '_>) {
         self.load_mob(nbt);
         self.load_ageable_mob(nbt);
+        if let Some(from_bucket) = nbt.byte("FromBucket") {
+            self.set_from_bucket(from_bucket != 0);
+        }
     }
 }
 
@@ -350,6 +371,36 @@ impl Mob for TadpoleEntity {
 }
 
 impl PathfinderMob for TadpoleEntity {}
+
+impl Bucketable for TadpoleEntity {
+    fn is_from_bucket(&self) -> bool {
+        Self::is_from_bucket(self)
+    }
+
+    fn set_from_bucket(&self, from_bucket: bool) {
+        Self::set_from_bucket(self, from_bucket);
+    }
+
+    fn bucket_item(&self) -> ItemRef {
+        &vanilla_items::TADPOLE_BUCKET
+    }
+
+    fn pickup_sound(&self) -> SoundEventRef {
+        &sound_events::ITEM_BUCKET_FILL_TADPOLE
+    }
+
+    fn copy_bucket_data_to_nbt(&self, nbt: &mut NbtCompound) {
+        bucketable::write_base_bucket_data(self, nbt);
+        nbt.insert("Age", AgeableMob::get_age(self));
+    }
+
+    fn read_bucket_data_from_nbt(&self, nbt: &NbtCompound) {
+        bucketable::read_base_bucket_data(self, nbt);
+        if let Some(age) = nbt.int_value("Age") {
+            AgeableMob::set_age(self, age);
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

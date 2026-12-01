@@ -28,47 +28,71 @@ impl CarvedPumpkinBlock {
         Self { block }
     }
 
-    /// Returns the golem the pumpkin pattern below this pumpkin spawns, if any.
+    /// Returns the golem the pumpkin pattern starting at this pumpkin spawns,
+    /// matching vanilla `CarvedPumpkinBlock` in all 3D orientations (upright,
+    /// sideways, and upside-down).
     ///
-    /// Vanilla `CarvedPumpkinBlock.canSpawnGolem` only fires for a pumpkin that
-    /// was just placed, so this runs from the placement hook and never on a
-    /// world load.
+    /// For snow and iron golems, `blocks[2]` is the feet block; for copper
+    /// golems, `blocks[1]` is the copper block that becomes the copper chest.
     fn golem_for_pattern(world: &World, pos: BlockPos) -> Option<(EntityTypeRef, Vec<BlockPos>)> {
-        let below1 = pos.offset(0, -1, 0);
-        let below2 = pos.offset(0, -2, 0);
+        const UP_AXES: [(i32, i32, i32); 6] = [
+            (0, 1, 0),
+            (0, -1, 0),
+            (1, 0, 0),
+            (-1, 0, 0),
+            (0, 0, 1),
+            (0, 0, -1),
+        ];
 
-        if world.get_block_state(below1).get_block() == &vanilla_blocks::SNOW_BLOCK
-            && world.get_block_state(below2).get_block() == &vanilla_blocks::SNOW_BLOCK
-        {
-            return Some((&vanilla_entities::SNOW_GOLEM, vec![pos, below1, below2]));
-        }
+        for up in UP_AXES {
+            let below1 = pos.offset(-up.0, -up.1, -up.2);
+            let below2 = below1.offset(-up.0, -up.1, -up.2);
 
-        // Arms belong to the upper iron row, not the feet row. Both horizontal
-        // orientations are legal, with air at all four corners of the pattern.
-        if world.get_block_state(below1).get_block() == &vanilla_blocks::IRON_BLOCK
-            && world.get_block_state(below2).get_block() == &vanilla_blocks::IRON_BLOCK
-        {
-            for (dx, dz) in [(1, 0), (0, 1)] {
-                let arms = [below1.offset(dx, 0, dz), below1.offset(-dx, 0, -dz)];
-                let corners = [
-                    pos.offset(dx, 0, dz),
-                    pos.offset(-dx, 0, -dz),
-                    below2.offset(dx, 0, dz),
-                    below2.offset(-dx, 0, -dz),
-                ];
-                if arms
-                    .iter()
-                    .all(|&p| world.get_block_state(p).get_block() == &vanilla_blocks::IRON_BLOCK)
-                    && corners.iter().all(|&p| world.get_block_state(p).is_air())
-                {
-                    let mut blocks = vec![pos, below1, below2];
-                    blocks.extend(arms);
-                    return Some((&vanilla_entities::IRON_GOLEM, blocks));
+            if world.get_block_state(below1).get_block() == &vanilla_blocks::SNOW_BLOCK
+                && world.get_block_state(below2).get_block() == &vanilla_blocks::SNOW_BLOCK
+            {
+                return Some((&vanilla_entities::SNOW_GOLEM, vec![pos, below1, below2]));
+            }
+
+            // Iron golem: upper arms + four clear corners, in any 3D orientation.
+            if world.get_block_state(below1).get_block() == &vanilla_blocks::IRON_BLOCK
+                && world.get_block_state(below2).get_block() == &vanilla_blocks::IRON_BLOCK
+            {
+                let arm_axes: [(i32, i32, i32); 2] = if up.1 != 0 {
+                    [(1, 0, 0), (0, 0, 1)]
+                } else if up.0 != 0 {
+                    [(0, 1, 0), (0, 0, 1)]
+                } else {
+                    [(1, 0, 0), (0, 1, 0)]
+                };
+                for arm in arm_axes {
+                    let arms = [
+                        below1.offset(arm.0, arm.1, arm.2),
+                        below1.offset(-arm.0, -arm.1, -arm.2),
+                    ];
+                    let corners = [
+                        pos.offset(arm.0, arm.1, arm.2),
+                        pos.offset(-arm.0, -arm.1, -arm.2),
+                        below2.offset(arm.0, arm.1, arm.2),
+                        below2.offset(-arm.0, -arm.1, -arm.2),
+                    ];
+                    if arms.iter().all(|&p| {
+                        world.get_block_state(p).get_block() == &vanilla_blocks::IRON_BLOCK
+                    }) && corners.iter().all(|&p| world.get_block_state(p).is_air())
+                    {
+                        let mut blocks = vec![pos, below1, below2];
+                        blocks.extend(arms);
+                        return Some((&vanilla_entities::IRON_GOLEM, blocks));
+                    }
                 }
             }
         }
-        if Self::copper_variant(world.get_block_state(below1).get_block()).is_some() {
-            return Some((&vanilla_entities::COPPER_GOLEM, vec![pos, below1]));
+
+        for up in UP_AXES {
+            let below1 = pos.offset(-up.0, -up.1, -up.2);
+            if Self::copper_variant(world.get_block_state(below1).get_block()).is_some() {
+                return Some((&vanilla_entities::COPPER_GOLEM, vec![pos, below1]));
+            }
         }
         None
     }
@@ -129,12 +153,14 @@ impl BlockBehavior for CarvedPumpkinBlock {
         let Some((entity_type, blocks)) = Self::golem_for_pattern(world, pos) else {
             return;
         };
-        let copper = Self::copper_variant(world.get_block_state(pos.offset(0, -1, 0)).get_block());
-        let feet = if copper.is_some() {
-            pos
+        let copper = if entity_type == &vanilla_entities::COPPER_GOLEM {
+            let base_pos = blocks[1];
+            Self::copper_variant(world.get_block_state(base_pos).get_block())
+                .map(|(chest, age)| (base_pos, chest, age))
         } else {
-            pos.offset(0, -2, 0)
+            None
         };
+        let feet = if copper.is_some() { pos } else { blocks[2] };
         let location = DVec3::new(
             f64::from(feet.x()) + 0.5,
             f64::from(feet.y()) + 0.05,
@@ -146,7 +172,7 @@ impl BlockBehavior for CarvedPumpkinBlock {
         if let Some(golem) = entity.downcast_ref::<IronGolemEntity>() {
             golem.set_player_created(true);
         }
-        if let Some((_, age)) = copper
+        if let Some((_, _, age)) = copper
             && let Some(golem) = entity.downcast_ref::<CopperGolemEntity>()
         {
             golem.set_spawn_weather_state(age);
@@ -163,9 +189,9 @@ impl BlockBehavior for CarvedPumpkinBlock {
                 UpdateFlags::UPDATE_CLIENTS,
             );
         }
-        if let Some((chest, _)) = copper {
+        if let Some((base_pos, chest, _)) = copper {
             world.set_block(
-                pos.offset(0, -1, 0),
+                base_pos,
                 chest
                     .default_state()
                     .set_value(HORIZONTAL_FACING, state.get_value(HORIZONTAL_FACING)),
@@ -248,5 +274,48 @@ mod tests {
             Some((&vanilla_blocks::WAXED_OXIDIZED_COPPER_CHEST, 3))
         );
         assert!(CarvedPumpkinBlock::copper_variant(&vanilla_blocks::IRON_BLOCK).is_none());
+    }
+
+    #[test]
+    fn sideways_iron_and_snow_golem_patterns_match() {
+        use crate::test_support::{fresh_test_world, insert_ready_full_chunk};
+
+        steel_registry::init_vanilla_registry();
+        let fixture = fresh_test_world("sideways_golems");
+        let world = &fixture.world;
+        insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+
+        // Sideways Snow Golem along +X.
+        let snow_head = BlockPos::new(6, 65, 2);
+        world.set_block(
+            BlockPos::new(5, 65, 2),
+            vanilla_blocks::SNOW_BLOCK.default_state(),
+            UpdateFlags::UPDATE_NONE,
+        );
+        world.set_block(
+            BlockPos::new(4, 65, 2),
+            vanilla_blocks::SNOW_BLOCK.default_state(),
+            UpdateFlags::UPDATE_NONE,
+        );
+        let (snow_ty, snow_blocks) = CarvedPumpkinBlock::golem_for_pattern(world, snow_head)
+            .expect("sideways snow golem must match");
+        assert_eq!(snow_ty, &vanilla_entities::SNOW_GOLEM);
+        assert_eq!(snow_blocks[2], BlockPos::new(4, 65, 2));
+
+        // Sideways Iron Golem lying flat on the floor (+X up, Z arms).
+        let iron_head = BlockPos::new(10, 70, 8);
+        for pos in [
+            BlockPos::new(9, 70, 8),
+            BlockPos::new(8, 70, 8),
+            BlockPos::new(9, 70, 7),
+            BlockPos::new(9, 70, 9),
+        ] {
+            let state = vanilla_blocks::IRON_BLOCK.default_state();
+            world.set_block(pos, state, UpdateFlags::UPDATE_NONE);
+        }
+        let (iron_ty, iron_blocks) = CarvedPumpkinBlock::golem_for_pattern(world, iron_head)
+            .expect("sideways iron golem must match");
+        assert_eq!(iron_ty, &vanilla_entities::IRON_GOLEM);
+        assert_eq!(iron_blocks[2], BlockPos::new(8, 70, 8));
     }
 }

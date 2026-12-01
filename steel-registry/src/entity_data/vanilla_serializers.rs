@@ -13,6 +13,8 @@ use steel_utils::{
 
 use steel_utils::Identifier;
 
+use crate::RegistryHolder;
+
 use super::{EntityData, EntityDataSerializerRegistry, ParticleData};
 
 /// Simple serializer: extract value and call `.write(buf)`.
@@ -77,7 +79,15 @@ ser_write!(ser_pig_sound_variant, PigSoundVariant);
 ser_write!(ser_chicken_variant, ChickenVariant);
 ser_write!(ser_chicken_sound_variant, ChickenSoundVariant);
 ser_write!(ser_zombie_nautilus_variant, ZombieNautilusVariant);
-ser_write!(ser_painting_variant, PaintingVariant);
+
+/// Vanilla `EntityDataSerializers.PAINTING_VARIANT` uses `PaintingVariant.STREAM_CODEC`
+/// (`ByteBufCodecs.holder`), which encodes registry references as `VarInt(id + 1)`.
+fn ser_painting_variant(data: &EntityData, buf: &mut Vec<u8>) -> io::Result<()> {
+    match data {
+        EntityData::PaintingVariant(v) => RegistryHolder::reference(v.value()).write(buf),
+        _ => Err(io::Error::other("Expected PaintingVariant")),
+    }
+}
 
 // Enum as VarInt serializers
 ser_enum_varint!(ser_direction, Direction);
@@ -339,7 +349,9 @@ pub fn register_vanilla_entity_data_serializers(registry: &mut EntityDataSeriali
 mod tests {
     use crate::entity_data::ResolvableProfile;
     use crate::init_vanilla_registry;
-    use crate::{REGISTRY, RegistryExt, RegistryReference, vanilla_pig_variants};
+    use crate::{
+        REGISTRY, RegistryExt, RegistryReference, vanilla_painting_variants, vanilla_pig_variants,
+    };
 
     use super::*;
 
@@ -470,6 +482,37 @@ mod tests {
         VarInt(variant_id as i32)
             .write(&mut expected)
             .expect("pig variant id should encode");
+        assert_eq!(encoded, expected);
+    }
+
+    #[test]
+    fn painting_variant_serializer_encodes_one_based_holder_id() {
+        init_vanilla_registry();
+
+        let mut serializers = EntityDataSerializerRegistry::new();
+        register_vanilla_entity_data_serializers(&mut serializers);
+        let serializer_id = serializers
+            .id_from_key(&id!("painting_variant"))
+            .expect("painting variant serializer must be registered");
+        let writer = serializers
+            .get_writer(serializer_id as i32)
+            .expect("painting variant serializer must have a writer");
+
+        let mut encoded = Vec::new();
+        writer(
+            &EntityData::PaintingVariant(RegistryReference::new(&vanilla_painting_variants::KEBAB)),
+            &mut encoded,
+        )
+        .expect("painting variant reference should encode");
+
+        let variant_id = REGISTRY
+            .painting_variants
+            .id_from_key(&vanilla_painting_variants::KEBAB.key)
+            .expect("kebab painting variant must be registered");
+        let mut expected = Vec::new();
+        VarInt(variant_id as i32 + 1)
+            .write(&mut expected)
+            .expect("painting variant holder id should encode");
         assert_eq!(encoded, expected);
     }
 

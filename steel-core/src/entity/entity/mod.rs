@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use super::*;
 use crate::behavior::InteractionResult;
 use crate::behavior::InteractionResult::Pass;
+use crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache;
 use crate::entity::{
     entities::objects::vehicles::{AbstractBoat, AbstractMinecart},
     leash::Leashable,
@@ -740,6 +741,11 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
         start_riding_entities(&passenger, entity_to_ride)
     }
 
+    /// Returns a fast hint indicating whether this entity currently has any direct passengers.
+    fn has_passengers(&self) -> bool {
+        self.base().has_passengers()
+    }
+
     /// Gets this entity's direct passengers.
     fn passengers(&self) -> Vec<SharedEntity> {
         self.base().passengers()
@@ -1057,6 +1063,9 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
     /// Runs vanilla `Entity.handlePortal` behavior currently implemented by Steel.
     fn handle_portal(&self) {
         self.base().process_portal_cooldown();
+        if !self.base().has_portal_process() {
+            return;
+        }
         let Some(world) = self.level() else {
             return;
         };
@@ -1111,13 +1120,10 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
     fn entity_base_tick(&self) {
         self.base().advance_base_tick_state();
         self.handle_portal();
-        self.base().advance_powder_snow_contact_for_base_tick();
-        self.base().update_was_eye_in_water();
+        self.base().prepare_base_tick_fluid_state();
         self.update_fluid_interaction();
         self.update_swimming();
-        if self
-            .base()
-            .advance_fire_tick(self.fire_immune(), self.is_in_lava())
+        if self.base().advance_fire_tick_lazy(|| self.fire_immune())
             && let Some(world) = self.level()
         {
             self.hurt(
@@ -1126,10 +1132,16 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
                 1.0,
             );
         }
-        self.base().dampen_fall_distance_in_lava();
-        self.check_below_world();
-        self.sync_base_fire_freeze_entity_data();
-        self.set_first_tick(false);
+        let finish = self.base().finish_base_tick_state();
+        let below_world_y = self.base().below_world_y_threshold();
+        if finish.position_y < f64::from(below_world_y) {
+            self.check_below_world();
+        }
+        if let Some(synced_data) = self.synced_data() {
+            let on_fire =
+                finish.has_visual_fire || (finish.remaining_fire_ticks > 0 && !self.fire_immune());
+            synced_data.sync_base_fire_freeze(finish.ticks_frozen, on_fire);
+        }
         // Vanilla checks `this instanceof Leashable` inside `Entity.baseTick`.
         if let Some(mob) = self.as_leashable() {
             mob.tick_leash();
@@ -1846,24 +1858,39 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
 
     /// Shared body of vanilla `Entity.updateSwimming` for player overrides.
     fn default_update_swimming(&self) {
+        let sprinting = self
+            .as_living_entity()
+            .is_some_and(LivingEntity::is_sprinting);
+        let currently_swimming = self.is_swimming();
+        if !sprinting {
+            if currently_swimming && self.level().is_some() {
+                self.set_shared_swimming(false);
+            }
+            return;
+        }
+
         let Some(world) = self.level() else {
             return;
         };
 
-        let block_fluid = get_fluid_state(&world, self.block_position());
+        let block_fluid_is_water = if currently_swimming {
+            false
+        } else {
+            get_fluid_state(&world, self.block_position()).is_water()
+        };
         let swimming = select_swimming_state(
-            self.is_swimming(),
+            currently_swimming,
             SwimmingEnvironment {
-                sprinting: self
-                    .as_living_entity()
-                    .is_some_and(LivingEntity::is_sprinting),
+                sprinting,
                 passenger: self.is_passenger(),
                 in_water: self.is_in_water(),
                 under_water: self.is_under_water(),
-                block_fluid_is_water: block_fluid.is_water(),
+                block_fluid_is_water,
             },
         );
-        self.set_shared_swimming(swimming);
+        if swimming != currently_swimming {
+            self.set_shared_swimming(swimming);
+        }
     }
 
     /// Sets the vanilla sprinting shared flag.
@@ -2048,7 +2075,8 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
 
     /// Returns whether the entity is currently suffocating inside a solid block.
     fn is_in_wall(&self) -> bool {
-        if self.no_physics() {
+        let (no_physics, position, width, eye_height) = self.base().in_wall_snapshot();
+        if no_physics {
             return false;
         }
 
@@ -2056,10 +2084,9 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
             return false;
         };
 
-        let position = self.position();
-        let check_width = f64::from(self.base().dimensions().width * 0.8);
+        let check_width = f64::from(width * 0.8);
         let eye_box = entity_eye_suffocation_box(
-            DVec3::new(position.x, self.get_eye_y(), position.z),
+            DVec3::new(position.x, position.y + f64::from(eye_height), position.z),
             check_width,
         );
 
@@ -2281,7 +2308,7 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
 
     /// Returns whether the entity is on fire on the server.
     fn is_on_fire(&self) -> bool {
-        self.base().is_on_fire(self.fire_immune())
+        self.base().remaining_fire_ticks() > 0 && !self.fire_immune()
     }
 
     /// Returns whether this entity currently renders as visually on fire.
@@ -2361,8 +2388,10 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
             return;
         };
 
-        synced_data.set_base_ticks_frozen(self.ticks_frozen());
-        synced_data.set_base_on_fire_flag(self.is_on_fire() || self.has_visual_fire());
+        let fire_freeze = self.base().fire_freeze_state();
+        let on_fire = fire_freeze.has_visual_fire()
+            || (fire_freeze.remaining_fire_ticks() > 0 && !self.fire_immune());
+        synced_data.sync_base_fire_freeze(fire_freeze.ticks_frozen(), on_fire);
     }
 
     /// Projects all base-owned synchronized fields into generated entity data.
@@ -2445,6 +2474,9 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
     fn update_fluid_interaction(&self) -> bool {
         let was_touching_water = self.base().was_touching_water();
         let contact = self.scan_and_store_fluid_contact(true);
+        if !contact.any_fluid() {
+            return false;
+        }
         let in_water = contact.water_height() > 0.0;
         if in_water {
             self.base().reset_fall_distance_in_water();
@@ -2456,7 +2488,7 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
             self.apply_fluid_current_impulses(&world, contact);
         }
 
-        contact.any_fluid()
+        true
     }
 
     /// Scans current fluid contact and stores it on the entity base.
@@ -2474,21 +2506,17 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
             return contact;
         };
 
+        let (position, eye_y, bounding_box) = self.base().fluid_scan_snapshot();
         let contact = if advance_eye_water_history {
             EntityFluidContact::scan_with_currents(
                 &world,
-                self.position(),
-                self.get_eye_y(),
-                self.bounding_box(),
+                position,
+                eye_y,
+                bounding_box,
                 self.is_pushed_by_fluid(),
             )
         } else {
-            EntityFluidContact::scan(
-                &world,
-                self.position(),
-                self.get_eye_y(),
-                self.bounding_box(),
-            )
+            EntityFluidContact::scan(&world, position, eye_y, bounding_box)
         };
         if advance_eye_water_history {
             self.base().set_fluid_interaction(contact);
@@ -2608,23 +2636,27 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
             return;
         };
 
+        let snapshot = self.base().no_physics_collision_snapshot();
         let collision_world =
             WorldCollisionProvider::for_entity(&world, self.as_entity_event_source());
-        let colliding = collision_world.has_collision_with_context(
-            &self.bounding_box().deflate(NO_PHYSICS_COLLISION_EPSILON),
-            collision_world.entity_collision_context(
-                self.position().y,
-                self.is_descending(),
-                false,
-            ),
+        let colliding = collision_world.has_collision_with_lazy_context(
+            &snapshot.bounding_box.deflate(NO_PHYSICS_COLLISION_EPSILON),
+            || {
+                collision_world.entity_collision_context(
+                    snapshot.position.y,
+                    self.is_descending(),
+                    false,
+                )
+            },
         );
-        self.set_no_physics(colliding);
+        if colliding != snapshot.no_physics {
+            self.set_no_physics(colliding);
+        }
         if colliding {
-            let bounding_box = self.bounding_box();
             self.move_towards_closest_space(
-                self.position().x,
-                f64::midpoint(bounding_box.min_y(), bounding_box.max_y()),
-                self.position().z,
+                snapshot.position.x,
+                f64::midpoint(snapshot.bounding_box.min_y(), snapshot.bounding_box.max_y()),
+                snapshot.position.z,
             );
         }
     }
@@ -3710,6 +3742,12 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
         delta: DVec3,
     ) -> Option<MoveResult> {
         let world = self.level()?;
+        if let Some(fast) =
+            try_fast_stationary_ground_move(self.as_ref(), &world, mover_type, delta)
+        {
+            return Some(fast);
+        }
+
         if self.no_physics() {
             return self.move_without_physics(delta);
         }
@@ -4277,6 +4315,100 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
 
 fn compute_modified_friction(friction: f64, modifier: f64) -> f64 {
     (1.0 - (1.0 - friction) * modifier).clamp(0.0, 1.0)
+}
+
+/// Fast path for grounded entities experiencing pure resting gravity on flat solid terrain.
+fn try_fast_stationary_ground_move<E: Entity + ?Sized>(
+    entity: &E,
+    world: &Arc<World>,
+    mover_type: MoverType,
+    delta: DVec3,
+) -> Option<MoveResult> {
+    if mover_type != MoverType::SelfMovement
+        || delta.x != 0.0
+        || delta.z != 0.0
+        || delta.y > 0.0
+        || delta.y < -0.15
+    {
+        return None;
+    }
+    let (pos, bbox) = entity.base().stationary_ground_move_snapshot()?;
+    let floor_y = pos.y.floor();
+    if (pos.y - floor_y).abs() >= 1.0e-4 {
+        return None;
+    }
+
+    let by = floor_y as i32 - 1;
+    let x_start = (bbox.min_x() + 1.0e-4).floor() as i32;
+    let x_end = (bbox.max_x() - 1.0e-4).floor() as i32;
+    let z_start = (bbox.min_z() + 1.0e-4).floor() as i32;
+    let z_end = (bbox.max_z() - 1.0e-4).floor() as i32;
+    let mut chunk_cache = LocalFullChunkHolderCache::new();
+    for block_x in x_start..=x_end {
+        for block_z in z_start..=z_end {
+            let state = world.get_block_state_with_local_holder_cache(
+                BlockPos::new(block_x, by, block_z),
+                &mut chunk_cache,
+            );
+            if !is_simple_solid_floor_block(state) {
+                return None;
+            }
+        }
+    }
+
+    let feet_pos = BlockPos::new(pos.x.floor() as i32, by + 1, pos.z.floor() as i32);
+    let head_pos = BlockPos::new(feet_pos.x(), by + 2, feet_pos.z());
+    if !world
+        .get_block_state_with_local_holder_cache(feet_pos, &mut chunk_cache)
+        .is_air()
+        || !world
+            .get_block_state_with_local_holder_cache(head_pos, &mut chunk_cache)
+            .is_air()
+    {
+        return None;
+    }
+
+    if entity.can_simulate_movement() {
+        let vel = entity.velocity();
+        if vel.y != 0.0 {
+            entity.set_velocity(DVec3::new(vel.x, 0.0, vel.z));
+        }
+    }
+    Some(MoveResult {
+        final_position: pos,
+        actual_movement: DVec3::ZERO,
+        on_ground: true,
+        horizontal_collision: false,
+        vertical_collision: true,
+        x_collision: false,
+        z_collision: false,
+        final_aabb: bbox,
+    })
+}
+
+/// Whitelist of ordinary full-cube terrain blocks with default landing/standing behavior.
+#[inline]
+fn is_simple_solid_floor_block(state: BlockStateId) -> bool {
+    let block = state.get_block();
+    block == &vanilla_blocks::GRASS_BLOCK
+        || block == &vanilla_blocks::DIRT
+        || block == &vanilla_blocks::STONE
+        || block == &vanilla_blocks::DEEPSLATE
+        || block == &vanilla_blocks::COBBLESTONE
+        || block == &vanilla_blocks::SAND
+        || block == &vanilla_blocks::RED_SAND
+        || block == &vanilla_blocks::GRAVEL
+        || block == &vanilla_blocks::BEDROCK
+        || block == &vanilla_blocks::COARSE_DIRT
+        || block == &vanilla_blocks::PODZOL
+        || block == &vanilla_blocks::MYCELIUM
+        || block == &vanilla_blocks::NETHERRACK
+        || block == &vanilla_blocks::END_STONE
+        || block == &vanilla_blocks::SANDSTONE
+        || block == &vanilla_blocks::OAK_PLANKS
+        || block == &vanilla_blocks::SPRUCE_PLANKS
+        || block == &vanilla_blocks::BIRCH_PLANKS
+        || block == &vanilla_blocks::STONE_BRICKS
 }
 
 /// Repositions a direct passenger from the vehicle's attachment point.

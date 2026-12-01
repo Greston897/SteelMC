@@ -30,6 +30,9 @@ pub(crate) struct LightWorkWindowReservation {
 }
 
 impl LightWorkWindowGate {
+    /// Maximum Chebyshev center separation at which two 5x5 light work windows overlap.
+    pub(crate) const CONFLICT_RADIUS: i32 = LIGHT_WORK_CENTER_EXCLUSION_RADIUS;
+
     /// Creates an empty light work gate.
     #[must_use]
     pub(crate) fn new() -> Self {
@@ -73,7 +76,7 @@ impl LightWorkWindowGate {
         })
     }
 
-    const fn windows_overlap(left: ChunkPos, right: ChunkPos) -> bool {
+    pub(crate) const fn windows_overlap(left: ChunkPos, right: ChunkPos) -> bool {
         let dx = left.0.x.abs_diff(right.0.x);
         let dz = left.0.y.abs_diff(right.0.y);
         dx <= LIGHT_WORK_CENTER_EXCLUSION_RADIUS as u32

@@ -1,6 +1,6 @@
 //! `ChunkHolder` manages chunk state and asynchronous generation tasks.
 use futures::Future;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::fmt::Debug;
 use std::mem;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
@@ -173,6 +173,8 @@ pub struct ChunkHolder {
     height: i32,
     /// Whether any sections have pending block changes.
     has_changed_sections: AtomicBool,
+    /// Whether any sections have pending light changes.
+    has_changed_light_sections: AtomicBool,
     /// Whether this holder is already queued for the next broadcast flush.
     queued_for_broadcast: AtomicBool,
     /// Monotonic revision for client-visible chunk packet content.
@@ -322,6 +324,7 @@ impl ChunkHolder {
             min_y,
             height,
             has_changed_sections: AtomicBool::new(false),
+            has_changed_light_sections: AtomicBool::new(false),
             queued_for_broadcast: AtomicBool::new(false),
             packet_content_revision: AtomicU64::new(0),
             ticking_readiness: AtomicU64::new(0),
@@ -423,10 +426,15 @@ impl ChunkHolder {
 
         let inserted = {
             let mut guard = self.changed_light_sections.lock();
-            match layer {
+            let inserted = match layer {
                 LightLayer::Sky => guard.sky.insert(section_pos),
                 LightLayer::Block => guard.block.insert(section_pos),
+            };
+            if inserted {
+                self.has_changed_light_sections
+                    .store(true, Ordering::Release);
             }
+            inserted
         };
 
         if !inserted {
@@ -486,10 +494,18 @@ impl ChunkHolder {
 
     /// Takes all pending light-section changes.
     pub fn take_changed_light_sections(&self) -> ChangedLightSections {
+        if !self
+            .has_changed_light_sections
+            .swap(false, Ordering::AcqRel)
+        {
+            return ChangedLightSections::default();
+        }
         let mut guard = self.changed_light_sections.lock();
+        let sky = mem::take(&mut guard.sky);
+        let block = mem::take(&mut guard.block);
         ChangedLightSections {
-            sky: guard.sky.drain().collect(),
-            block: guard.block.drain().collect(),
+            sky: sky.into_iter().collect(),
+            block: block.into_iter().collect(),
         }
     }
 
@@ -600,6 +616,56 @@ impl ChunkHolder {
     #[inline]
     pub(crate) fn reschedule_chunk_task_b(&self, status: ChunkStatus, chunk_map: &Arc<ChunkMap>) {
         let new_task = chunk_map.schedule_generation_task_b(status, self.pos);
+        self.install_generation_task(status, new_task);
+        chunk_map.notify_generation_refill();
+    }
+
+    /// Schedules generation using a batch-local holder cache and appends any new task to
+    /// `pending_out` so the caller can enqueue the whole batch in one lock and notify refill once.
+    pub(crate) fn schedule_chunk_generation_task_batched(
+        &self,
+        status: ChunkStatus,
+        chunk_map: &Arc<ChunkMap>,
+        holder_cache: &mut FxHashMap<ChunkPos, Arc<ChunkHolder>>,
+        pending_out: &mut Vec<Arc<ChunkGenerationTask>>,
+    ) -> bool {
+        if self.is_status_disallowed(status) {
+            return false;
+        }
+
+        if self.try_chunk(status).is_some() {
+            return false;
+        }
+
+        let status_index = status.get_index() as u8;
+        let current_target = self.generation_task_target.load(Ordering::Acquire);
+        if current_target != STATUS_NONE && status_index <= current_target {
+            return false;
+        }
+
+        let task = self.generation_task.lock();
+        if task
+            .as_ref()
+            .is_some_and(|task| status <= task.target_status)
+        {
+            return false;
+        }
+        drop(task);
+
+        let new_task = Arc::new(ChunkGenerationTask::new_with_holder_cache(
+            self.pos,
+            status,
+            Arc::clone(chunk_map),
+            Arc::clone(&chunk_map.generation_pool),
+            chunk_map.cancel_token.child_token(),
+            holder_cache,
+        ));
+        self.install_generation_task(status, Arc::clone(&new_task));
+        pending_out.push(new_task);
+        true
+    }
+
+    fn install_generation_task(&self, status: ChunkStatus, new_task: Arc<ChunkGenerationTask>) {
         let mut old_task_guard = self.generation_task.lock();
 
         let old_task = old_task_guard.replace(new_task);
@@ -610,8 +676,6 @@ impl ChunkHolder {
         if let Some(old_task) = old_task {
             old_task.cancel();
         }
-
-        chunk_map.notify_generation_refill();
     }
 
     /// Gets access to the chunk if it has reached the given status.

@@ -17,7 +17,10 @@ pub use persistence::{EntityBaseLoad, EntityBaseSaveData};
 pub use relationships::PendingWorldChangeToken;
 use relationships::{EntityLifecycleState, EntityRelationshipState};
 
-use std::sync::{Arc, Weak};
+use std::sync::{
+    Arc, Weak,
+    atomic::{AtomicBool, AtomicI32, Ordering},
+};
 
 use glam::DVec3;
 use simdnbt::owned::NbtCompound;
@@ -243,9 +246,45 @@ pub struct EntityBaseState {
     fall_distance: f64,
     stuck_speed_multiplier: DVec3,
     no_physics: bool,
-    needs_velocity_sync: bool,
-    hurt_marked: bool,
     requires_precise_position: bool,
+}
+
+/// Snapshot of movement fields read together by the entity tracker.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct EntityMovementSyncSnapshot {
+    pub(crate) position: DVec3,
+    pub(crate) velocity: DVec3,
+    pub(crate) rotation: (f32, f32),
+    pub(crate) on_ground: bool,
+    pub(crate) vertical_collision: bool,
+    pub(crate) horizontal_collision: bool,
+    pub(crate) requires_precise_position: bool,
+}
+
+/// Snapshot of fire/freeze and vertical position produced at the end of `entity_base_tick`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct BaseTickFinishSnapshot {
+    pub(crate) position_y: f64,
+    pub(crate) ticks_frozen: i32,
+    pub(crate) remaining_fire_ticks: i32,
+    pub(crate) has_visual_fire: bool,
+}
+
+/// Snapshot of item movement state captured once at the start of `ItemEntity::tick`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ItemTickStartSnapshot {
+    pub(crate) old_position: DVec3,
+    pub(crate) old_velocity: DVec3,
+    pub(crate) old_on_ground: bool,
+    pub(crate) fluid_contact: EntityFluidContact,
+}
+
+/// Snapshot of collision state captured once by `update_no_physics_from_current_collision`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct NoPhysicsCollisionSnapshot {
+    pub(crate) bounding_box: WorldAabb,
+    pub(crate) position: DVec3,
+    pub(crate) no_physics: bool,
 }
 
 impl EntityBaseState {
@@ -278,8 +317,6 @@ impl EntityBaseState {
             fall_distance: 0.0,
             stuck_speed_multiplier: DVec3::ZERO,
             no_physics: false,
-            needs_velocity_sync: false,
-            hurt_marked: false,
             requires_precise_position: false,
         }
     }
@@ -413,6 +450,28 @@ pub struct EntityBase {
     portal_process: SyncMutex<Option<PortalProcessor>>,
     /// Callback for entity lifecycle events.
     level_callback: SyncMutex<Arc<dyn EntityLevelCallback>>,
+    /// Lock-free mirror of `lifecycle.removal_reason.is_some()`.
+    is_removed: AtomicBool,
+    /// Lock-free mirror of `lifecycle.pending_world_change.is_some()`.
+    has_pending_world_change: AtomicBool,
+    /// Lock-free mirror of `save_data.portal_cooldown > 0`.
+    portal_cooldown_active: AtomicBool,
+    /// Lock-free mirror of `portal_process.is_some()`.
+    has_portal_process: AtomicBool,
+    /// Lock-free mirror of `relationships.boarding_cooldown > 0`.
+    boarding_cooldown_active: AtomicBool,
+    /// Lock-free mirror indicating `!relationships.passengers.is_empty()`.
+    has_passengers: AtomicBool,
+    /// Lock-free mirror indicating `relationships.vehicle.is_some()`.
+    has_vehicle: AtomicBool,
+    /// Lock-free velocity sync flag.
+    needs_velocity_sync: AtomicBool,
+    /// Lock-free hurt-marked motion sync flag.
+    hurt_marked: AtomicBool,
+    /// Cached `world.get_min_y() - 64` threshold (`i32::MAX` when no world is bound yet).
+    below_world_y: AtomicI32,
+    /// True when the entity was skipped by smart activation (EAR) on the last world tick.
+    ear_sleeping: Arc<AtomicBool>,
 }
 
 impl EntityBase {
@@ -461,6 +520,9 @@ impl EntityBase {
         state: EntityBaseState,
         world: Weak<World>,
     ) -> Self {
+        let below_world_y = world
+            .upgrade()
+            .map_or(i32::MAX, |world| world.get_min_y() - 64);
         Self {
             damage_history: DamageHistoryBinding::default(),
             generation: EntityGeneration::next(),
@@ -474,6 +536,17 @@ impl EntityBase {
             relationships: SyncMutex::new(EntityRelationshipState::default()),
             portal_process: SyncMutex::new(None),
             level_callback: SyncMutex::new(Arc::new(NullEntityCallback)),
+            is_removed: AtomicBool::new(false),
+            has_pending_world_change: AtomicBool::new(false),
+            portal_cooldown_active: AtomicBool::new(false),
+            has_portal_process: AtomicBool::new(false),
+            boarding_cooldown_active: AtomicBool::new(false),
+            has_passengers: AtomicBool::new(false),
+            has_vehicle: AtomicBool::new(false),
+            needs_velocity_sync: AtomicBool::new(false),
+            hurt_marked: AtomicBool::new(false),
+            below_world_y: AtomicI32::new(below_world_y),
+            ear_sleeping: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -533,6 +606,57 @@ impl EntityBase {
     #[inline]
     pub fn known_speed(&self) -> DVec3 {
         self.state.lock().last_known_speed
+    }
+
+    /// Records whether this entity was skipped by smart proximity activation (EAR).
+    #[inline]
+    pub fn set_ear_sleeping(&self, sleeping: bool) {
+        if self.ear_sleeping.load(Ordering::Relaxed) != sleeping {
+            self.ear_sleeping.store(sleeping, Ordering::Relaxed);
+        }
+    }
+
+    /// Returns whether this entity was skipped by smart proximity activation on the last tick.
+    #[inline]
+    #[must_use]
+    pub fn is_ear_sleeping(&self) -> bool {
+        self.ear_sleeping.load(Ordering::Relaxed)
+    }
+
+    /// Returns a shared handle to the lock-free EAR sleeping flag for the entity tracker.
+    #[inline]
+    #[must_use]
+    pub(crate) fn ear_sleeping_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.ear_sleeping)
+    }
+
+    /// Returns `(position, bounding_box)` when the entity is resting on solid ground
+    /// with zero fall distance, zero stuck-speed multiplier, and active physics.
+    #[inline]
+    #[must_use]
+    pub fn stationary_ground_move_snapshot(&self) -> Option<(DVec3, WorldAabb)> {
+        let state = self.state.lock();
+        if state.no_physics
+            || !state.movement_flags.on_ground()
+            || state.fall_distance != 0.0
+            || state.stuck_speed_multiplier.length_squared() > STUCK_SPEED_MULTIPLIER_EPSILON
+        {
+            return None;
+        }
+        Some((state.position, state.bounding_box))
+    }
+
+    /// Reads `(no_physics, position, width, eye_height)` under one state lock for `is_in_wall`.
+    #[inline]
+    #[must_use]
+    pub fn in_wall_snapshot(&self) -> (bool, DVec3, f32, f32) {
+        let state = self.state.lock();
+        (
+            state.no_physics,
+            state.position,
+            state.dimensions.width,
+            state.dimensions.eye_height,
+        )
     }
 
     /// Returns the number of ticks this entity has existed for.
@@ -638,7 +762,10 @@ impl EntityBase {
 
     /// Replaces shared vanilla save data.
     pub fn replace_save_data(&self, save_data: EntityBaseSaveData) {
+        let cooldown_active = save_data.portal_cooldown > 0;
         *self.save_data.lock() = save_data;
+        self.portal_cooldown_active
+            .store(cooldown_active, Ordering::Release);
     }
 
     /// Returns vanilla `Entity.getInBlockState`, cached until base tick or block-position change.
@@ -751,12 +878,21 @@ impl EntityBase {
     /// Returns whether the entity is on vanilla portal cooldown.
     #[inline]
     pub fn is_on_portal_cooldown(&self) -> bool {
-        self.portal_cooldown() > 0
+        self.portal_cooldown_active.load(Ordering::Acquire)
+    }
+
+    /// Returns whether the entity currently has an active vanilla portal process.
+    #[inline]
+    pub fn has_portal_process(&self) -> bool {
+        self.has_portal_process.load(Ordering::Acquire)
     }
 
     /// Returns the active vanilla portal process, if the entity is charging a portal.
     #[inline]
     pub fn portal_process(&self) -> Option<PortalProcessor> {
+        if !self.has_portal_process.load(Ordering::Acquire) {
+            return None;
+        }
         *self.portal_process.lock()
     }
 
@@ -810,13 +946,115 @@ impl EntityBase {
     /// syncing to clients.
     #[inline]
     pub fn needs_velocity_sync(&self) -> bool {
-        self.state.lock().needs_velocity_sync
+        self.needs_velocity_sync.load(Ordering::Acquire)
     }
 
     /// Returns true when vanilla hurt-marked velocity sync is pending.
     #[inline]
     pub fn hurt_marked(&self) -> bool {
-        self.state.lock().hurt_marked
+        self.hurt_marked.load(Ordering::Acquire)
+    }
+
+    /// Returns a lock-free hint indicating whether this entity currently has passengers.
+    #[inline]
+    pub fn has_passengers(&self) -> bool {
+        self.has_passengers.load(Ordering::Acquire)
+    }
+
+    /// Captures all `EntityBaseState` fields needed by `EntityTracker` in a single lock.
+    #[inline]
+    pub(crate) fn movement_sync_snapshot(&self) -> EntityMovementSyncSnapshot {
+        let state = self.state.lock();
+        EntityMovementSyncSnapshot {
+            position: state.position,
+            velocity: state.velocity,
+            rotation: state.rotation,
+            on_ground: state.movement_flags.on_ground(),
+            vertical_collision: state.movement_flags.vertical_collision(),
+            horizontal_collision: state.movement_flags.horizontal_collision(),
+            requires_precise_position: state.requires_precise_position,
+        }
+    }
+
+    /// Captures position, eye Y, and bounding box for fluid contact scanning in a single lock.
+    #[inline]
+    pub(crate) fn fluid_scan_snapshot(&self) -> (DVec3, f64, WorldAabb) {
+        let state = self.state.lock();
+        (
+            state.position,
+            state.position.y + f64::from(state.dimensions.eye_height),
+            state.bounding_box,
+        )
+    }
+
+    /// Captures `(remaining_fire_ticks, is_freezing)` in a single lock.
+    #[inline]
+    pub(crate) fn fire_freeze_snapshot(&self) -> (i32, bool) {
+        let state = self.state.lock();
+        (
+            state.fire_freeze.remaining_fire_ticks(),
+            state.fire_freeze.is_freezing(),
+        )
+    }
+
+    /// Captures `(position, on_ground, was_touching_water, velocity_len_sq, tick_count)`
+    /// under one lock for proximity activation (EAR/DAB) classification.
+    #[inline]
+    pub(crate) fn activation_snapshot(&self) -> (DVec3, bool, bool, f64, i32) {
+        let state = self.state.lock();
+        (
+            state.position,
+            state.movement_flags.on_ground(),
+            state.was_touching_water,
+            state.velocity.length_squared(),
+            state.tick_count,
+        )
+    }
+
+    /// Captures collision state for `update_no_physics_from_current_collision` in one lock.
+    #[inline]
+    pub(crate) fn no_physics_collision_snapshot(&self) -> NoPhysicsCollisionSnapshot {
+        let state = self.state.lock();
+        NoPhysicsCollisionSnapshot {
+            bounding_box: state.bounding_box,
+            position: state.position,
+            no_physics: state.no_physics,
+        }
+    }
+
+    /// Snapshots movement and fluid state and updates `old_position = position` in one lock.
+    pub(crate) fn begin_item_tick_movement(&self) -> ItemTickStartSnapshot {
+        let mut state = self.state.lock();
+        state.old_position = state.position;
+        ItemTickStartSnapshot {
+            old_position: state.position,
+            old_velocity: state.velocity,
+            old_on_ground: state.movement_flags.on_ground(),
+            fluid_contact: state.fluid_contact,
+        }
+    }
+
+    /// Returns `(velocity, on_ground, tick_count)` in a single lock.
+    #[inline]
+    pub(crate) fn item_movement_gate_snapshot(&self) -> (DVec3, bool, i32) {
+        let state = self.state.lock();
+        (
+            state.velocity,
+            state.movement_flags.on_ground(),
+            state.tick_count,
+        )
+    }
+
+    /// Returns `(position, velocity, on_ground, tick_count)` in a single lock.
+    #[inline]
+    pub(crate) fn item_post_move_snapshot(&self) -> (DVec3, DVec3, bool, i32) {
+        let state = self.state.lock();
+        (
+            state.position,
+            state.velocity,
+            state.movement_flags.on_ground(),
+            state.tick_count,
+        )
     }
 
     /// Returns true when tracker movement sync must send a full position packet.
@@ -840,17 +1078,41 @@ impl EntityBase {
 
     /// Gets the vehicle this entity is riding, if it is still loaded.
     pub fn vehicle(&self) -> Option<SharedEntity> {
-        self.relationships.lock().vehicle()
+        if !self.has_vehicle.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut relationships = self.relationships.lock();
+        let vehicle = relationships.vehicle();
+        if vehicle.is_none() {
+            self.has_vehicle.store(false, Ordering::Release);
+        }
+        vehicle
     }
 
     /// Gets this entity's direct passengers, pruning stale weak references.
     pub fn passengers(&self) -> Vec<SharedEntity> {
-        self.relationships.lock().passengers()
+        if !self.has_passengers.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        let mut relationships = self.relationships.lock();
+        let passengers = relationships.passengers();
+        if passengers.is_empty() {
+            self.has_passengers.store(false, Ordering::Release);
+        }
+        passengers
     }
 
     /// Gets this entity's first direct passenger, if present.
     pub fn first_passenger(&self) -> Option<SharedEntity> {
-        self.relationships.lock().first_passenger()
+        if !self.has_passengers.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut relationships = self.relationships.lock();
+        let first = relationships.first_passenger();
+        if first.is_none() {
+            self.has_passengers.store(false, Ordering::Release);
+        }
+        first
     }
 
     /// Returns true when this entity has at least one direct passenger.
@@ -860,17 +1122,32 @@ impl EntityBase {
 
     /// Returns true when the entity ID is a direct passenger.
     pub fn has_passenger_id(&self, passenger_id: i32) -> bool {
+        if !self.has_passengers.load(Ordering::Acquire) {
+            return false;
+        }
         self.relationships.lock().has_passenger_id(passenger_id)
     }
 
     /// Returns the vanilla boarding cooldown in ticks.
     pub fn boarding_cooldown(&self) -> i32 {
+        if !self.boarding_cooldown_active.load(Ordering::Acquire) {
+            return 0;
+        }
         self.relationships.lock().boarding_cooldown
     }
 
     /// Removes a direct passenger by entity ID.
     pub(crate) fn remove_passenger_id(&self, passenger_id: i32) -> bool {
-        self.relationships.lock().remove_passenger_id(passenger_id)
+        if !self.has_passengers.load(Ordering::Acquire) {
+            return false;
+        }
+        let mut relationships = self.relationships.lock();
+        let removed = relationships.remove_passenger_id(passenger_id);
+        if relationships.passengers.is_empty() {
+            self.has_passengers.store(false, Ordering::Release);
+            self.ear_sleeping.store(false, Ordering::Release);
+        }
+        removed
     }
 
     /// Stops riding the current vehicle, if any.
@@ -896,6 +1173,7 @@ impl EntityBase {
         }
 
         passenger.base().relationships.lock().vehicle = Some(Arc::downgrade(vehicle));
+        passenger.base().has_vehicle.store(true, Ordering::Release);
         let passenger_ref = Arc::downgrade(passenger);
         let mut vehicle_relationships = vehicle.base().relationships.lock();
         let first_passenger_is_player = vehicle_relationships
@@ -906,24 +1184,36 @@ impl EntityBase {
         } else {
             vehicle_relationships.passengers.push(passenger_ref);
         }
+        vehicle.base().has_passengers.store(true, Ordering::Release);
+        vehicle.base().ear_sleeping.store(false, Ordering::Release);
     }
 
     /// Sets the vanilla boarding cooldown in ticks.
     pub(crate) fn set_boarding_cooldown(&self, boarding_cooldown: i32) {
         self.relationships.lock().boarding_cooldown = boarding_cooldown;
+        self.boarding_cooldown_active
+            .store(boarding_cooldown > 0, Ordering::Release);
     }
 
     /// Advances the base-tick movement and relationship state Steel currently implements.
     pub fn advance_base_tick_state(&self) {
-        self.clear_in_block_state_for_base_tick();
-        self.set_old_rotation_to_current();
-        self.compute_known_speed();
+        {
+            let mut state = self.state.lock();
+            state.in_block_state = None;
+            state.old_rotation = state.rotation;
+            let previous_position = state.last_known_position.unwrap_or(state.position);
+            state.last_known_speed = state.position - previous_position;
+            state.last_known_position = Some(state.position);
+        }
         self.decrement_boarding_cooldown();
     }
 
-    /// Clears vanilla `inBlockState` at the start of base tick.
-    fn clear_in_block_state_for_base_tick(&self) {
-        self.state.lock().in_block_state = None;
+    /// Advances powder-snow contact and eye-in-water history under a single state lock.
+    pub(crate) fn prepare_base_tick_fluid_state(&self) {
+        let mut state = self.state.lock();
+        state.fire_freeze.was_in_powder_snow = state.fire_freeze.is_in_powder_snow;
+        state.fire_freeze.is_in_powder_snow = false;
+        state.was_eye_in_water = state.fluid_contact.eye_in_water();
     }
 
     /// Computes vanilla `lastKnownSpeed` from the previous base-tick position.
@@ -938,23 +1228,46 @@ impl EntityBase {
     }
 
     fn decrement_boarding_cooldown(&self) {
+        if !self.boarding_cooldown_active.load(Ordering::Acquire) {
+            return;
+        }
         let mut relationships = self.relationships.lock();
         if relationships.boarding_cooldown > 0 {
             relationships.boarding_cooldown -= 1;
+        }
+        if relationships.boarding_cooldown <= 0 {
+            self.boarding_cooldown_active
+                .store(false, Ordering::Release);
         }
     }
 
     /// Advances vanilla portal cooldown by one server tick.
     pub fn process_portal_cooldown(&self) {
+        if !self.portal_cooldown_active.load(Ordering::Acquire) {
+            return;
+        }
         let mut save_data = self.save_data.lock();
         if save_data.portal_cooldown > 0 {
             save_data.portal_cooldown -= 1;
+        }
+        if save_data.portal_cooldown <= 0 {
+            self.portal_cooldown_active.store(false, Ordering::Release);
         }
     }
 
     /// Updates the world reference used by this entity.
     pub(crate) fn set_world(&self, world: Weak<World>) {
+        let below_world_y = world
+            .upgrade()
+            .map_or(i32::MAX, |world| world.get_min_y() - 64);
         *self.world.lock() = world;
+        self.below_world_y.store(below_world_y, Ordering::Release);
+    }
+
+    /// Returns the cached `world.get_min_y() - 64` threshold (`i32::MAX` if unbound).
+    #[inline]
+    pub(crate) fn below_world_y_threshold(&self) -> i32 {
+        self.below_world_y.load(Ordering::Acquire)
     }
 
     /// Marks this entity as waiting for a prepared world change.
@@ -965,6 +1278,7 @@ impl EntityBase {
         }
         let token = lifecycle.next_world_change_token();
         lifecycle.pending_world_change = Some(token);
+        self.has_pending_world_change.store(true, Ordering::Release);
         Some(token)
     }
 
@@ -981,6 +1295,7 @@ impl EntityBase {
         }
         let token = lifecycle.next_world_change_token();
         lifecycle.pending_world_change = Some(token);
+        self.has_pending_world_change.store(true, Ordering::Release);
         Some(token)
     }
 
@@ -991,30 +1306,36 @@ impl EntityBase {
             return false;
         }
         lifecycle.pending_world_change = None;
+        self.has_pending_world_change
+            .store(false, Ordering::Release);
         true
     }
 
     /// Returns true while this entity is waiting for a prepared world change.
     #[inline]
     pub fn is_world_change_pending(&self) -> bool {
-        self.lifecycle.lock().pending_world_change.is_some()
+        self.has_pending_world_change.load(Ordering::Acquire)
     }
 
     /// Returns true if the given world-change token is still pending.
     #[inline]
     pub fn is_world_change_token_pending(&self, token: PendingWorldChangeToken) -> bool {
-        self.lifecycle.lock().pending_world_change == Some(token)
+        self.has_pending_world_change.load(Ordering::Acquire)
+            && self.lifecycle.lock().pending_world_change == Some(token)
     }
 
     /// Returns true if the entity has been marked for removal.
     #[inline]
     pub fn is_removed(&self) -> bool {
-        self.lifecycle.lock().removal_reason.is_some()
+        self.is_removed.load(Ordering::Acquire)
     }
 
     /// Returns the reason this entity was removed, if it has been removed.
     #[inline]
     pub fn removal_reason(&self) -> Option<RemovalReason> {
+        if !self.is_removed.load(Ordering::Acquire) {
+            return None;
+        }
         self.lifecycle.lock().removal_reason
     }
 
@@ -1029,6 +1350,10 @@ impl EntityBase {
             } else {
                 lifecycle.removal_reason = Some(reason);
                 lifecycle.pending_world_change = None;
+                self.is_removed.store(true, Ordering::Release);
+                self.ear_sleeping.store(false, Ordering::Release);
+                self.has_pending_world_change
+                    .store(false, Ordering::Release);
                 (
                     Some(self.level_callback.lock().clone()),
                     self.damage_history.release_on_removal(),
@@ -1052,10 +1377,14 @@ impl EntityBase {
     }
 
     fn stop_riding_relationship(&self) {
+        if !self.has_vehicle.load(Ordering::Acquire) {
+            return;
+        }
         let vehicle = {
             let mut relationships = self.relationships.lock();
             let vehicle = relationships.vehicle();
             relationships.vehicle = None;
+            self.has_vehicle.store(false, Ordering::Release);
             vehicle
         };
 
@@ -1066,10 +1395,15 @@ impl EntityBase {
     }
 
     fn eject_passenger_relationships(&self) {
+        if !self.has_passengers.load(Ordering::Acquire) {
+            return;
+        }
         let passengers = {
             let mut relationships = self.relationships.lock();
             let passengers = relationships.passengers();
             relationships.passengers.clear();
+            self.has_passengers.store(false, Ordering::Release);
+            self.ear_sleeping.store(false, Ordering::Release);
             passengers
         };
 
@@ -1081,9 +1415,13 @@ impl EntityBase {
     }
 
     fn clear_vehicle_if(&self, vehicle_id: i32) -> bool {
+        if !self.has_vehicle.load(Ordering::Acquire) {
+            return false;
+        }
         {
             let mut relationships = self.relationships.lock();
             let Some(vehicle) = relationships.vehicle() else {
+                self.has_vehicle.store(false, Ordering::Release);
                 return false;
             };
             if vehicle.id() != vehicle_id {
@@ -1100,12 +1438,14 @@ impl EntityBase {
 
         let mut relationships = self.relationships.lock();
         let Some(vehicle) = relationships.vehicle() else {
+            self.has_vehicle.store(false, Ordering::Release);
             return false;
         };
         if vehicle.id() != vehicle_id {
             return false;
         }
         relationships.vehicle = None;
+        self.has_vehicle.store(false, Ordering::Release);
         true
     }
 
@@ -1118,6 +1458,9 @@ impl EntityBase {
         let was_removed = lifecycle.removal_reason.is_some();
         lifecycle.removal_reason = None;
         lifecycle.pending_world_change = None;
+        self.is_removed.store(false, Ordering::Release);
+        self.has_pending_world_change
+            .store(false, Ordering::Release);
         self.damage_history.clear_removed();
         was_removed
     }
@@ -1157,7 +1500,7 @@ impl EntityBase {
 
     fn set_position_local_unchecked(&self, pos: DVec3) {
         require_finite_position(pos, "position");
-        {
+        let moved = {
             let mut state = self.state.lock();
             let old = state.position;
             state.position = pos;
@@ -1167,6 +1510,10 @@ impl EntityBase {
             {
                 state.in_block_state = None;
             }
+            old != pos
+        };
+        if moved {
+            self.set_ear_sleeping(false);
         }
     }
 
@@ -1242,14 +1589,33 @@ impl EntityBase {
 
     /// Sets pose and dimensions, then rebuilds the default position-centered box.
     pub fn set_pose_and_dimensions(&self, pose: EntityPose, dimensions: EntityDimensions) {
+        let _ = self.set_pose_and_dimensions_if_changed(pose, dimensions);
+    }
+
+    /// Sets pose and dimensions only when either value or the derived bounding box changed.
+    ///
+    /// Returns `true` if the state changed and the bounding-box callback was notified.
+    pub fn set_pose_and_dimensions_if_changed(
+        &self,
+        pose: EntityPose,
+        dimensions: EntityDimensions,
+    ) -> bool {
         let bounding_box = {
             let mut state = self.state.lock();
+            let expected_box = EntityBaseState::make_bounding_box(state.position, dimensions);
+            if state.pose == pose
+                && state.dimensions == dimensions
+                && state.bounding_box == expected_box
+            {
+                return false;
+            }
             state.pose = pose;
             state.dimensions = dimensions;
-            state.bounding_box = EntityBaseState::make_bounding_box(state.position, dimensions);
+            state.bounding_box = expected_box;
             state.bounding_box
         };
         self.notify_bounding_box_changed(bounding_box);
+        true
     }
 
     fn notify_bounding_box_changed(&self, bounding_box: WorldAabb) {
@@ -1261,6 +1627,9 @@ impl EntityBase {
     pub fn set_velocity(&self, velocity: DVec3) {
         if velocity.is_finite() {
             self.state.lock().velocity = velocity;
+            if velocity.length_squared() > 0.0025 {
+                self.set_ear_sleeping(false);
+            }
         }
     }
 
@@ -1272,14 +1641,17 @@ impl EntityBase {
             return;
         }
 
-        let mut state = self.state.lock();
-        let velocity = state.velocity + impulse;
+        {
+            let mut state = self.state.lock();
+            let velocity = state.velocity + impulse;
 
-        if velocity.is_finite() {
-            state.velocity = velocity;
+            if velocity.is_finite() {
+                state.velocity = velocity;
+            }
         }
 
-        state.needs_velocity_sync = true;
+        self.needs_velocity_sync.store(true, Ordering::Release);
+        self.ear_sleeping.store(false, Ordering::Release);
     }
 
     /// Advances this entity's tick counter by one.
@@ -1352,6 +1724,8 @@ impl EntityBase {
     /// Sets the vanilla portal cooldown in ticks.
     pub fn set_portal_cooldown(&self, portal_cooldown: i32) {
         self.save_data.lock().portal_cooldown = portal_cooldown;
+        self.portal_cooldown_active
+            .store(portal_cooldown > 0, Ordering::Release);
     }
 
     /// Marks this entity as inside a vanilla portal during the current tick.
@@ -1365,6 +1739,7 @@ impl EntityBase {
                 *portal_process = Some(PortalProcessor::new(portal, entry_position));
             }
         }
+        self.has_portal_process.store(true, Ordering::Release);
     }
 
     /// Advances the active vanilla portal process, if one exists.
@@ -1373,6 +1748,9 @@ impl EntityBase {
         allowed_to_teleport: bool,
         transition_time: i32,
     ) -> Option<PortalProcessResult> {
+        if !self.has_portal_process.load(Ordering::Acquire) {
+            return None;
+        }
         self.portal_process.lock().as_mut().map(|process| {
             process.process_portal_teleportation(allowed_to_teleport, transition_time)
         })
@@ -1380,12 +1758,16 @@ impl EntityBase {
 
     /// Replaces active portal timing state during vanilla player restoration.
     pub(crate) fn set_portal_process(&self, portal_process: Option<PortalProcessor>) {
+        let has_process = portal_process.is_some();
         *self.portal_process.lock() = portal_process;
+        self.has_portal_process
+            .store(has_process, Ordering::Release);
     }
 
     /// Clears the active vanilla portal process.
     pub fn clear_portal_process(&self) {
         *self.portal_process.lock() = None;
+        self.has_portal_process.store(false, Ordering::Release);
     }
 
     /// Sets whether this entity ignores gravity.
@@ -1435,22 +1817,24 @@ impl EntityBase {
 
     /// Marks this entity's velocity as needing to be synced to clients.
     pub fn mark_velocity_sync(&self) {
-        self.state.lock().needs_velocity_sync = true;
+        self.needs_velocity_sync.store(true, Ordering::Release);
+        self.ear_sleeping.store(false, Ordering::Release);
     }
 
     /// Clears the vanilla velocity sync marker after send processing.
     pub fn clear_velocity_sync(&self) {
-        self.state.lock().needs_velocity_sync = false;
+        self.needs_velocity_sync.store(false, Ordering::Release);
     }
 
     /// Marks this entity as hurt for vanilla self-inclusive motion sync.
     pub fn mark_hurt(&self) {
-        self.state.lock().hurt_marked = true;
+        self.hurt_marked.store(true, Ordering::Release);
+        self.ear_sleeping.store(false, Ordering::Release);
     }
 
     /// Clears the vanilla hurt-marked motion sync flag.
     pub fn clear_hurt_mark(&self) {
-        self.state.lock().hurt_marked = false;
+        self.hurt_marked.store(false, Ordering::Release);
     }
 
     /// Sets accumulated vanilla fall distance.
@@ -1550,6 +1934,49 @@ impl EntityBase {
         let should_damage = state.fire_freeze.remaining_fire_ticks % 20 == 0 && !in_lava;
         state.fire_freeze.remaining_fire_ticks -= 1;
         should_damage
+    }
+
+    /// Advances vanilla server-side fire tick state while evaluating `fire_immune`
+    /// only when the entity is actually burning (`remaining_fire_ticks > 0`).
+    pub(crate) fn advance_fire_tick_lazy(&self, fire_immune: impl FnOnce() -> bool) -> bool {
+        let state = self.state.lock();
+        if state.fire_freeze.remaining_fire_ticks <= 0 {
+            return false;
+        }
+
+        let in_lava = !state.first_tick && state.fluid_contact.lava_height() > 0.0;
+        drop(state);
+
+        let is_fire_immune = fire_immune();
+        let mut state = self.state.lock();
+        if state.fire_freeze.remaining_fire_ticks <= 0 {
+            return false;
+        }
+        if is_fire_immune {
+            state.fire_freeze.remaining_fire_ticks = state.fire_freeze.remaining_fire_ticks.min(0);
+            return false;
+        }
+
+        let should_damage = state.fire_freeze.remaining_fire_ticks % 20 == 0 && !in_lava;
+        state.fire_freeze.remaining_fire_ticks -= 1;
+        should_damage
+    }
+
+    /// Applies lava fall-distance dampening, captures fire/freeze & Y position,
+    /// and clears `first_tick` in a single lock at the end of `entity_base_tick`.
+    pub(crate) fn finish_base_tick_state(&self) -> BaseTickFinishSnapshot {
+        let mut state = self.state.lock();
+        if !state.first_tick && state.fluid_contact.lava_height() > 0.0 {
+            state.fall_distance *= 0.5;
+        }
+        let snapshot = BaseTickFinishSnapshot {
+            position_y: state.position.y,
+            ticks_frozen: state.fire_freeze.ticks_frozen(),
+            remaining_fire_ticks: state.fire_freeze.remaining_fire_ticks(),
+            has_visual_fire: state.fire_freeze.has_visual_fire(),
+        };
+        state.first_tick = false;
+        snapshot
     }
 
     /// Clears accumulated freezing.

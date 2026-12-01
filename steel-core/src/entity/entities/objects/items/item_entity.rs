@@ -11,9 +11,10 @@ use steel_macros::entity_behavior;
 use steel_math::DEGREE_360;
 use steel_registry::entity_type::EntityTypeRef;
 use steel_registry::item_stack::ItemStack;
+use steel_registry::items::ItemRef;
 use steel_registry::vanilla_entity_data::ItemEntityData;
 use steel_registry::vanilla_game_rules::MOB_GRIEFING;
-use steel_registry::{vanilla_custom_stats, vanilla_damage_types};
+use steel_registry::{vanilla_custom_stats, vanilla_damage_types, vanilla_entities};
 use steel_utils::UuidExt;
 use steel_utils::locks::SyncMutex;
 use steel_utils::nbt::NbtValueInput as _;
@@ -22,6 +23,7 @@ use uuid::Uuid;
 
 use crate::behavior::ITEM_BEHAVIORS;
 use crate::entity::damage::DamageSource;
+use crate::entity::fluid_contact::EntityFluidContact;
 use crate::entity::{
     DEFAULT_AIR_DRAG, DefaultEntityPush, Entity, EntityBase, EntityBaseLoad, EntityBaseState,
     EntityMovementEmission, EntitySyncedData, RemovalReason,
@@ -214,6 +216,18 @@ impl ItemEntity {
         self.entity_data.lock().item.get().clone()
     }
 
+    /// Returns whether the stored item stack is empty without cloning it.
+    #[must_use]
+    pub fn is_item_empty(&self) -> bool {
+        self.entity_data.lock().item.get().is_empty()
+    }
+
+    /// Returns the stored item definition without cloning the stack.
+    #[must_use]
+    pub(crate) fn item_ref(&self) -> ItemRef {
+        self.entity_data.lock().item.get().item()
+    }
+
     /// Sets the item stack.
     pub fn set_item(&self, item: ItemStack) {
         self.entity_data.lock().item.set(item);
@@ -378,13 +392,21 @@ impl ItemEntity {
     /// - Its count is less than max stack size
     #[must_use]
     pub fn is_mergeable(&self) -> bool {
-        let item = self.get_item();
-        let state = self.item_state.lock();
-        !self.is_removed()
-            && state.pickup_delay != INFINITE_PICKUP_DELAY
-            && state.age != INFINITE_LIFETIME
-            && state.age < LIFETIME
-            && item.count() < item.max_stack_size()
+        if self.is_removed() {
+            return false;
+        }
+        {
+            let state = self.item_state.lock();
+            if state.pickup_delay == INFINITE_PICKUP_DELAY
+                || state.age == INFINITE_LIFETIME
+                || state.age >= LIFETIME
+            {
+                return false;
+            }
+        }
+        let data = self.entity_data.lock();
+        let item = data.item.get();
+        item.count() < item.max_stack_size()
     }
 
     /// Checks if two item stacks can be merged together.
@@ -405,13 +427,29 @@ impl ItemEntity {
     ///
     /// The item with fewer items is merged into the one with more.
     fn try_to_merge(&self, other: &Self) {
-        let this_stack = self.get_item();
-        let other_stack = other.get_item();
-
         // Both items must have the same owner (target)
         if self.get_owner() != other.get_owner() {
             return;
         }
+
+        // Fast-check item identity and stack space without cloning either stack.
+        let (this_item, this_count, this_max) = {
+            let data = self.entity_data.lock();
+            let stack = data.item.get();
+            (stack.item(), stack.count(), stack.max_stack_size())
+        };
+        let can_maybe_merge = {
+            let data = other.entity_data.lock();
+            let stack = data.item.get();
+            stack.item() == this_item
+                && stack.count() + this_count <= stack.max_stack_size().min(this_max)
+        };
+        if !can_maybe_merge {
+            return;
+        }
+
+        let this_stack = self.get_item();
+        let other_stack = other.get_item();
 
         if !Self::are_mergeable(&this_stack, &other_stack) {
             return;
@@ -478,14 +516,12 @@ impl ItemEntity {
 
         // Search area: 0.5 blocks horizontal, 0 vertical (vanilla uses inflate(0.5, 0.0, 0.5))
         let search_box = self.bounding_box().inflate_xyz(0.5, 0.0, 0.5);
+        let self_id = self.id();
 
-        // Get all entities in the search area
-        for entity in world.get_entities_in_aabb(&search_box) {
-            // Skip self
-            if entity.id() == self.id() {
-                continue;
-            }
-
+        // Filter inside spatial lookup so non-item entities and self never clone an Arc.
+        for entity in world.get_entities_in_aabb_matching(&search_box, |entity| {
+            entity.id() != self_id && entity.entity_type() == &vanilla_entities::ITEM
+        }) {
             if let Some(other_item) = entity.downcast_ref::<Self>() {
                 // Double-check mergability (might have changed)
                 if other_item.is_mergeable() {
@@ -500,8 +536,7 @@ impl ItemEntity {
         }
     }
 
-    fn apply_fluid_movement_or_gravity(&self) {
-        let contact = self.fluid_contact();
+    fn apply_fluid_movement_or_gravity_with_contact(&self, contact: EntityFluidContact) {
         if contact.water_height() > ITEM_FLUID_HEIGHT_THRESHOLD {
             self.apply_fluid_movement(ITEM_WATER_DRAG);
         } else if contact.lava_height() > ITEM_FLUID_HEIGHT_THRESHOLD {
@@ -561,8 +596,8 @@ impl Entity for ItemEntity {
     }
 
     fn tick(self: Arc<Self>) {
-        // Check if item is empty
-        if self.get_item().is_empty() {
+        // Check if item is empty without cloning ItemStack.
+        if self.is_item_empty() {
             self.set_removed(RemovalReason::Discarded);
             return;
         }
@@ -576,15 +611,14 @@ impl Entity for ItemEntity {
             }
         }
 
-        // Vanilla item tick stores previous position before applying movement.
-        self.set_old_position_to_current();
-        let old_pos = self.old_position();
-        // Store old movement for needsSync check (vanilla: ItemEntity.tick line 98)
-        let old_movement = self.velocity();
-        // Store old on_ground to detect changes (triggers immediate sync)
-        let old_on_ground = self.on_ground();
+        // Vanilla item tick stores previous position, velocity, and on_ground before movement.
+        let start = self.base.begin_item_tick_movement();
+        let old_pos = start.old_position;
+        let old_movement = start.old_velocity;
+        let old_on_ground = start.old_on_ground;
+        let had_fluid_before_move = start.fluid_contact.any_fluid();
 
-        self.apply_fluid_movement_or_gravity();
+        self.apply_fluid_movement_or_gravity_with_contact(start.fluid_contact);
         self.update_no_physics_from_current_collision();
 
         // Vanilla optimization: skip physics when at rest on ground.
@@ -593,17 +627,14 @@ impl Entity for ItemEntity {
         // 2. Has significant horizontal movement, OR
         // 3. Every 4th tick (for items that might need to fall through opened trapdoors, etc.)
         // (vanilla: ItemEntity.tick line 121)
-        let vel = self.velocity();
+        let (vel, on_ground, tick_count) = self.base.item_movement_gate_snapshot();
         let horizontal_movement_sq = vel.x * vel.x + vel.z * vel.z;
-        let should_move = !self.on_ground()
-            || horizontal_movement_sq > 1.0e-5
-            || (self.tick_count() + self.id()) % 4 == 0;
+        let should_move =
+            !on_ground || horizontal_movement_sq > 1.0e-5 || (tick_count + self.id()) % 4 == 0;
 
         if should_move {
             // Move with collision detection; movement handles velocity zeroing on collision.
-            if let Some(result) =
-                Arc::clone(&self).move_entity(MoverType::SelfMovement, self.velocity())
-            {
+            if let Some(result) = Arc::clone(&self).move_entity(MoverType::SelfMovement, vel) {
                 self.apply_effects_from_blocks();
                 if self.is_removed() {
                     return;
@@ -643,13 +674,14 @@ impl Entity for ItemEntity {
 
         // Item merging (vanilla: ItemEntity.tick lines 152-156)
         // Merge rate depends on whether the item moved to a different block
-        let current_pos = self.position();
+        let (current_pos, mut new_movement, mut new_on_ground, tick_count) =
+            self.base.item_post_move_snapshot();
         let moved_block = old_pos.x.floor() as i32 != current_pos.x.floor() as i32
             || old_pos.y.floor() as i32 != current_pos.y.floor() as i32
             || old_pos.z.floor() as i32 != current_pos.z.floor() as i32;
         let merge_rate = if moved_block { 2 } else { 40 };
 
-        if self.tick_count() % merge_rate == 0
+        if tick_count % merge_rate == 0
             && self.is_mergeable()
             && let Some(world) = self.level()
         {
@@ -657,13 +689,16 @@ impl Entity for ItemEntity {
         }
 
         // Vanilla item ticks refresh fluid interaction after movement and sync
-        // the result, which also emits water-entry splashes.
-        if self.update_fluid_interaction() {
+        // the result, which also emits water-entry splashes. Dry stationary items
+        // whose position did not change since `default_tick()` already scanned
+        // empty fluid contact in this same tick.
+        if (should_move || had_fluid_before_move) && self.update_fluid_interaction() {
             self.mark_velocity_sync();
+            new_movement = self.velocity();
+            new_on_ground = self.on_ground();
         }
 
         // Check if velocity changed significantly -> set needsSync (vanilla: ItemEntity.tick lines 160-164)
-        let new_movement = self.velocity();
         let diff = DVec3::new(
             new_movement.x - old_movement.x,
             new_movement.y - old_movement.y,
@@ -676,7 +711,7 @@ impl Entity for ItemEntity {
 
         // Also set needsSync when on_ground changes - this ensures immediate sync
         // when the item lands or becomes airborne, preventing client desync
-        if self.on_ground() != old_on_ground {
+        if new_on_ground != old_on_ground {
             self.mark_velocity_sync();
         }
 
@@ -716,10 +751,13 @@ impl Entity for ItemEntity {
     }
 
     fn fire_immune(&self) -> bool {
-        !self
-            .get_item()
-            .can_be_hurt_by(&vanilla_damage_types::IN_FIRE)
-            || self.entity_type().fire_immune
+        self.entity_type().fire_immune
+            || !self
+                .entity_data
+                .lock()
+                .item
+                .get()
+                .can_be_hurt_by(&vanilla_damage_types::IN_FIRE)
     }
 
     fn player_touch(self: Arc<Self>, player: &Arc<Player>) {
@@ -737,7 +775,13 @@ impl Entity for ItemEntity {
         {
             return false;
         }
-        if !self.get_item().can_be_hurt_by(source.damage_type) {
+        if !self
+            .entity_data
+            .lock()
+            .item
+            .get()
+            .can_be_hurt_by(source.damage_type)
+        {
             return false;
         }
         let new_health = {

@@ -41,7 +41,10 @@ impl ItemBehavior for HoneycombItem {
                 &vanilla_criteria_triggers::ITEM_USED_ON_BLOCK,
                 &TriggerContext::block_at(context.world, pos).with_item_stack(&stack),
             );
-            context.inv.with_item(ItemStack::shrink_one);
+            let has_infinite_materials = context.player.has_infinite_materials();
+            context
+                .inv
+                .with_item(|stack| stack.consume_one(has_infinite_materials));
             let waxed_state = REGISTRY
                 .blocks
                 .copy_matching_properties(old_block_state, waxed_block);

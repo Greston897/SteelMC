@@ -1,3 +1,4 @@
+use super::mspt_profiler::MsptCategory;
 use super::tick_overload::TickOverloadGuard;
 use super::world_tick_workers::{WorldTickWorkerError, WorldTickWorkers};
 use super::{
@@ -12,14 +13,17 @@ use super::{
     command_suggestions_packet, sleep, spawn_blocking,
 };
 use crate::command::BackgroundCommandResult;
+use crate::entity::Entity;
+use crate::player::chunk_sender::{EncodedChunkCacheKey, PreparedBatch};
 use crate::server::schedule::ScheduleMode::Append;
+use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::sync::atomic::Ordering::Relaxed;
 use steel_registry::vanilla_custom_stats;
 use steel_registry::vanilla_game_rules::COMMAND_BLOCK_OUTPUT;
-use steel_utils::threading::worker_threads_for_available;
+use steel_utils::threading::{pool_sizes_for_available, resolve_pool_threads};
 use steel_utils::translations;
 use tokio::sync::oneshot::Sender;
 
@@ -39,8 +43,12 @@ impl Server {
     /// Runs gameplay packets, game ticks, and chunk sending.
     pub async fn run(self: Arc<Self>, cancel_token: CancellationToken) {
         self.packet_processor.open_after_tick();
-        let packet_worker_count =
-            worker_threads_for_available(self.config.packet_workers, self.config.cores);
+        let pools = pool_sizes_for_available(self.config.cores);
+        let packet_worker_count = resolve_pool_threads(
+            self.config.packet_workers,
+            pools.packet_workers,
+            self.config.cores,
+        );
         let mut packet_handles = Vec::with_capacity(packet_worker_count);
         for worker_id in 0..packet_worker_count {
             let s = Arc::clone(&self);
@@ -229,36 +237,66 @@ impl Server {
                 (nanoseconds_per_tick, should_sprint)
             };
 
-            if should_sprint_this_tick {
+            let behind_duration = if should_sprint_this_tick {
                 next_tick_time = Instant::now();
                 overload_guard.restart_report_gap(next_tick_time);
+                Duration::ZERO
             } else {
                 let now = Instant::now();
-                if now < next_tick_time {
+                let behind = if now < next_tick_time {
                     tokio::select! {
                         () = cancel_token.cancelled() => break,
                         () = sleep(next_tick_time - now) => {}
                     }
+                    Duration::ZERO
                 } else {
-                    // Server is behind schedule: record overload state without
-                    // skipping ticks. Subsystems defer non-critical work instead
-                    // of desyncing the world from players and saves.
-                    let behind = now.saturating_duration_since(next_tick_time);
-                    overload_guard.tick(now, behind);
-                }
+                    // Server is behind schedule: combine lag with this tick's
+                    // execution time when updating overload state below so a
+                    // single late tick is counted once rather than twice.
+                    now.saturating_duration_since(next_tick_time)
+                };
                 next_tick_time += Duration::from_nanos(nanoseconds_per_tick);
-            }
+                behind
+            };
 
             if cancel_token.is_cancelled() {
                 break;
             }
 
             let tick_start = Instant::now();
+            let prof_enabled = self.mspt_profiler.is_enabled();
+
+            let t0 = prof_enabled.then(Instant::now);
             self.packet_processor.close_for_tick().await;
+            if let Some(start) = t0 {
+                self.mspt_profiler.record_span(
+                    MsptCategory::Server,
+                    "server",
+                    "server.packet_drain",
+                    start.elapsed(),
+                    1,
+                    "steel-core/src/server/packet_processor.rs (PacketProcessor::close_for_tick)",
+                    "Slow inbound packets are blocking tick start; inspect packet:* entries.",
+                );
+            }
+
+            let t0 = prof_enabled.then(Instant::now);
             self.start_player_disconnect_saves(&mut player_disconnect_saves);
+            if let Some(start) = t0 {
+                self.mspt_profiler.record_span(
+                    MsptCategory::Server,
+                    "server",
+                    "server.disconnect_saves",
+                    start.elapsed(),
+                    1,
+                    "steel-core/src/server/player_lifecycle.rs",
+                    "Keep disconnect save spawning non-blocking.",
+                );
+            }
 
             let (tick_count, runs_normally) = self.advance_server_tick();
 
+            let t0 = prof_enabled.then(Instant::now);
             self.tick_pending_command_executions(&mut pending_command_executions);
             for function in self.function_packs.tick_functions(runs_normally) {
                 // Avoid `format!` overhead in hot tick: pre-allocate exact capacity.
@@ -274,6 +312,19 @@ impl Server {
             }
             self.tick_scheduled_commands();
             self.tick_command_requests(&mut pending_command_executions);
+            if let Some(start) = t0 {
+                self.mspt_profiler.record_span(
+                    MsptCategory::Server,
+                    "server",
+                    "server.commands_and_functions",
+                    start.elapsed(),
+                    1,
+                    "steel-core/src/server/run_loop.rs (command & datapack tick)",
+                    "Check heavy datapack tick functions or command selector scans.",
+                );
+            }
+
+            let t0 = prof_enabled.then(Instant::now);
             if let Err(error) = self
                 .tick_worlds_game(&world_tick_workers, tick_count, runs_normally)
                 .await
@@ -282,16 +333,42 @@ impl Server {
                 cancel_token.cancel();
                 break;
             }
+            if let Some(start) = t0 {
+                self.mspt_profiler.record_span(
+                    MsptCategory::Server,
+                    "server",
+                    "server.worlds_tick_total",
+                    start.elapsed(),
+                    1,
+                    "steel-core/src/server/run_loop.rs (Server::tick_worlds_game)",
+                    "Aggregate across all dimensions; inspect world.*/chunk.*/entity:* breakdown.",
+                );
+            }
+
             player_info_ticks += 1;
             if player_info_ticks > SEND_PLAYER_INFO_INTERVAL {
                 let _span = tracing::trace_span!("broadcast_latency").entered();
+                let t0 = prof_enabled.then(Instant::now);
                 self.broadcast_player_latency_updates();
+                if let Some(start) = t0 {
+                    self.mspt_profiler.record_span(
+                        MsptCategory::Server,
+                        "server",
+                        "server.latency_broadcast",
+                        start.elapsed(),
+                        1,
+                        "steel-core/src/server/broadcasting.rs",
+                        "Batch player latency updates.",
+                    );
+                }
                 player_info_ticks = 0;
             }
+
+            let t0 = prof_enabled.then(Instant::now);
             self.tick_jobs(tick_count, runs_normally);
             self.process_player_joins();
 
-            {
+            if self.has_pending_world_changes() {
                 let server = Arc::clone(&self);
                 let _ =
                     spawn_blocking(move || server.process_world_changes(tick_count, runs_normally))
@@ -304,15 +381,28 @@ impl Server {
                 &mut next_command_data_autosave,
                 &mut command_data_autosaves,
             );
+            if let Some(start) = t0 {
+                self.mspt_profiler.record_span(
+                    MsptCategory::Server,
+                    "server",
+                    "server.jobs_joins_switches_autosave",
+                    start.elapsed(),
+                    1,
+                    "steel-core/src/server/run_loop.rs (post-world tick)",
+                    "Check player join/world-change lock contention or autosave spikes.",
+                );
+            }
 
-            let tick_duration_nanos = tick_start.elapsed().as_nanos() as u64;
-            let tick_duration = Duration::from_nanos(tick_duration_nanos);
+            let tick_end = Instant::now();
+            let tick_duration = tick_end.saturating_duration_since(tick_start);
+            let tick_duration_nanos = tick_duration.as_nanos() as u64;
+            self.mspt_profiler.record_tick_total(tick_duration);
             // Track overload state without skipping ticks; subsystems defer
             // non-critical work when the server is overloaded.
             // Lightest + critical always runs (player packets, movement, saves
             // are outside this guard). Tier=Deferred work is deferred on any
             // overload tick, Tier=Important after 3 consecutive overloads.
-            overload_guard.tick(Instant::now(), tick_duration);
+            overload_guard.tick(tick_end, tick_duration.max(behind_duration));
             self.is_overloaded
                 .store(overload_guard.is_overloaded(), Ordering::Relaxed);
             self.overload_tick_count
@@ -352,7 +442,7 @@ impl Server {
                 }
             }
             let tab_list_tick_stats =
-                self.record_tick_and_capture_tab_stats(tick_count, tick_duration_nanos);
+                self.record_tick_and_capture_tab_stats(tick_count, tick_duration_nanos, tick_end);
 
             // Vanilla `MinecraftServer.tickServer` -> `sampleDebug`: a client
             // that opened the debug chart asked for tick samples through
@@ -398,9 +488,10 @@ impl Server {
         &self,
         tick_count: u64,
         tick_duration_nanos: u64,
+        recorded_at: Instant,
     ) -> Option<TabListTickStats> {
         let mut tick_manager = self.tick_rate_manager.write();
-        tick_manager.record_tick_time(tick_duration_nanos);
+        tick_manager.record_tick_time_at(tick_duration_nanos, recorded_at);
         tick_count
             .is_multiple_of(TAB_LIST_UPDATE_INTERVAL)
             .then(|| TabListTickStats::capture(&tick_manager))
@@ -702,12 +793,40 @@ impl Server {
                 break;
             }
 
+            if !self.has_chunk_sending_work() {
+                continue;
+            }
+
             let server = Arc::clone(&self);
             let _ = spawn_blocking(move || {
                 server.tick_chunk_sending();
             })
             .await;
         }
+    }
+
+    fn has_chunk_sending_work(&self) -> bool {
+        for world in self.worlds.values() {
+            if world.players.is_empty() {
+                continue;
+            }
+            let mut needs_work = false;
+            world.players.iter_players(|_uuid, player| {
+                let player_needs_work = player
+                    .chunk_sender()
+                    .try_lock()
+                    .is_none_or(|sender| sender.needs_tick());
+                if player_needs_work {
+                    needs_work = true;
+                    return false;
+                }
+                true
+            });
+            if needs_work {
+                return true;
+            }
+        }
+        false
     }
 
     /// Executes one chunk sending tick across all worlds and players.
@@ -729,37 +848,96 @@ impl Server {
     /// `install` also executes part of it, so the pool cannot starve itself.
     fn tick_chunk_sending(&self) {
         let tick_start = Instant::now();
+        let prof_enabled = self.mspt_profiler.is_enabled();
         let encoding_pool = self.chunk_encoding_pool.as_ref();
         for world in self.worlds.values() {
-            // Pre-allocate: avoids repeated realloc when many players are online.
-            let mut players = Vec::with_capacity(world.players.len());
+            let player_count = world.players.len();
+            if player_count == 0 {
+                continue;
+            }
+
+            // Prepare each player's batch first; steady-state players with no
+            // pending chunks return `None` without touching Rayon or allocating
+            // a 64-entry encode cache.
+            let prep_start = prof_enabled.then(Instant::now);
+            let mut prepared = Vec::with_capacity(player_count);
             world.players.iter_players(|_uuid, player| {
-                players.push(Arc::clone(player));
+                if let Some(batch) = Self::prepare_chunks_for_player(player, world) {
+                    prepared.push((Arc::clone(player), batch));
+                }
                 true
             });
+            if let Some(start) = prep_start {
+                self.mspt_profiler.record_world_span(
+                    MsptCategory::ChunkSend,
+                    world.profiler_world_tag(),
+                    "chunk_send.prepare_batches",
+                    start.elapsed(),
+                    player_count as u64,
+                    "steel-core/src/player/chunk_sender.rs (ChunkSender::prepare_batch)",
+                    "Keep steady-state pending chunk check lock-free or O(1).",
+                );
+            }
+            if prepared.is_empty() {
+                continue;
+            }
 
-            // `install` moves the whole scope onto the encoding pool, so the
-            // spawned players are distributed across its workers instead of
-            // running on whichever thread happens to call in.
-            encoding_pool.install(|| {
-                rayon::scope(|scope| {
-                    for player in &players {
-                        scope.spawn(|_| {
-                            // MSPT/RAM имба: пре-резерв 64 чанка — до 90% хитрейта encode_batch, 0 realloc на вид дистансе 10
-                            let mut encode_cache = rustc_hash::FxHashMap::with_capacity_and_hasher(
-                                64,
-                                rustc_hash::FxBuildHasher,
-                            );
-                            Self::send_chunks_for_player(
-                                player,
-                                world,
-                                &mut encode_cache,
-                                encoding_pool,
-                            );
-                        });
-                    }
-                });
-            });
+            let enc_start = prof_enabled.then(Instant::now);
+            let batch_count = prepared.len() as u64;
+            let shared_chunk_cache = world.chunk_map.encoded_chunk_cache();
+            if prepared.len() == 1 || encoding_pool.current_num_threads() <= 1 {
+                // MSPT/RAM имба: пре-резерв 64 чанка — до 90% хитрейта encode_batch, 0 realloc на вид дистансе 10
+                let mut encode_cache = FxHashMap::with_capacity_and_hasher(64, FxBuildHasher);
+                for (player, batch) in &prepared {
+                    Self::encode_and_commit_chunks_for_player(
+                        player,
+                        world,
+                        batch,
+                        &mut encode_cache,
+                        encoding_pool,
+                    );
+                }
+            } else {
+                // Deduplicate unique chunk misses across all players in the world before
+                // parallel encoding so shared spawn/hub chunks are serialized and zlib-compressed
+                // only once instead of once per player, and reuse the world's bounded cross-tick
+                // cache for unchanged chunks.
+                let mut encode_cache: FxHashMap<EncodedChunkCacheKey, EncodedChunk> =
+                    FxHashMap::with_capacity_and_hasher(
+                        prepared.len().saturating_mul(8).min(512),
+                        FxBuildHasher,
+                    );
+                let batch_refs: Vec<(&PreparedBatch, _)> = prepared
+                    .iter()
+                    .map(|(player, batch)| (batch, player.connection.compression()))
+                    .collect();
+                ChunkSender::encode_unique_for_batches(
+                    &batch_refs,
+                    shared_chunk_cache,
+                    &mut encode_cache,
+                    encoding_pool,
+                );
+
+                for (player, batch) in &prepared {
+                    let encoded = ChunkSender::resolve_batch_from_cache(
+                        batch,
+                        player.connection.compression(),
+                        &encode_cache,
+                    );
+                    Self::commit_encoded_chunks_for_player(player, world, batch, encoded);
+                }
+            }
+            if let Some(start) = enc_start {
+                self.mspt_profiler.record_world_span(
+                    MsptCategory::ChunkSend,
+                    world.profiler_world_tag(),
+                    "chunk_send.encode_and_commit",
+                    start.elapsed(),
+                    batch_count,
+                    "steel-core/src/player/chunk_sender.rs (ChunkSender::encode_batch)",
+                    "Optimize chunk serialization, palette encoding, or compression level.",
+                );
+            }
         }
 
         let elapsed = tick_start.elapsed();
@@ -768,30 +946,41 @@ impl Server {
         }
     }
 
-    /// Three-phase chunk send for a single player: prepare (lock briefly),
-    /// encode (no lock), commit (lock briefly + generation check).
-    fn send_chunks_for_player(
+    fn prepare_chunks_for_player(
         player: &Arc<Player>,
         world: &Arc<World>,
-        encode_cache: &mut rustc_hash::FxHashMap<ChunkPos, EncodedChunk>,
+    ) -> Option<PreparedBatch> {
+        let chunk_pos = *player.last_chunk_pos.lock();
+        let lead = world.player_predictive_chunk_lead(player.id());
+        let mut sender = player.chunk_sender().lock();
+        sender.prepare_batch_predictive(world, chunk_pos, lead, &player.chunk_send_epoch)
+    }
+
+    fn encode_and_commit_chunks_for_player(
+        player: &Arc<Player>,
+        world: &Arc<World>,
+        batch: &PreparedBatch,
+        encode_cache: &mut FxHashMap<ChunkPos, EncodedChunk>,
         encoding_pool: &ThreadPool,
     ) {
-        let chunk_pos = *player.last_chunk_pos.lock();
+        let compression = player.connection.compression();
+        let encoded = ChunkSender::encode_batch_with_shared_cache(
+            batch,
+            encode_cache,
+            Some(world.chunk_map.encoded_chunk_cache()),
+            compression,
+            encoding_pool,
+        );
+        Self::commit_encoded_chunks_for_player(player, world, batch, encoded);
+    }
+
+    fn commit_encoded_chunks_for_player(
+        player: &Arc<Player>,
+        world: &Arc<World>,
+        batch: &PreparedBatch,
+        encoded: Vec<EncodedChunk>,
+    ) {
         let connection = &player.connection;
-
-        // Phase 1: prepare (brief lock)
-        let prepared = {
-            let mut sender = player.chunk_sender().lock();
-            sender.prepare_batch(world, chunk_pos, &player.chunk_send_epoch)
-        };
-
-        let Some(batch) = prepared else {
-            return;
-        };
-
-        // Phase 2: encode (no lock held — uses per-tick local cache)
-        let compression = connection.compression();
-        let encoded = ChunkSender::encode_batch(&batch, encode_cache, compression, encoding_pool);
 
         // Phase 3: commit while holding the tracking view that world detachment invalidates.
         // This makes membership validation, packet commit, and tracker refresh one side of
@@ -805,19 +994,44 @@ impl Server {
         }
         let sent_chunks = {
             let mut sender = player.chunk_sender().lock();
-            sender.commit_batch(&batch, encoded, connection, &player.chunk_send_epoch)
+            sender.commit_batch(batch, encoded, connection, &player.chunk_send_epoch)
         };
 
         if sent_chunks.is_empty() {
             return;
         }
 
-        let sent_chunks = player.chunk_sender().lock().sent_chunks_snapshot();
+        let sent_chunks = player.chunk_sender().lock().sent_chunks_shared();
         world
             .entity_tracker()
             .update_player(player, &view, |chunk| sent_chunks.contains(&chunk));
     }
 
+    /// Three-phase chunk send for a single player: prepare (lock briefly),
+    /// encode (no lock), commit (lock briefly + generation check).
+    #[cfg(test)]
+    fn send_chunks_for_player(
+        player: &Arc<Player>,
+        world: &Arc<World>,
+        encode_cache: &mut FxHashMap<ChunkPos, EncodedChunk>,
+        encoding_pool: &ThreadPool,
+    ) {
+        let Some(batch) = Self::prepare_chunks_for_player(player, world) else {
+            return;
+        };
+        Self::encode_and_commit_chunks_for_player(
+            player,
+            world,
+            &batch,
+            encode_cache,
+            encoding_pool,
+        );
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the profiler records timings next to each vanilla tick phase"
+    )]
     #[tracing::instrument(level = "trace", skip(self, workers), name = "tick_worlds")]
     pub(super) async fn tick_worlds_game(
         &self,
@@ -825,23 +1039,84 @@ impl Server {
         tick_count: u64,
         runs_normally: bool,
     ) -> Result<(), WorldTickWorkerError> {
+        let prof_enabled = self.mspt_profiler.is_enabled();
+        let t0 = prof_enabled.then(Instant::now);
         if runs_normally {
             self.worlds.advance_domain_game_times();
             // Vanilla advances `ServerScoreboard` stopwatches once per tick,
             // alongside the game time.
+            let stopwatch_start = prof_enabled.then(Instant::now);
             let () = self.scoreboards.tick_stopwatches();
+            if let Some(start) = stopwatch_start {
+                self.mspt_profiler.record_span(
+                    MsptCategory::Server,
+                    "server",
+                    "server.scoreboard_stopwatches",
+                    start.elapsed(),
+                    1,
+                    "steel-core/src/server/run_loop.rs (tick_worlds_game)",
+                    "Skip stopwatch iteration when no objectives have active timers.",
+                );
+            }
         }
         // Vanilla ticks locator-bar transmission after the world tick, from the
         // per-world `WaypointManager`; it only needs the post-move positions.
         for world in self.worlds.values() {
+            let waypoint_start = prof_enabled.then(Instant::now);
             world.waypoints.tick(world);
+            if let Some(start) = waypoint_start {
+                self.mspt_profiler.record_world_span(
+                    MsptCategory::World,
+                    world.profiler_world_tag(),
+                    "world.waypoints",
+                    start.elapsed(),
+                    1,
+                    "steel-core/src/world/waypoint.rs (WaypointManager::tick)",
+                    "Index waypoint candidates spatially while preserving exact range and spectator rules.",
+                );
+            }
             // Vanilla ticks `ServerLevel.raidManager` every tick: it advances the
             // waves, stops finished raids and grants hero of the village.
             if runs_normally {
+                let raid_start = prof_enabled.then(Instant::now);
                 world.raids.tick(world);
+                if let Some(start) = raid_start {
+                    self.mspt_profiler.record_world_span(
+                        MsptCategory::World,
+                        world.profiler_world_tag(),
+                        "world.raids",
+                        start.elapsed(),
+                        1,
+                        "steel-core/src/world/raid.rs (RaidManager::tick)",
+                        "Short-circuit inactive raids and update only their current members.",
+                    );
+                }
             }
         }
+        let damage_history_start = prof_enabled.then(Instant::now);
         self.damage_history.expire();
+        if let Some(start) = damage_history_start {
+            self.mspt_profiler.record_span(
+                MsptCategory::Server,
+                "server",
+                "server.damage_history_expire",
+                start.elapsed(),
+                1,
+                "steel-core/src/entity/damage/history.rs (DamageHistory::expire)",
+                "Use expiry or ownership indexes to avoid scanning all retained records every tick.",
+            );
+        }
+        if let Some(start) = t0 {
+            self.mspt_profiler.record_span(
+                MsptCategory::Server,
+                "server",
+                "server.waypoints_raids_scoreboards",
+                start.elapsed(),
+                1,
+                "steel-core/src/server/run_loop.rs (tick_worlds_game)",
+                "Short-circuit waypoints, raids, and damage history when empty.",
+            );
+        }
         let all_timings = workers.tick_all(tick_count, runs_normally).await?;
         for (i, timings) in all_timings.iter().enumerate() {
             if timings.elapsed < SLOW_CHUNK_TICK_THRESHOLD {

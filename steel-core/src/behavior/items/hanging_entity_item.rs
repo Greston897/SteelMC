@@ -90,7 +90,8 @@ impl ItemBehavior for HangingEntityItem {
             target,
             &GameEventContext::new(Some(&**context.player as &dyn Entity), None),
         );
-        context.inv.with_item(|stack| stack.consume_one(false));
+        let infinite = context.player.has_infinite_materials();
+        context.inv.with_item(|stack| stack.consume_one(infinite));
 
         InteractionResult::Success
     }

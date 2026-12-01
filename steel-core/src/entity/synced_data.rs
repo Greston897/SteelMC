@@ -94,6 +94,9 @@ pub trait EntitySyncedData: Send + Sync {
 
     /// Sets synchronized vanilla frozen ticks.
     fn set_base_ticks_frozen(&self, ticks_frozen: i32);
+
+    /// Synchronizes vanilla frozen ticks and the on-fire shared flag under one lock.
+    fn sync_base_fire_freeze(&self, ticks_frozen: i32, on_fire: bool);
 }
 
 /// Thread-safe access to synchronized data declared by vanilla `LivingEntity`.
@@ -226,6 +229,19 @@ where
         VanillaEntityData::base_mut(&mut *self.lock())
             .ticks_frozen
             .set(ticks_frozen);
+    }
+
+    fn sync_base_fire_freeze(&self, ticks_frozen: i32, on_fire: bool) {
+        let mut entity_data = self.lock();
+        let base = VanillaEntityData::base_mut(&mut *entity_data);
+        if *base.ticks_frozen.get() != ticks_frozen {
+            base.ticks_frozen.set(ticks_frozen);
+        }
+        let mut flags = EntitySharedFlags::from_metadata_byte(*base.shared_flags.get());
+        if flags.contains(EntitySharedFlags::ON_FIRE) != on_fire {
+            flags.set(EntitySharedFlags::ON_FIRE, on_fire);
+            base.shared_flags.set(flags.metadata_byte());
+        }
     }
 }
 

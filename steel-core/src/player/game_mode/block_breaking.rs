@@ -79,7 +79,15 @@ impl Player {
         }
 
         if let Some(mining_fatigue) = self.mob_effect(vanilla_mob_effects::MINING_FATIGUE) {
-            speed *= 0.3_f32.powi(mining_fatigue.amplifier() + 1);
+            // Vanilla `Player.getDestroySpeed`: caps Mining Fatigue slowdown at level 4
+            // (`8.1E-4F`) rather than decaying to 0.0 at high amplifiers.
+            let fatigue_multiplier = match mining_fatigue.amplifier() {
+                0 => 0.3_f32,
+                1 => 0.09_f32,
+                2 => 0.0027_f32,
+                _ => 8.1e-4_f32,
+            };
+            speed *= fatigue_multiplier;
         }
 
         speed *= attribute_value(vanilla_attributes::BLOCK_BREAK_SPEED);

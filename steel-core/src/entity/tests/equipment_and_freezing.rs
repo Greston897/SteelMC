@@ -130,6 +130,16 @@ fn living_freezing_keeps_ticks_while_in_powder_snow() {
 }
 
 #[test]
+fn living_freezing_skips_ground_lookup_when_not_frozen() {
+    init_vanilla_registry();
+    let entity = LivingFluidTestEntity::new(0.0, 0.0, true);
+
+    entity.try_add_frost();
+
+    assert_eq!(entity.frost_block_check_count(), 0);
+}
+
+#[test]
 fn living_freezing_adds_powder_snow_speed_modifier() {
     init_vanilla_registry();
     let entity = LivingFluidTestEntity::new(0.0, 0.0, true).with_non_air_frost_block();

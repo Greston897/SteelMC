@@ -12,6 +12,7 @@ use std::{
 };
 
 use rayon::ThreadPool;
+use rustc_hash::FxHashMap;
 use steel_utils::{ChunkPos, locks::SyncMutex};
 use tokio_util::sync::CancellationToken;
 
@@ -39,6 +40,15 @@ impl<T> StaticCache2D<T> {
     where
         F: Fn(i32, i32) -> T + Send + Sync + 'static,
         T: Send + 'static,
+    {
+        Self::create_with(center_x, center_z, radius, factory)
+    }
+
+    /// Creates a `StaticCache2D` synchronously with a mutable local factory (e.g. using a
+    /// batch-local holder cache to avoid redundant concurrent map lookups).
+    pub(crate) fn create_with<F>(center_x: i32, center_z: i32, radius: i32, mut factory: F) -> Self
+    where
+        F: FnMut(i32, i32) -> T,
     {
         let size = radius * 2 + 1;
         let min_x = center_x - radius;
@@ -165,7 +175,7 @@ impl ChunkGenerationTask {
             .get_radius_of(ChunkStatus::Empty) as i32;
 
         let chunk_map_clone = Arc::clone(&chunk_map);
-        let mut cache = StaticCache2D::create(pos.0.x, pos.0.y, worst_case_radius, move |x, y| {
+        let cache = StaticCache2D::create(pos.0.x, pos.0.y, worst_case_radius, move |x, y| {
             chunk_map_clone
                 .chunks
                 .read_sync(&ChunkPos::new(x, y), |_, chunk_holder| {
@@ -176,6 +186,66 @@ impl ChunkGenerationTask {
                      loading level before its neighbors can be scheduled",
                 )
         });
+        Self::finish_new(
+            pos,
+            target_status,
+            chunk_map,
+            thread_pool,
+            cancel_token,
+            cache,
+        )
+    }
+
+    /// Creates a new generation task while sharing a batch-local `ChunkPos -> Arc<ChunkHolder>`
+    /// cache across adjacent tasks scheduled in the same tick.
+    #[must_use]
+    #[inline]
+    pub(crate) fn new_with_holder_cache(
+        pos: ChunkPos,
+        target_status: ChunkStatus,
+        chunk_map: Arc<ChunkMap>,
+        thread_pool: Arc<ThreadPool>,
+        cancel_token: CancellationToken,
+        holder_cache: &mut FxHashMap<ChunkPos, Arc<ChunkHolder>>,
+    ) -> Self {
+        let worst_case_radius = GENERATION_PYRAMID
+            .get_step_to(target_status)
+            .accumulated_dependencies
+            .get_radius_of(ChunkStatus::Empty) as i32;
+
+        let chunks = &chunk_map.chunks;
+        let cache = StaticCache2D::create_with(pos.0.x, pos.0.y, worst_case_radius, |x, y| {
+            let neighbor_pos = ChunkPos::new(x, y);
+            if let Some(cached) = holder_cache.get(&neighbor_pos) {
+                return Arc::clone(cached);
+            }
+            let holder = chunks
+                .read_sync(&neighbor_pos, |_, chunk_holder| Arc::clone(chunk_holder))
+                .expect(
+                    "update_chunk_level installs a holder for every position granted a \
+                     loading level before its neighbors can be scheduled",
+                );
+            holder_cache.insert(neighbor_pos, Arc::clone(&holder));
+            holder
+        });
+        Self::finish_new(
+            pos,
+            target_status,
+            chunk_map,
+            thread_pool,
+            cancel_token,
+            cache,
+        )
+    }
+
+    fn finish_new(
+        pos: ChunkPos,
+        target_status: ChunkStatus,
+        chunk_map: Arc<ChunkMap>,
+        thread_pool: Arc<ThreadPool>,
+        cancel_token: CancellationToken,
+        mut cache: StaticCache2D<Arc<ChunkHolder>>,
+    ) -> Self {
         cache.pin_holders_for_generation();
         let center_holder = Arc::clone(cache.get(pos.0.x, pos.0.y));
 

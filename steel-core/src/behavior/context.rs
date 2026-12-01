@@ -1,6 +1,7 @@
 //! Context types and results for block and item interactions.
 
 use glam::DVec3;
+use smallvec::SmallVec;
 use std::sync::Arc;
 use steel_math::{DEGREE_90, DEGREE_180, DEGREE_270};
 use steel_registry::blocks::properties::Direction;
@@ -723,20 +724,27 @@ enum InventoryTickSource<'a> {
 }
 
 impl<'a> InventoryTickContext<'a> {
-    pub(crate) fn tick_player_inventory(world: &'a Arc<World>, player: &'a Player) {
-        for index in 0..PlayerInventory::INVENTORY_SIZE {
-            let (item, selected) = {
-                let inventory = player.inventory.lock();
-                let stack = &inventory.get_items()[index];
-                if stack.is_empty() {
-                    continue;
+    /// Ticks every non-empty item stack in the player's inventory.
+    ///
+    /// Returns `true` when at least one non-empty slot was present.
+    pub(crate) fn tick_player_inventory(world: &'a Arc<World>, player: &'a Player) -> bool {
+        // Single lock pass collects only non-empty slots (avoiding 41 mutex
+        // acquisitions per player per tick; empty inventories exit immediately).
+        let mut occupied: SmallVec<[(usize, ItemRef, bool); 8]> = SmallVec::new();
+        {
+            let inventory = player.inventory.lock();
+            let selected_slot = usize::from(inventory.get_selected_slot());
+            for (index, stack) in inventory.get_items().iter().enumerate() {
+                if !stack.is_empty() {
+                    occupied.push((index, stack.item(), index == selected_slot));
                 }
-                (
-                    stack.item(),
-                    index == usize::from(inventory.get_selected_slot()),
-                )
-            };
+            }
+        }
+        if occupied.is_empty() {
+            return false;
+        }
 
+        for (index, item, selected) in occupied {
             let mut context = Self {
                 world,
                 owner: player,
@@ -751,6 +759,7 @@ impl<'a> InventoryTickContext<'a> {
                 .get_behavior(item)
                 .inventory_tick(&mut context);
         }
+        true
     }
 
     pub(crate) fn tick_equipment(

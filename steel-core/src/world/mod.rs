@@ -5,7 +5,7 @@ use std::{
     path::Path,
     sync::{
         Arc, LazyLock, Weak,
-        atomic::{AtomicBool, AtomicI8, Ordering},
+        atomic::{AtomicBool, AtomicI8, AtomicI32, Ordering},
     },
     time::Duration,
 };
@@ -17,6 +17,8 @@ use crate::chunk::light::{
     LightLayer, LightSectionEmptinessChange, MAX_LIGHT_LEVEL, has_different_light_properties,
 };
 use crate::chunk::status::ChunkStatus;
+use crate::entity::ai::path::PathTypeCache;
+use crate::entity::ai::walk::{MobPathSettings, WalkNodeEvaluator};
 use crate::entity::damage::DamageHistory;
 use crate::entity::damage::DamageSource;
 use crate::entity::entities::EndCrystalEntity;
@@ -31,9 +33,8 @@ use crate::poi::OccupationStatus;
 use crate::portal::WorldChangeRequest;
 use crate::scoreboard::Scoreboard;
 use crate::server::Server;
-use crate::server::boss_bars::BossBar;
-use crate::server::boss_bars::DRAGON_BAR_ID;
 use crate::server::boss_bars::dragon_bar_uuid;
+use crate::server::mspt_profiler::{MsptCategory, MsptProfiler};
 use crate::world::game_event::{
     GameEventContext, GameEventDispatcher, GameEventListenerCount, GameEventListenerStorage,
     SharedGameEventListener,
@@ -44,24 +45,28 @@ use crate::worldgen::feature::place_end_podium_in_world;
 use crate::worldgen::feature::rebuild_spike_crystal_in_world;
 use crate::worldgen::feature::rebuild_spike_in_world;
 use crate::{chunk::chunk_map::ChunkMapGameTickTimings, world::weather::Weather};
+use smallvec::SmallVec;
 use steel_registry::feature::EndGatewayConfiguration;
 use steel_registry::feature::EndSpike;
 use steel_registry::vanilla_entities::END_CRYSTAL;
 use steel_registry::vanilla_entities::ENDER_DRAGON;
 use steel_registry::vanilla_entities::WANDERING_TRADER;
 use steel_utils::saved_data::{SavedDataManager, names as saved_data_names};
+use text_components::TextComponent;
 use text_components::translation::TranslatedMessage;
 use tokio::fs::create_dir_all;
 use tokio::fs::write;
+use uuid::Uuid;
 
+use arc_swap::{ArcSwap, ArcSwapOption};
 use glam::{DVec3, IVec3};
 use sha2::{Digest, Sha256};
 use steel_protocol::packets::game::{
-    BossBarColor, BossBarOverlay, BossEventAction, CBlockDestruction, CBossEvent,
-    CChangeDifficulty, CGameEvent, CInitializeBorder, CLevelEvent, CLevelParticles, CPlayerChat,
-    CSetBorderCenter, CSetBorderLerpSize, CSetBorderSize, CSetBorderWarningDelay,
-    CSetBorderWarningDistance, CSetEntityData, CSetEntityLink, CSetEquipment, CSound, CSoundEntity,
-    CSystemChat, CUpdateAttributes, GameEventType, RandomizationType, SoundSource,
+    BossBarColor, BossBarOverlay, CBlockDestruction, CBossEvent, CChangeDifficulty, CGameEvent,
+    CInitializeBorder, CLevelEvent, CLevelParticles, CPlayerChat, CSetBorderCenter,
+    CSetBorderLerpSize, CSetBorderSize, CSetBorderWarningDelay, CSetBorderWarningDistance,
+    CSetEntityData, CSetEntityLink, CSetEquipment, CSound, CSoundEntity, CSystemChat,
+    CUpdateAttributes, GameEventType, RandomizationType, SoundSource,
 };
 use steel_protocol::utils::ConnectionProtocol;
 use steel_protocol::{
@@ -88,7 +93,8 @@ use steel_registry::particle_type::ParticleData;
 use steel_registry::sound_event::SoundEventRef;
 use steel_registry::vanilla_block_tags::BlockTag;
 use steel_registry::vanilla_game_rules::{
-    BLOCK_DROPS, GLOBAL_SOUND_EVENTS, PLAYERS_NETHER_PORTAL_DEFAULT_DELAY, RANDOM_TICK_SPEED,
+    BLOCK_DROPS, GLOBAL_SOUND_EVENTS, MAX_ENTITY_CRAMMING, PLAYERS_NETHER_PORTAL_DEFAULT_DELAY,
+    RANDOM_TICK_SPEED,
 };
 use steel_registry::{REGISTRY, RegistryEntry, RegistryExt, dimension_type::DimensionTypeRef};
 use steel_registry::{block_entity_type::BlockEntityTypeRef, vanilla_dimension_types};
@@ -139,12 +145,13 @@ use crate::{
     poi::PointOfInterestStorage,
 };
 
+pub(crate) mod activation;
 mod block_entity_ticker;
 mod block_event;
 mod block_region;
 pub(crate) mod block_updates;
 mod border;
-mod broadcasts;
+pub(crate) mod broadcasts;
 pub(crate) mod clock;
 mod domain_entity_directory;
 pub mod dragon_fight;
@@ -164,6 +171,7 @@ mod properties;
 pub mod raid;
 pub(crate) mod raycast;
 mod redstone;
+pub(crate) mod region_scheduler;
 mod signal_getter;
 mod sleep;
 mod sleep_status;
@@ -177,9 +185,10 @@ mod world_entities;
 #[cfg(test)]
 mod tests;
 
-pub use crate::config::WorldStorageConfig;
+pub use crate::config::{PerformanceConfig, WorldStorageConfig};
 use crate::worldgen::generators::vanilla::fuzzed_biome_at_block;
 use crate::worldgen::{ChunkGenerator, ChunkGeneratorType};
+use activation::{PlayerMotionTracker, WorldActivationSnapshot};
 use block_event::BlockEventQueue;
 pub(crate) use block_region::{BlockRegionBounds, BlockRegionRead, MAX_BLOCK_REGION_WORKSET_SLOTS};
 use block_updates::CollectingNeighborUpdater;
@@ -193,6 +202,7 @@ use entity_management::nearest_player_distance_in_range;
 pub use explosion::{
     BlockInteraction, DefaultExplosionDamageCalculator, EntityBasedExplosionDamageCalculator,
     Explosion, ExplosionDamageCalculator, ExplosionInteraction, ExplosionOptions, ExplosionOutcome,
+    SimpleExplosionDamageCalculator,
 };
 pub(crate) use explosion::{ExplosionBlockReader, ImmutableExplosionBlockCalculator};
 pub use level_reader::{LevelAccessor, LevelReader, ScheduledTickAccess};
@@ -285,6 +295,25 @@ pub struct WorldConfig {
     pub difficulty: Difficulty,
 }
 
+/// World-shared pathfinding cache and reusable node-evaluator scratch storage.
+///
+/// Mirrors vanilla `ServerLevel.pathTypesByPosCache` so every mob in the world shares one
+/// warm direct-mapped `PathTypeCache` (saving ~36 KB per mob) and avoids reallocating
+/// `WalkNodeEvaluator` hash maps on every A* search.
+struct WorldPathfindingScratch {
+    path_type_cache: PathTypeCache,
+    evaluator: Option<WalkNodeEvaluator>,
+}
+
+impl WorldPathfindingScratch {
+    fn new() -> Self {
+        Self {
+            path_type_cache: PathTypeCache::new(),
+            evaluator: None,
+        }
+    }
+}
+
 /// A struct that represents a world.
 pub struct World {
     pub(crate) damage_history: Weak<DamageHistory>,
@@ -311,6 +340,16 @@ pub struct World {
     /// A `OnceLock` keeps the world constructible before the server exists while
     /// still letting world-local code reach server-owned systems.
     pub server: OnceLock<Weak<Server>>,
+    /// Lock-free reference to the server-wide MSPT profiler (or a test profiler).
+    mspt_profiler: ArcSwapOption<MsptProfiler>,
+    /// Pre-interned `"domain:world"` scope string for zero-alloc profiler samples.
+    profiler_world_tag: Arc<str>,
+    /// Smart proximity ticking, DAB, EAR, and predictive wake-up settings.
+    performance_config: ArcSwap<PerformanceConfig>,
+    /// Tracks per-player horizontal motion across ticks for predictive wake-up corridors.
+    motion_tracker: SyncMutex<PlayerMotionTracker>,
+    /// Lock-free per-tick snapshot of player proximity and predictive wake-up corridors.
+    activation_snapshot: ArcSwap<WorldActivationSnapshot>,
     /// Loaded world identifier (`domain:world`).
     pub key: Identifier,
     /// Vanilla dimension type for this loaded world.
@@ -328,6 +367,10 @@ pub struct World {
     pub map_states: SyncMutex<map_state::MapStates>,
     /// Runtime world border state.
     world_border: SyncMutex<WorldBorder>,
+    /// Lock-free snapshot of the current world border for collision and boundary queries.
+    world_border_snapshot: ArcSwap<WorldBorderSnapshot>,
+    /// Whether the world border is currently lerping and needs per-tick advancement.
+    world_border_moving: AtomicBool,
     /// Vanilla sleeping player counts for night-skip checks.
     sleep_status: SyncMutex<sleep_status::SleepStatus>,
     /// Server view distance (maximum chunk radius).
@@ -342,6 +385,8 @@ pub struct World {
     pub sea_level: i32,
     /// Default game mode for first-visit player data.
     default_gamemode: AtomicI8,
+    /// Cached `max_entity_cramming` game rule to avoid per-entity `RwLock` reads during pushing.
+    cached_max_entity_cramming: AtomicI32,
     /// Whether the tick rate is running normally (not frozen/paused).
     /// When false, movement validation checks are skipped.
     tick_runs_normally: AtomicBool,
@@ -349,6 +394,8 @@ pub struct World {
     handling_tick: AtomicBool,
     /// Ordered, duplicate-suppressing server block events awaiting execution.
     block_events: SyncMutex<BlockEventQueue>,
+    /// Lock-free mirror indicating whether `block_events` may be non-empty.
+    has_block_events: AtomicBool,
     /// Vanilla collecting neighbor updater shared by all live block mutations.
     neighbor_updater: CollectingNeighborUpdater,
     /// Central runtime entity ownership and lookup.
@@ -362,8 +409,18 @@ pub struct World {
     entity_tracker: EntityTracker,
     /// Runtime IDs for pathfinder mobs currently visible to the active world.
     navigating_mobs: NavigatingMobTracker,
+    /// World-shared path-type cache (vanilla `ServerLevel.pathTypesByPosCache`) and reusable
+    /// walk node evaluator scratch buffers shared across mob pathfinding calls.
+    pathfinding_scratch: SyncMutex<WorldPathfindingScratch>,
+    /// Lock-free indicator set once mob pathfinding has populated `pathfinding_scratch`,
+    /// avoiding a mutex lock on every `set_block` in worlds without active pathfinding.
+    has_path_type_cache_entries: AtomicBool,
     /// Weather Data needed for animating starting and stopping of rain clientside
     pub weather: SyncMutex<Weather>,
+    /// Lock-free mirror of [`Self::is_raining`].
+    is_raining_cached: AtomicBool,
+    /// Lock-free mirror of [`Self::is_thundering`].
+    is_thundering_cached: AtomicBool,
     /// Per-level recent toggle history used by vanilla redstone-torch burnout.
     redstone_torch_toggles: SyncMutex<redstone::RedstoneTorchToggleTracker>,
     /// World registration and sparse head index for chunk-owned scheduled ticks.
@@ -378,6 +435,8 @@ pub struct World {
     pub poi_storage: SyncMutex<PointOfInterestStorage>,
     /// World-change requests queued by world-local ticks for server safe-point processing.
     pending_world_changes: SyncMutex<Vec<(SharedEntity, WorldChangeRequest)>>,
+    /// Lock-free indicator for whether `pending_world_changes` is non-empty.
+    has_pending_world_changes: AtomicBool,
 }
 
 impl World {
@@ -523,6 +582,12 @@ impl World {
         };
         let world_border = WorldBorder::new(level_data.data().world_border)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let world_border_snapshot = world_border.snapshot();
+        let world_border_moving = world_border.is_moving();
+        let cached_max_entity_cramming = level_data
+            .data()
+            .game_rules_values
+            .get(&MAX_ENTITY_CRAMMING, &REGISTRY.game_rules);
         // let generator = Arc::new(ChunkGeneratorType::Flat(FlatChunkGenerator::new(
         //     REGISTRY
         //         .blocks
@@ -540,6 +605,14 @@ impl World {
                 weather.thunder_level = 1.0;
             }
         }
+        let can_have_weather = dimension_type.has_skylight
+            && !dimension_type.has_ceiling
+            && dimension_type.key != vanilla_dimension_types::THE_END.key;
+        let is_raining_cached = weather.rain_level > 0.2 && can_have_weather;
+        let is_thundering_cached =
+            weather.rain_level * weather.thunder_level > 0.9 && can_have_weather;
+
+        let profiler_world_tag: Arc<str> = Arc::from(key.to_string());
 
         Ok(Arc::new_cyclic(|weak_self: &Weak<World>| {
             let chunk_map = Arc::new(ChunkMap::new_with_storage_and_ticket_storage(
@@ -569,6 +642,11 @@ impl World {
                 dragon_fight: dragon_fight_state,
                 player_area_map: PlayerAreaMap::new(),
                 server: OnceLock::new(),
+                mspt_profiler: ArcSwapOption::empty(),
+                profiler_world_tag,
+                performance_config: ArcSwap::from_pointee(PerformanceConfig::default()),
+                motion_tracker: SyncMutex::new(PlayerMotionTracker::new()),
+                activation_snapshot: ArcSwap::from_pointee(WorldActivationSnapshot::bypass()),
                 key,
                 dimension_type,
                 game_time: level_data.game_time_handle(),
@@ -576,6 +654,8 @@ impl World {
                 saved_data,
                 map_states: SyncMutex::new(map_states),
                 world_border: SyncMutex::new(world_border),
+                world_border_snapshot: ArcSwap::from_pointee(world_border_snapshot),
+                world_border_moving: AtomicBool::new(world_border_moving),
                 sleep_status: SyncMutex::new(sleep_status::SleepStatus::default()),
                 view_distance,
                 simulation_distance,
@@ -583,9 +663,11 @@ impl World {
                 is_flat,
                 sea_level,
                 default_gamemode: AtomicI8::new(default_gamemode.into()),
+                cached_max_entity_cramming: AtomicI32::new(cached_max_entity_cramming),
                 tick_runs_normally: AtomicBool::new(true),
                 handling_tick: AtomicBool::new(false),
                 block_events: SyncMutex::new(BlockEventQueue::default()),
+                has_block_events: AtomicBool::new(false),
                 neighbor_updater: CollectingNeighborUpdater::new(max_chained_neighbor_updates),
                 entity_manager: WorldEntityManager::new(),
                 domain_entity_directory: SyncRwLock::new(None),
@@ -593,7 +675,11 @@ impl World {
                 game_event_listener_count: GameEventListenerCount::shared(),
                 entity_tracker: EntityTracker::new(),
                 navigating_mobs: NavigatingMobTracker::new(),
+                pathfinding_scratch: SyncMutex::new(WorldPathfindingScratch::new()),
+                has_path_type_cache_entries: AtomicBool::new(false),
                 weather: SyncMutex::new(weather),
+                is_raining_cached: AtomicBool::new(is_raining_cached),
+                is_thundering_cached: AtomicBool::new(is_thundering_cached),
                 redstone_torch_toggles: SyncMutex::new(
                     redstone::RedstoneTorchToggleTracker::default(),
                 ),
@@ -602,8 +688,46 @@ impl World {
                 scheduled_fluid_ticks_this_tick: SyncMutex::new(None),
                 poi_storage: SyncMutex::new(PointOfInterestStorage::new()),
                 pending_world_changes: SyncMutex::new(Vec::new()),
+                has_pending_world_changes: AtomicBool::new(false),
             }
         }))
+    }
+
+    /// Invalidates a single block position in the world-shared `PathTypeCache`.
+    pub(crate) fn invalidate_path_type(&self, pos: BlockPos) {
+        if !self.has_path_type_cache_entries.load(Ordering::Acquire) {
+            return;
+        }
+        self.pathfinding_scratch
+            .lock()
+            .path_type_cache
+            .invalidate(pos);
+    }
+
+    /// Runs a pathfinding search using the world-shared `PathTypeCache` and reusable
+    /// `WalkNodeEvaluator` scratch buffers.
+    pub(crate) fn with_pathfinding_scratch<R>(
+        &self,
+        settings: MobPathSettings,
+        f: impl FnOnce(&mut PathTypeCache, &mut WalkNodeEvaluator) -> R,
+    ) -> R {
+        self.has_path_type_cache_entries
+            .store(true, Ordering::Release);
+        let mut scratch = self.pathfinding_scratch.lock();
+        let WorldPathfindingScratch {
+            path_type_cache,
+            evaluator,
+        } = &mut *scratch;
+        let mut active = match evaluator.take() {
+            Some(mut existing) => {
+                existing.reset_for_settings(settings);
+                existing
+            }
+            None => WalkNodeEvaluator::new(settings),
+        };
+        let result = f(path_type_cache, &mut active);
+        *evaluator = Some(active);
+        result
     }
 
     /// Vanilla `ServerLevel.save`: writes `level.dat`, the saved-data sets, and
@@ -722,6 +846,59 @@ impl World {
     /// link is filled once during startup; callers must tolerate `None` in tests.
     pub fn attach_server(&self, server: &Arc<Server>) {
         let _ = self.server.set(Arc::downgrade(server));
+        self.mspt_profiler
+            .store(Some(Arc::clone(&server.mspt_profiler)));
+    }
+
+    /// Attaches a standalone MSPT profiler (for benchmarks and unit tests without a full `Server`).
+    pub fn attach_mspt_profiler(&self, profiler: Arc<MsptProfiler>) {
+        self.mspt_profiler.store(Some(profiler));
+    }
+
+    /// Returns the attached MSPT profiler when profiling is enabled.
+    #[must_use]
+    pub fn mspt_profiler(&self) -> Option<Arc<MsptProfiler>> {
+        self.mspt_profiler
+            .load_full()
+            .filter(|profiler| profiler.is_enabled())
+    }
+
+    /// Pre-interned world key tag used for profiler spans.
+    #[must_use]
+    pub(crate) const fn profiler_world_tag(&self) -> &Arc<str> {
+        &self.profiler_world_tag
+    }
+
+    /// Returns the lock-free cached `max_entity_cramming` game rule value.
+    #[inline]
+    #[must_use]
+    pub fn cached_max_entity_cramming(&self) -> i32 {
+        self.cached_max_entity_cramming.load(Ordering::Relaxed)
+    }
+
+    /// Updates the smart proximity ticking, DAB, EAR, and predictive wake-up configuration.
+    pub fn set_performance_config(&self, config: PerformanceConfig) {
+        self.performance_config.store(Arc::new(config));
+    }
+
+    /// Returns the current smart proximity ticking configuration.
+    #[must_use]
+    pub fn performance_config(&self) -> PerformanceConfig {
+        **self.performance_config.load()
+    }
+
+    /// Returns the lock-free proximity/predictive activation snapshot for the current tick.
+    #[must_use]
+    pub(crate) fn activation_snapshot(&self) -> Arc<WorldActivationSnapshot> {
+        self.activation_snapshot.load_full()
+    }
+
+    /// Returns the predictive chunk lead vector `(dx_chunks, dz_chunks)` for a player.
+    #[must_use]
+    pub(crate) fn player_predictive_chunk_lead(&self, player_entity_id: i32) -> (f64, f64) {
+        self.activation_snapshot
+            .load()
+            .player_predictive_chunk_lead(player_entity_id)
     }
 
     /// Returns the owning server, if this world has been attached to one.
@@ -767,7 +944,19 @@ impl World {
     /// spawn ring is rebuilt on the next fight tick.
     pub fn on_end_crystal_destroyed_by(
         self: &Arc<Self>,
-        _pos: BlockPos,
+        pos: BlockPos,
+        source: Option<&DamageSource>,
+    ) {
+        self.on_end_crystal_destroyed_by_crystal(None, pos, source);
+    }
+
+    /// Vanilla `EnderDragonFight.onCrystalDestroyed(EndCrystal, DamageSource)` with
+    /// the crystal entity id so the live dragon can deal 10.0 head damage when its
+    /// active healing crystal is destroyed.
+    pub fn on_end_crystal_destroyed_by_crystal(
+        self: &Arc<Self>,
+        crystal_id: Option<i32>,
+        pos: BlockPos,
         source: Option<&DamageSource>,
     ) {
         if !self.is_end_dimension_type() {
@@ -792,8 +981,7 @@ impl World {
         if let Some(entity) = dragon_entity
             && let Some(dragon) = entity.as_ref().downcast_ref::<EnderDragonEntity>()
         {
-            let player = source.and_then(DamageSource::causing_entity).cloned();
-            on_crystal_destroyed(dragon, player.as_ref());
+            on_crystal_destroyed(dragon, self, crystal_id, pos, source);
         }
     }
 
@@ -894,12 +1082,16 @@ impl World {
         if !self.dragon_fight.has_nearby_players() {
             // Vanilla drops the arena ticket once nobody is watching, so the arena
             // can unload again.
-            self.chunk_map.remove_dragon_ticket();
+            if self.dragon_fight.set_dragon_ticket_active(false) {
+                self.chunk_map.remove_dragon_ticket();
+            }
             return;
         }
 
         // Vanilla keeps the `-8..=8` arena resident while the fight has players.
-        self.chunk_map.add_dragon_ticket();
+        if self.dragon_fight.set_dragon_ticket_active(true) {
+            self.chunk_map.add_dragon_ticket();
+        }
 
         // Vanilla bails out of the whole tick body until the arena is loaded.
         if !self.is_arena_loaded() {
@@ -954,6 +1146,18 @@ impl World {
     /// Vanilla `EnderDragonFight.updatePlayers`: the bar's player set is every
     /// living player within 192 blocks of `(origin.x, 128 + origin.y, origin.z)`.
     fn update_dragon_fight_players(self: &Arc<Self>) {
+        let eligible = self.eligible_dragon_boss_bar_players();
+        self.dragon_fight
+            .set_has_nearby_players(!eligible.is_empty());
+        self.sync_dragon_boss_bar_with_eligible(&eligible);
+    }
+
+    /// Collects the UUIDs of every living player in this world within vanilla's
+    /// `EnderDragonFight` 192-block radius of `(origin.x, 128, origin.z)`.
+    fn eligible_dragon_boss_bar_players(&self) -> Vec<Uuid> {
+        if self.players.is_empty() {
+            return Vec::new();
+        }
         let origin = dragon_fight::DragonFight::podium_pos();
         let center = DVec3::new(
             f64::from(origin.x()),
@@ -961,17 +1165,29 @@ impl World {
             f64::from(origin.z()),
         );
         let radius_squared = dragon_fight::PLAYER_SCAN_RADIUS * dragon_fight::PLAYER_SCAN_RADIUS;
-        let mut has_players = false;
-        self.players.iter_players(|_, player| {
+        let mut eligible = Vec::new();
+        self.players.iter_players(|uuid, player| {
             if player.is_alive()
                 && Entity::position(player.as_ref()).distance_squared(center) <= radius_squared
             {
-                has_players = true;
-                return false;
+                eligible.push(*uuid);
             }
             true
         });
-        self.dragon_fight.set_has_nearby_players(has_players);
+        eligible
+    }
+
+    /// Removes a departing player from all world-scoped boss bars (Ender Dragon
+    /// and raids) and immediately sends `CBossEvent::remove` so bars never linger
+    /// across dimension changes, respawns, or disconnects.
+    pub(crate) fn remove_player_from_boss_bars(&self, player: &Player) {
+        if self
+            .dragon_fight
+            .remove_boss_bar_viewer(&player.gameprofile.id())
+        {
+            player.send_packet(CBossEvent::remove(dragon_bar_uuid()));
+        }
+        self.raids.remove_player_viewer(player);
     }
 
     /// Vanilla `EnderDragonFight.isArenaLoaded`: every chunk in the `-8..=8`
@@ -1248,47 +1464,62 @@ impl World {
         owns
     }
 
-    /// Publishes the fight state to the server's boss-bar registry, which is what
-    /// actually reaches clients.
-    ///
-    /// Vanilla's `ServerPlayer.sendBossEvent` only writes the wire when a field
-    /// actually changed, so this keeps the previous definition and skips the
-    /// update when the dragon's health fraction is unchanged.
+    /// Reconciles the End-scoped Ender Dragon boss bar against eligible nearby
+    /// players in this world and sends progress updates when the dragon's health
+    /// fraction changes.
     fn sync_dragon_boss_bar(self: &Arc<Self>) {
-        let Some(server) = self.server() else {
-            return;
+        let eligible = if self.dragon_fight.bar_visible() {
+            self.eligible_dragon_boss_bar_players()
+        } else {
+            Vec::new()
         };
-        let bar = BossBar {
-            uuid: dragon_bar_uuid(),
-            name: text_components::TextComponent::translated(TranslatedMessage {
+        self.sync_dragon_boss_bar_with_eligible(&eligible);
+    }
+
+    fn sync_dragon_boss_bar_with_eligible(&self, eligible: &[Uuid]) {
+        const DRAGON_BOSS_BAR_FLAGS: u8 = 0x02 | 0x04; // Play boss music + create world fog
+        let visible = self.dragon_fight.bar_visible();
+        let (added, removed, current) = self.dragon_fight.sync_boss_bar_viewers(visible, eligible);
+        let uuid = dragon_bar_uuid();
+        for player_uuid in removed {
+            if let Some(player) = self.players.get_by_uuid(&player_uuid) {
+                player.send_packet(CBossEvent::remove(uuid));
+            }
+        }
+        if !visible {
+            return;
+        }
+        let progress = self.dragon_fight.progress().clamp(0.0, 1.0);
+        if !added.is_empty() {
+            let name = TextComponent::translated(TranslatedMessage {
                 key: "entity.minecraft.ender_dragon".into(),
                 fallback: None,
                 args: None,
-            }),
-            progress: self.dragon_fight.progress(),
-            color: BossBarColor::Pink,
-            overlay: BossBarOverlay::Progress,
-            flags: 0,
-            visible: self.dragon_fight.bar_visible(),
-        };
-        let previous = server
-            .boss_bars
-            .insert(DRAGON_BAR_ID.to_owned(), bar.clone());
-        let Some(previous) = previous else {
-            // A brand new bar has to be pushed in full before updates matter.
-            self.broadcast_to_all::<CBossEvent>(bar.add_packet());
-            return;
-        };
-        if previous.progress.to_bits() == bar.progress.to_bits() && previous.visible == bar.visible
-        {
-            return;
+            });
+            for player_uuid in &added {
+                if let Some(player) = self.players.get_by_uuid(player_uuid) {
+                    player.send_packet(CBossEvent::add(
+                        uuid,
+                        name.clone(),
+                        progress,
+                        BossBarColor::Pink,
+                        BossBarOverlay::Progress,
+                        DRAGON_BOSS_BAR_FLAGS,
+                    ));
+                }
+            }
         }
-        self.broadcast_to_all::<CBossEvent>(CBossEvent {
-            uuid: bar.uuid,
-            action: BossEventAction::UpdateProgress {
-                progress: bar.progress,
-            },
-        });
+        if let Some(changed_progress) = self.dragon_fight.take_progress_if_changed() {
+            let clamped = changed_progress.clamp(0.0, 1.0);
+            for player_uuid in current {
+                if added.contains(&player_uuid) {
+                    continue;
+                }
+                if let Some(player) = self.players.get_by_uuid(&player_uuid) {
+                    player.send_packet(CBossEvent::update_progress(uuid, clamped));
+                }
+            }
+        }
     }
 
     /// Vanilla `EnderDragonFight.setDragonKilled`: empties the bar, opens the
@@ -1330,15 +1561,14 @@ impl World {
         );
     }
 
-    /// Removes the dragon boss bar from the registry and the clients.
+    /// Removes the dragon boss bar from every viewer currently watching it.
     fn hide_dragon_boss_bar(self: &Arc<Self>) {
-        let Some(server) = self.server() else {
-            return;
-        };
-        let Some(bar) = server.boss_bars.remove(DRAGON_BAR_ID) else {
-            return;
-        };
-        self.broadcast_to_all::<CBossEvent>(bar.remove_packet());
+        let uuid = dragon_bar_uuid();
+        for player_uuid in self.dragon_fight.drain_boss_bar_viewers() {
+            if let Some(player) = self.players.get_by_uuid(&player_uuid) {
+                player.send_packet(CBossEvent::remove(uuid));
+            }
+        }
     }
 
     /// Vanilla `EnderDragonFight.spawnExitPortal(activated)`: drop the
@@ -1467,6 +1697,16 @@ impl World {
         self.chunk_map.dimension_kept_active()
     }
 
+    /// Returns whether this world has no players, loaded/pending chunks, or
+    /// ticking entities and is therefore cheap enough to tick inline without
+    /// waking its dedicated worker thread.
+    #[must_use]
+    pub fn is_idle_for_inline_tick(&self) -> bool {
+        self.players.is_empty()
+            && self.chunk_map.is_idle()
+            && !self.entity_manager.has_ticking_entities()
+    }
+
     /// Vanilla keeps ticking removed players from their connection.
     ///
     /// Steel ticks players through the entity manager, which skips removed
@@ -1496,6 +1736,42 @@ impl World {
         runs_normally: bool,
     ) -> WorldGameTickTimings {
         let world_start = Instant::now();
+        let profiler = self.mspt_profiler();
+        let world_tag = self.profiler_world_tag();
+
+        // Ultra-fast idle exit for empty dimensions (e.g. unvisited Nether/End with
+        // no players, loaded chunks, entities, block entities, block events, or moving border).
+        if self.is_idle_for_inline_tick()
+            && !self.has_block_events.load(Ordering::Acquire)
+            && !self.world_border_moving.load(Ordering::Relaxed)
+            && self.block_entity_tickers.is_empty()
+            && self.entity_tracker.is_empty()
+        {
+            self.set_tick_runs_normally(runs_normally);
+            if runs_normally {
+                if self.dimension_type.has_skylight {
+                    self.tick_weather();
+                }
+                self.tick_time();
+            }
+            let elapsed = world_start.elapsed();
+            if let Some(prof) = profiler.as_deref() {
+                prof.record_world_span(
+                    MsptCategory::World,
+                    world_tag,
+                    "world.tick_total",
+                    elapsed,
+                    1,
+                    "steel-core/src/world/mod.rs (World::tick_game)",
+                    "Top-level dimension tick wall time; compare child world.* spans.",
+                );
+            }
+            return WorldGameTickTimings {
+                elapsed,
+                chunk_map: ChunkMapGameTickTimings::default(),
+                entity_tick: Duration::ZERO,
+            };
+        }
         let (is_overloaded, overload_ticks) =
             self.server
                 .get()
@@ -1508,6 +1784,7 @@ impl World {
                 });
         // Lightest + critical first: border/weather/time are tiny and affect
         // player position/time sync, so they always run.
+        let env_start = profiler.as_ref().map(|_| Instant::now());
         let lookup_cache_scope = GameplayChunkLookupCacheScope::enter(&self.chunk_map);
         self.handling_tick.store(true, Ordering::Relaxed);
         self.set_tick_runs_normally(runs_normally);
@@ -1521,11 +1798,52 @@ impl World {
         }
 
         let random_tick_speed = self.get_game_rule(&RANDOM_TICK_SPEED) as u32;
+        let max_entity_cramming = self.get_game_rule(&MAX_ENTITY_CRAMMING);
+        self.cached_max_entity_cramming
+            .store(max_entity_cramming, Ordering::Relaxed);
+
+        // Refresh per-tick player proximity + predictive wake-up corridors (O(players),
+        // lock-free reads for ChunkMap, WorldEntityManager, and ChunkSender).
+        let activation_start = profiler.as_ref().map(|_| Instant::now());
+        let activation = {
+            let perf = **self.performance_config.load();
+            let snapshot = Arc::new(self.motion_tracker.lock().build_snapshot(
+                &self.players,
+                perf,
+                tick_count,
+            ));
+            self.activation_snapshot.store(Arc::clone(&snapshot));
+            snapshot
+        };
+        if let (Some(prof), Some(start)) = (profiler.as_deref(), activation_start) {
+            prof.record_world_span(
+                MsptCategory::World,
+                world_tag,
+                "world.activation_snapshot",
+                start.elapsed(),
+                1,
+                "steel-core/src/world/activation.rs (PlayerMotionTracker::build_snapshot)",
+                "Avoid per-anchor grid bucket scans and rebuild only data needed for current players.",
+            );
+        }
 
         let early_lookup_stats = lookup_cache_scope.finish();
+        if let (Some(prof), Some(start)) = (profiler.as_deref(), env_start) {
+            prof.record_world_span(
+                MsptCategory::World,
+                world_tag,
+                "world.border_weather_sleep_time",
+                start.elapsed(),
+                1,
+                "steel-core/src/world/mod.rs (World::tick_game)",
+                "Check weather/time broadcast allocations and world border updates.",
+            );
+        }
+
         // Chunk source updates + random ticks are the heaviest part of the
         // world tick. If the server is overloaded we defer random ticks to
         // the next tick (they are stateless) while still advancing tickets.
+        let chunk_map_start = profiler.as_ref().map(|_| Instant::now());
         let mut chunk_map_timings = if is_overloaded && random_tick_speed > 0 {
             // Подключено к ядру идеал: budget_factor из TickOverloadGuard (0.6/0.35/0.25) без аллока,
             // лёгкие+важные сначала — сохраняем precipitation, срезаем randomTick по бюджету MSPT.
@@ -1542,32 +1860,97 @@ impl World {
             self.chunk_map
                 .tick_game(self, tick_count, random_tick_speed, runs_normally)
         };
+        if let (Some(prof), Some(start)) = (profiler.as_deref(), chunk_map_start) {
+            prof.record_world_span(
+                MsptCategory::World,
+                world_tag,
+                "world.chunk_map_total",
+                start.elapsed(),
+                1,
+                "steel-core/src/chunk/chunk_map/mod.rs (ChunkMap::tick_game)",
+                "Inspect child chunk.* spans (random_ticks, scheduled ticks, ticket_updates, broadcasts).",
+            );
+        }
         chunk_map_timings.lookup_cache.merge(early_lookup_stats);
         let lookup_cache_scope = GameplayChunkLookupCacheScope::enter(&self.chunk_map);
 
         if runs_normally {
             let _span = tracing::trace_span!("block_events").entered();
+            let be_ev_start = profiler.as_ref().map(|_| Instant::now());
             self.run_block_events();
+            if let (Some(prof), Some(start)) = (profiler.as_deref(), be_ev_start) {
+                prof.record_world_span(
+                    MsptCategory::BlockEvent,
+                    world_tag,
+                    "world.block_events",
+                    start.elapsed(),
+                    1,
+                    "steel-core/src/world/block_event.rs (World::run_block_events)",
+                    "Reduce lock contention and packet encoding per piston/note-block event.",
+                );
+            }
         }
 
         // Vanilla clears this before ticking entities and block entities.
         self.handling_tick.store(false, Ordering::Relaxed);
 
+        let removed_start = profiler.as_ref().map(|_| Instant::now());
         self.tick_removed_players();
+        if let (Some(prof), Some(start)) = (profiler.as_deref(), removed_start) {
+            prof.record_world_span(
+                MsptCategory::World,
+                world_tag,
+                "world.removed_players",
+                start.elapsed(),
+                1,
+                "steel-core/src/world/mod.rs (World::tick_removed_players)",
+                "Keep removed player queue lock-free when empty.",
+            );
+        }
 
         let entity_tick = {
             let _span = tracing::trace_span!("entity_tick").entered();
             let start = Instant::now();
-            let dirty_chunks = self.entity_manager.tick_entities(
+            let profiler_arg = profiler.as_deref().map(|prof| (prof, world_tag));
+            let dirty_chunks = self.entity_manager.tick_entities_profiled(
                 tick_count as i32,
                 runs_normally,
                 is_overloaded,
                 overload_ticks,
+                Some(activation.as_ref()),
+                profiler_arg,
             );
+            let dirty_start = profiler.as_ref().map(|_| Instant::now());
+            let dirty_count = dirty_chunks.len() as u64;
             for chunk in dirty_chunks {
                 self.mark_chunk_dirty(chunk);
             }
-            start.elapsed()
+            if let (Some(prof), Some(d_start)) = (profiler.as_deref(), dirty_start)
+                && dirty_count > 0
+            {
+                prof.record_world_span(
+                    MsptCategory::Entity,
+                    world_tag,
+                    "world.entities_mark_dirty",
+                    d_start.elapsed(),
+                    dirty_count,
+                    "steel-core/src/world/mod.rs (World::mark_chunk_dirty)",
+                    "Batch chunk dirty marks after entity ticking.",
+                );
+            }
+            let elapsed = start.elapsed();
+            if let Some(prof) = profiler.as_deref() {
+                prof.record_world_span(
+                    MsptCategory::World,
+                    world_tag,
+                    "world.entities_total",
+                    elapsed,
+                    1,
+                    "steel-core/src/entity/manager/mod.rs (WorldEntityManager::tick_entities)",
+                    "Inspect top entity:<type> rows for AI, navigation, collision, or physics hotspots.",
+                );
+            }
+            elapsed
         };
 
         {
@@ -1575,7 +1958,19 @@ impl World {
             let start = Instant::now();
             self.block_entity_tickers
                 .tick(self, runs_normally, is_overloaded, overload_ticks);
-            chunk_map_timings.tick_block_entities = start.elapsed();
+            let elapsed = start.elapsed();
+            chunk_map_timings.tick_block_entities = elapsed;
+            if let Some(prof) = profiler.as_deref() {
+                prof.record_world_span(
+                    MsptCategory::World,
+                    world_tag,
+                    "world.block_entities_total",
+                    elapsed,
+                    1,
+                    "steel-core/src/world/block_entity_ticker.rs (WorldBlockEntityTickers::tick)",
+                    "Inspect top block_entity:<type> rows (hoppers, furnaces, beacons).",
+                );
+            }
         }
 
         // Natural spawning and custom spawners are heavy and stateless per tick:
@@ -1585,44 +1980,151 @@ impl World {
         let should_spawn = !is_overloaded || tick_count.is_multiple_of(2);
         if runs_normally && should_spawn {
             let _span = tracing::trace_span!("natural_spawning").entered();
+            let spawn_start = profiler.as_ref().map(|_| Instant::now());
             tick_natural_spawning(self, tick_count as usize);
+            if let (Some(prof), Some(start)) = (profiler.as_deref(), spawn_start) {
+                prof.record_world_span(
+                    MsptCategory::Spawner,
+                    world_tag,
+                    "spawner.natural_spawning",
+                    start.elapsed(),
+                    1,
+                    "steel-core/src/entity/natural_spawner.rs (tick_natural_spawning)",
+                    "Optimize mobcap scan, spawnable chunk iteration, and block-light/biome queries.",
+                );
+            }
         }
 
         if runs_normally && should_spawn {
             // Vanilla runs the wandering trader spawner from `ServerLevel`'s
             // custom spawners, once per tick; its own 1200-tick schedule makes
             // the call cheap on the other 1199. Lightest+important first.
+            let trader_start = profiler.as_ref().map(|_| Instant::now());
             self.tick_wandering_trader_spawner();
+            if let (Some(prof), Some(start)) = (profiler.as_deref(), trader_start) {
+                prof.record_world_span(
+                    MsptCategory::Spawner,
+                    world_tag,
+                    "spawner.wandering_trader",
+                    start.elapsed(),
+                    1,
+                    "steel-core/src/world/mod.rs (tick_wandering_trader_spawner)",
+                    "Avoid scanning all entities/chunks on non-spawn ticks.",
+                );
+            }
+            let phantom_start = profiler.as_ref().map(|_| Instant::now());
             self.tick_phantom_spawner();
+            if let (Some(prof), Some(start)) = (profiler.as_deref(), phantom_start) {
+                prof.record_world_span(
+                    MsptCategory::Spawner,
+                    world_tag,
+                    "spawner.phantom",
+                    start.elapsed(),
+                    1,
+                    "steel-core/src/entity/phantom_spawner.rs (PhantomSpawner::tick)",
+                    "Short-circuit when no players are online or gamerule disables insomnia.",
+                );
+            }
+            let patrol_start = profiler.as_ref().map(|_| Instant::now());
             self.tick_patrol_spawner();
+            if let (Some(prof), Some(start)) = (profiler.as_deref(), patrol_start) {
+                prof.record_world_span(
+                    MsptCategory::Spawner,
+                    world_tag,
+                    "spawner.patrol",
+                    start.elapsed(),
+                    1,
+                    "steel-core/src/entity/patrol_spawner.rs (PatrolSpawner::tick)",
+                    "Avoid locking/scanning players when cooldown timer is active.",
+                );
+            }
+            let dragon_start = profiler.as_ref().map(|_| Instant::now());
             self.tick_dragon_fight();
+            if let (Some(prof), Some(start)) = (profiler.as_deref(), dragon_start) {
+                prof.record_world_span(
+                    MsptCategory::Spawner,
+                    world_tag,
+                    "spawner.dragon_fight",
+                    start.elapsed(),
+                    1,
+                    "steel-core/src/world/mod.rs (tick_dragon_fight)",
+                    "Skip immediately in non-End dimensions.",
+                );
+            }
         } else if runs_normally && is_overloaded {
             // Even under overload, dragon fight is important in the End – run it
             // with reduced frequency (every 4th tick) to keep the fight in sync.
             if tick_count.is_multiple_of(4) {
+                let dr_start = profiler.as_ref().map(|_| Instant::now());
                 self.tick_dragon_fight();
+                if let (Some(prof), Some(start)) = (profiler.as_deref(), dr_start) {
+                    prof.record_world_span(
+                        MsptCategory::Spawner,
+                        world_tag,
+                        "spawner.dragon_fight",
+                        start.elapsed(),
+                        1,
+                        "steel-core/src/world/mod.rs (tick_dragon_fight)",
+                        "Skip immediately in non-End dimensions.",
+                    );
+                }
             }
         }
 
         {
             let _span = tracing::trace_span!("entity_tracker_send_changes").entered();
-            self.entity_tracker.send_changes(
+            let tracker_start = profiler.as_ref().map(|_| Instant::now());
+            let profiler_arg = profiler.as_deref().map(|prof| (prof, world_tag));
+            let player_lookup = broadcasts::TickPlayerLookup::from_players(&self.players);
+            self.entity_tracker.send_changes_profiled(
                 |chunk| self.get_packet_tracking_players(chunk),
-                |player_id| self.players.get_by_entity_id(player_id),
+                |player_id| player_lookup.get(player_id).map(Arc::clone),
                 EntityChangeSenders {
                     movement: |entity_id, packet| {
-                        self.broadcast_movement_sync_to_entity_trackers(entity_id, packet, None);
-                    },
-                    self_movement: |player_id, packet| {
+                        if player_lookup.is_empty() {
+                            return;
+                        }
+                        let mut recipient_ids = SmallVec::<[i32; 8]>::new();
+                        if !self.entity_tracker.collect_tracking_player_ids_except(
+                            entity_id,
+                            None,
+                            &mut recipient_ids,
+                        ) {
+                            return;
+                        }
                         let Some(encoded) = self.encode_movement_sync_packet(packet) else {
                             return;
                         };
-                        let Some(player) = self.players.get_by_entity_id(player_id) else {
+                        broadcasts::send_encoded_to_player_ids(
+                            &player_lookup,
+                            &recipient_ids,
+                            None,
+                            encoded,
+                        );
+                    },
+                    self_movement: |player_id, packet| {
+                        let Some(player) = player_lookup.get(player_id) else {
+                            return;
+                        };
+                        let Some(encoded) = self.encode_movement_sync_packet(packet) else {
                             return;
                         };
                         player.connection.send_encoded(encoded);
                     },
                     entity_data: |entity_id, dirty_entity_data| {
+                        if player_lookup.is_empty() {
+                            return;
+                        }
+                        let self_player = player_lookup.get(entity_id);
+                        let mut recipient_ids = SmallVec::<[i32; 8]>::new();
+                        let has_trackers = self.entity_tracker.collect_tracking_player_ids_except(
+                            entity_id,
+                            None,
+                            &mut recipient_ids,
+                        );
+                        if !has_trackers && self_player.is_none() {
+                            return;
+                        }
                         let packet = CSetEntityData::new(entity_id, dirty_entity_data);
                         let Ok(encoded) = EncodedPacket::from_bare(
                             packet,
@@ -1631,12 +2133,27 @@ impl World {
                         ) else {
                             return;
                         };
-                        self.broadcast_to_entity_trackers_encoded(entity_id, encoded.clone(), None);
-                        if let Some(player) = self.players.get_by_entity_id(entity_id) {
-                            player.connection.send_encoded(encoded);
-                        }
+                        broadcasts::send_encoded_to_player_ids(
+                            &player_lookup,
+                            &recipient_ids,
+                            self_player,
+                            encoded,
+                        );
                     },
                     attributes: |entity_id, dirty_attributes| {
+                        if player_lookup.is_empty() {
+                            return;
+                        }
+                        let self_player = player_lookup.get(entity_id);
+                        let mut recipient_ids = SmallVec::<[i32; 8]>::new();
+                        let has_trackers = self.entity_tracker.collect_tracking_player_ids_except(
+                            entity_id,
+                            None,
+                            &mut recipient_ids,
+                        );
+                        if !has_trackers && self_player.is_none() {
+                            return;
+                        }
                         let packet = CUpdateAttributes::new(entity_id, dirty_attributes);
                         let Ok(encoded) = EncodedPacket::from_bare(
                             packet,
@@ -1645,13 +2162,15 @@ impl World {
                         ) else {
                             return;
                         };
-                        self.broadcast_to_entity_trackers_encoded(entity_id, encoded.clone(), None);
-                        if let Some(player) = self.players.get_by_entity_id(entity_id) {
-                            player.connection.send_encoded(encoded);
-                        }
+                        broadcasts::send_encoded_to_player_ids(
+                            &player_lookup,
+                            &recipient_ids,
+                            self_player,
+                            encoded,
+                        );
                     },
                     mob_effects: |player_id, packet| {
-                        let Some(player) = self.players.get_by_entity_id(player_id) else {
+                        let Some(player) = player_lookup.get(player_id) else {
                             return;
                         };
                         match packet {
@@ -1660,6 +2179,17 @@ impl World {
                         }
                     },
                     equipment: |entity_id, packet: CSetEquipment| {
+                        if player_lookup.is_empty() {
+                            return;
+                        }
+                        let mut recipient_ids = SmallVec::<[i32; 8]>::new();
+                        if !self.entity_tracker.collect_tracking_player_ids_except(
+                            entity_id,
+                            None,
+                            &mut recipient_ids,
+                        ) {
+                            return;
+                        }
                         let Ok(encoded) = EncodedPacket::from_bare(
                             packet,
                             self.compression,
@@ -1667,14 +2197,30 @@ impl World {
                         ) else {
                             return;
                         };
-                        self.broadcast_to_entity_trackers_encoded(entity_id, encoded, None);
+                        broadcasts::send_encoded_to_player_ids(
+                            &player_lookup,
+                            &recipient_ids,
+                            None,
+                            encoded,
+                        );
                     },
                     passengers: |player_id, packet| {
-                        if let Some(player) = self.players.get_by_entity_id(player_id) {
+                        if let Some(player) = player_lookup.get(player_id) {
                             player.send_packet(packet);
                         }
                     },
                     entity_link: |entity_id, packet: CSetEntityLink| {
+                        if player_lookup.is_empty() {
+                            return;
+                        }
+                        let mut recipient_ids = SmallVec::<[i32; 8]>::new();
+                        if !self.entity_tracker.collect_tracking_player_ids_except(
+                            entity_id,
+                            None,
+                            &mut recipient_ids,
+                        ) {
+                            return;
+                        }
                         let Ok(encoded) = EncodedPacket::from_bare(
                             packet,
                             self.compression,
@@ -1682,17 +2228,47 @@ impl World {
                         ) else {
                             return;
                         };
-                        self.broadcast_to_entity_trackers_encoded(entity_id, encoded, None);
+                        broadcasts::send_encoded_to_player_ids(
+                            &player_lookup,
+                            &recipient_ids,
+                            None,
+                            encoded,
+                        );
                     },
                 },
+                profiler_arg,
+                true,
             );
+            if let (Some(prof), Some(start)) = (profiler.as_deref(), tracker_start) {
+                prof.record_world_span(
+                    MsptCategory::World,
+                    world_tag,
+                    "world.entity_tracker_total",
+                    start.elapsed(),
+                    1,
+                    "steel-core/src/entity/tracker/mod.rs (EntityTracker::send_changes)",
+                    "Inspect tracker.* child spans for per-entity delta scanning or packet encoding overhead.",
+                );
+            }
         }
 
         chunk_map_timings
             .lookup_cache
             .merge(lookup_cache_scope.finish());
+        let elapsed = world_start.elapsed();
+        if let Some(prof) = profiler.as_deref() {
+            prof.record_world_span(
+                MsptCategory::World,
+                world_tag,
+                "world.tick_total",
+                elapsed,
+                1,
+                "steel-core/src/world/mod.rs (World::tick_game)",
+                "Aggregate tick time for this dimension; inspect world.*/chunk.*/entity:* breakdown.",
+            );
+        }
         WorldGameTickTimings {
-            elapsed: world_start.elapsed(),
+            elapsed,
             chunk_map: chunk_map_timings,
             entity_tick,
         }
@@ -1708,6 +2284,9 @@ impl World {
 
     /// Runs vanilla `PhantomSpawner.tick` for this world.
     pub fn tick_phantom_spawner(self: &Arc<Self>) {
+        if !self.allows_phantoms() {
+            return;
+        }
         let world = Arc::clone(self);
         let mut spawner = self.phantoms.lock();
         spawner.tick(&world);
@@ -1715,6 +2294,9 @@ impl World {
 
     /// Runs vanilla `PatrolSpawner.tick` for this world.
     pub fn tick_patrol_spawner(self: &Arc<Self>) {
+        if !self.allows_patrols() {
+            return;
+        }
         let world = Arc::clone(self);
         let mut spawner = self.patrols.lock();
         spawner.tick(&world);
@@ -1752,6 +2334,9 @@ impl World {
 
     /// Runs vanilla `WanderingTraderSpawner.tick` for this world.
     pub fn tick_wandering_trader_spawner(self: &Arc<Self>) {
+        if !self.allows_wandering_traders() {
+            return;
+        }
         // Clone the handle out of the lock so the spawner can query the world
         // (entities, heightmaps, game rules) while it holds its own state.
         let world = Arc::clone(self);

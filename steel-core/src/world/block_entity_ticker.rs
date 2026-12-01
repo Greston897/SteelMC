@@ -6,10 +6,11 @@ use std::{
         Arc, Weak,
         atomic::{AtomicBool, Ordering},
     },
+    time::Instant,
 };
 
 use arc_swap::ArcSwapOption;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxBuildHasher, FxHashMap};
 use steel_registry::blocks::block_state_ext::BlockStateExt as _;
 use steel_registry::vanilla_block_entity_types;
 use steel_utils::{BlockPos, locks::SyncMutex};
@@ -17,6 +18,7 @@ use steel_utils::{BlockPos, locks::SyncMutex};
 use crate::{
     block_entity::{BlockEntityLifecycleExt as _, BlockEntityTicker, SharedBlockEntity},
     chunk::{chunk_holder::ChunkHolder, chunk_ticket_manager::ChunkTicketLevel},
+    server::mspt_profiler::{BatchAccum, MsptCategory},
 };
 
 use super::{World, border::WorldBorderSnapshot};
@@ -88,12 +90,20 @@ impl Default for TickerState {
 #[derive(Default)]
 pub(crate) struct WorldBlockEntityTickers {
     state: SyncMutex<TickerState>,
+    has_tickers: AtomicBool,
 }
 
 impl WorldBlockEntityTickers {
     #[must_use]
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    /// Returns whether there are currently no registered ticking block entities.
+    #[inline]
+    #[must_use]
+    pub(crate) fn is_empty(&self) -> bool {
+        !self.has_tickers.load(Ordering::Acquire)
     }
 
     /// Reconciles one live storage owner with its state-selected ticker.
@@ -146,6 +156,7 @@ impl WorldBlockEntityTickers {
         } else {
             state.active.push(wrapper);
         }
+        self.has_tickers.store(true, Ordering::Release);
     }
 
     /// Removes the wrapper only when it still belongs to `holder`.
@@ -195,6 +206,9 @@ impl WorldBlockEntityTickers {
         is_overloaded: bool,
         overload_ticks: u32,
     ) {
+        if !self.has_tickers.load(Ordering::Acquire) {
+            return;
+        }
         if !runs_normally {
             self.tick_phase(false, |_| {});
             return;
@@ -204,6 +218,10 @@ impl WorldBlockEntityTickers {
         let overloaded = is_overloaded && overload_ticks > 0;
         let severely = overloaded && overload_ticks > 3;
         let border = world.world_border_snapshot();
+        let profiler = world.mspt_profiler();
+        let mut batch: Option<FxHashMap<&'static str, BatchAccum>> = profiler
+            .as_ref()
+            .map(|_| FxHashMap::with_capacity_and_hasher(16, FxBuildHasher));
         if overloaded {
             // Lightest + most important first.
             // Critical block entities (furnace, hopper, brewing stand, comparator)
@@ -240,14 +258,34 @@ impl WorldBlockEntityTickers {
                     }
                 };
                 if should_tick {
+                    let be_start = batch.as_ref().map(|_| Instant::now());
                     Self::tick_binding(world, border, binding);
+                    if let (Some(map), Some(start)) = (batch.as_mut(), be_start) {
+                        let name: &'static str = &be_type.key.path;
+                        map.entry(name).or_default().add(start.elapsed());
+                    }
                 }
                 idx += 1;
             });
         } else {
             self.tick_phase(true, |binding| {
+                let be_start = batch.as_ref().map(|_| Instant::now());
                 Self::tick_binding(world, border, binding);
+                if let (Some(map), Some(start)) = (batch.as_mut(), be_start) {
+                    let name: &'static str = &binding.entity.get_type().key.path;
+                    map.entry(name).or_default().add(start.elapsed());
+                }
             });
+        }
+        if let (Some(prof), Some(map)) = (profiler.as_deref(), batch.as_ref()) {
+            prof.record_batch(
+                MsptCategory::BlockEntity,
+                world.profiler_world_tag(),
+                "block_entity:",
+                "steel-core/src/world/block_entity_ticker.rs (WorldBlockEntityTickers::tick_binding)",
+                "Optimize hot block-entity tick (hopper item search, furnace recipe lookup, beacon scan).",
+                map,
+            );
         }
     }
 
@@ -285,6 +323,10 @@ impl WorldBlockEntityTickers {
         debug_assert!(state.active.is_empty());
         state.active = current;
         state.ticking = false;
+        self.has_tickers.store(
+            !state.active.is_empty() || !state.pending.is_empty(),
+            Ordering::Release,
+        );
     }
 
     fn tick_binding(

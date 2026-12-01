@@ -374,6 +374,37 @@ pub fn worker_threads_for_available(
     ((available_threads / 2).max(2)).min(available_threads)
 }
 
+/// Resolves a per-pool worker count from an optional config override, the
+/// balanced [`PoolSizes`] default, and the effective core budget.
+///
+/// `None` and `Some(0)` keep `auto_default` verbatim (clamped to at least one)
+/// without halving it a second time. A positive override is honored up to
+/// `max_cores` rather than being clamped to the smaller automatic share.
+#[must_use]
+pub const fn resolve_pool_threads(
+    configured_threads: Option<usize>,
+    auto_default: usize,
+    max_cores: usize,
+) -> usize {
+    let max_cores = if max_cores == 0 { 1 } else { max_cores };
+    match configured_threads {
+        Some(configured) if configured > 0 => {
+            if configured < max_cores {
+                configured
+            } else {
+                max_cores
+            }
+        }
+        _ => {
+            if auto_default == 0 {
+                1
+            } else {
+                auto_default
+            }
+        }
+    }
+}
+
 /// Splits a fixed worker budget across the pools that contend for the same
 /// cores, so no pool can starve another and no core is left idle.
 ///
@@ -471,8 +502,8 @@ pub const fn pool_sizes_for_available(cores: usize) -> PoolSizes {
 mod tests {
     use super::{
         effective_cores, first_cpu_set, parse_cgroup_v2_cpu_max, parse_cpu_set,
-        pool_sizes_for_available, quota_to_cores, v1_cpuset_base, v2_relative_path,
-        worker_threads_for_available,
+        pool_sizes_for_available, quota_to_cores, resolve_pool_threads, v1_cpuset_base,
+        v2_relative_path, worker_threads_for_available,
     };
 
     #[test]
@@ -721,5 +752,34 @@ mod tests {
         assert_eq!(parse_cpu_set("   "), None);
         assert_eq!(parse_cpu_set("4-2"), None);
         assert_eq!(parse_cpu_set("abc"), None);
+    }
+
+    #[test]
+    fn resolve_pool_threads_keeps_auto_default_without_double_halving() {
+        let pools_16 = pool_sizes_for_available(16);
+        assert_eq!(
+            resolve_pool_threads(None, pools_16.main_runtime, 16),
+            pools_16.main_runtime
+        );
+        assert_eq!(
+            resolve_pool_threads(Some(0), pools_16.main_runtime, 16),
+            pools_16.main_runtime
+        );
+        assert_eq!(resolve_pool_threads(None, pools_16.main_runtime, 16), 7);
+
+        let pools_4 = pool_sizes_for_available(4);
+        assert_eq!(resolve_pool_threads(None, pools_4.packet_workers, 4), 1);
+        assert_eq!(resolve_pool_threads(None, pools_4.main_runtime, 4), 1);
+        assert_eq!(resolve_pool_threads(None, pools_4.chunk_generation, 4), 2);
+        assert_eq!(resolve_pool_threads(None, 0, 0), 1);
+    }
+
+    #[test]
+    fn resolve_pool_threads_honors_explicit_override_up_to_core_budget() {
+        let pools_4 = pool_sizes_for_available(4);
+        // Explicit override must be capped to `cores` (4), not `pools_4.main_runtime` (1).
+        assert_eq!(resolve_pool_threads(Some(2), pools_4.main_runtime, 4), 2);
+        assert_eq!(resolve_pool_threads(Some(3), pools_4.chunk_runtime, 4), 3);
+        assert_eq!(resolve_pool_threads(Some(8), pools_4.main_runtime, 4), 4);
     }
 }

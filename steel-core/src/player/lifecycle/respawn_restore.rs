@@ -143,7 +143,7 @@ mod tests {
     use glam::DVec3;
     use steel_registry::{
         init_vanilla_registry, item_stack::ItemStack, vanilla_attributes, vanilla_custom_stats,
-        vanilla_items, vanilla_mob_effects,
+        vanilla_game_rules::PVP, vanilla_items, vanilla_mob_effects,
     };
     use steel_utils::{BlockPos, Identifier, types::GameType};
 
@@ -483,5 +483,21 @@ mod tests {
         assert_eq!(old_player.inventory.lock().get_item(0).count(), 3);
         assert_eq!(old_player.experience.lock().total_points(), 36);
         assert!(old_player.has_mob_effect(vanilla_mob_effects::SPEED));
+    }
+
+    #[test]
+    fn pvp_gamerule_blocks_other_players_but_allows_self_damage() {
+        init_vanilla_registry();
+        init_behaviors();
+
+        let fixture = fresh_test_world("pvp_gamerule_check");
+        let world = &fixture.world;
+        let alice = TestPlayerBuilder::new(Arc::clone(world), "Alice", 1).build();
+        let bob = TestPlayerBuilder::new(Arc::clone(world), "Bob", 2).build();
+
+        assert!(alice.can_be_harmed_by_player(world, &bob));
+        assert!(world.set_game_rule(&PVP, false));
+        assert!(!alice.can_be_harmed_by_player(world, &bob));
+        assert!(alice.can_be_harmed_by_player(world, &alice));
     }
 }

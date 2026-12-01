@@ -18,8 +18,7 @@ use steel_utils::text::DisplayResolutor;
 #[cfg(all(windows, debug_assertions))]
 use steel_utils::threading::DEBUG_STACK_SIZE;
 use steel_utils::threading::{
-    available_worker_threads, effective_cores, pool_sizes_for_available,
-    worker_threads_for_available,
+    available_worker_threads, effective_cores, pool_sizes_for_available, resolve_pool_threads,
 };
 use text_components::fmt::set_display_resolutor;
 use tokio::runtime::{Builder, Runtime};
@@ -169,27 +168,25 @@ fn steel_main() {
     // so the pools created here and the pools created there always agree: the
     // configured value is an upper bound and a container quota wins over it.
     let pools = pool_sizes_for_available(cores);
-    // Printed once at startup so an operator can see what a container limit was
-    // detected as; on a Pterodactyl box this is the cgroup quota, not the host.
-    tracing::info!(
+    let threads = &steel_config.server.threads;
+    let main_worker_threads = resolve_pool_threads(threads.main_runtime, pools.main_runtime, cores);
+    let chunk_worker_threads =
+        resolve_pool_threads(threads.chunk_runtime, pools.chunk_runtime, cores);
+    let thread_summary = ThreadPoolSummary {
         cores,
-        configured_cores = configured_cores.unwrap_or(0),
-        detected_cores = available_cores,
-        container_limited = configured_cores.is_some_and(|cores| cores > available_cores),
-        main_runtime = pools.main_runtime,
-        chunk_runtime = pools.chunk_runtime,
-        chunk_generation = pools.chunk_generation,
-        chunk_encoding = pools.chunk_encoding,
-        packet_workers = pools.packet_workers,
-        "Selected thread pool sizes"
-    );
-
-    let main_worker_threads =
-        worker_threads_for_available(steel_config.server.threads.main_runtime, pools.main_runtime);
-    let chunk_worker_threads = worker_threads_for_available(
-        steel_config.server.threads.chunk_runtime,
-        pools.chunk_runtime,
-    );
+        configured_cores: configured_cores.unwrap_or(0),
+        detected_cores: available_cores,
+        container_limited: configured_cores.is_some_and(|configured| configured > available_cores),
+        main_runtime: main_worker_threads,
+        chunk_runtime: chunk_worker_threads,
+        chunk_generation: resolve_pool_threads(
+            threads.chunk_generation,
+            pools.chunk_generation,
+            cores,
+        ),
+        chunk_encoding: resolve_pool_threads(threads.chunk_encoding, pools.chunk_encoding, cores),
+        packet_workers: resolve_pool_threads(threads.packet_workers, pools.packet_workers, cores),
+    };
 
     let chunk_runtime = Arc::new(
         Builder::new_multi_thread()
@@ -207,13 +204,51 @@ fn steel_main() {
         .build()
         .expect("main runtime builds with a positive worker count");
 
-    main_runtime.block_on(main_async(Arc::clone(&chunk_runtime), steel_config));
+    main_runtime.block_on(main_async(
+        Arc::clone(&chunk_runtime),
+        steel_config,
+        thread_summary,
+    ));
 
     drop(main_runtime);
     drop(chunk_runtime);
 }
 
-async fn main_async(chunk_runtime: Arc<Runtime>, steel_config: config::SteelConfig) {
+#[derive(Clone, Copy)]
+struct ThreadPoolSummary {
+    cores: usize,
+    configured_cores: usize,
+    detected_cores: usize,
+    container_limited: bool,
+    main_runtime: usize,
+    chunk_runtime: usize,
+    chunk_generation: usize,
+    chunk_encoding: usize,
+    packet_workers: usize,
+}
+
+fn log_selected_thread_pools(summary: ThreadPoolSummary) {
+    // Printed once after tracing is initialized so an operator can see the
+    // real detected container limit and every active pool size.
+    tracing::info!(
+        cores = summary.cores,
+        configured_cores = summary.configured_cores,
+        detected_cores = summary.detected_cores,
+        container_limited = summary.container_limited,
+        main_runtime = summary.main_runtime,
+        chunk_runtime = summary.chunk_runtime,
+        chunk_generation = summary.chunk_generation,
+        chunk_encoding = summary.chunk_encoding,
+        packet_workers = summary.packet_workers,
+        "Selected thread pool sizes"
+    );
+}
+
+async fn main_async(
+    chunk_runtime: Arc<Runtime>,
+    steel_config: config::SteelConfig,
+    thread_summary: ThreadPoolSummary,
+) {
     let cancel_token = CancellationToken::new();
 
     let logger = match init_tracing(cancel_token.clone(), steel_config.log.clone()).await {
@@ -223,6 +258,7 @@ async fn main_async(chunk_runtime: Arc<Runtime>, steel_config: config::SteelConf
             return;
         }
     };
+    log_selected_thread_pools(thread_summary);
     shutdown::install(cancel_token.clone());
     let panic_token = cancel_token.clone();
     panic::set_hook(Box::new(move |panic_info| {

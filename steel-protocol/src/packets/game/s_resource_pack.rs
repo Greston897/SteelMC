@@ -62,3 +62,43 @@ impl SResourcePack {
         ResourcePackAction::from_ordinal(self.action)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use steel_utils::codec::VarInt;
+    use steel_utils::serial::{ReadFrom, WriteTo};
+    use uuid::Uuid;
+
+    use super::{ResourcePackAction, SResourcePack};
+
+    #[test]
+    fn decodes_all_vanilla_resource_pack_action_ordinals() {
+        let cases = [
+            (0, ResourcePackAction::SuccessfullyLoaded),
+            (1, ResourcePackAction::Declined),
+            (2, ResourcePackAction::FailedDownload),
+            (3, ResourcePackAction::Accepted),
+            (4, ResourcePackAction::Downloaded),
+            (5, ResourcePackAction::InvalidUrl),
+            (6, ResourcePackAction::FailedReload),
+            (7, ResourcePackAction::Discarded),
+        ];
+
+        for (ordinal, expected) in cases {
+            let uuid = Uuid::from_u64_pair(1, ordinal as u64);
+            let mut bytes = Vec::new();
+            uuid.write(&mut bytes).expect("uuid writes");
+            VarInt(ordinal).write(&mut bytes).expect("ordinal writes");
+
+            let pkt = SResourcePack::read(&mut Cursor::new(bytes.as_slice()))
+                .expect("SResourcePack decodes");
+            assert_eq!(pkt.id, uuid);
+            assert_eq!(pkt.decoded_action(), Some(expected));
+        }
+
+        assert_eq!(ResourcePackAction::from_ordinal(-1), None);
+        assert_eq!(ResourcePackAction::from_ordinal(8), None);
+    }
+}

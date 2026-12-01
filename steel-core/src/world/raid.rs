@@ -4,9 +4,16 @@
 use std::collections::BTreeSet;
 use std::f32::consts::PI;
 use std::f32::consts::TAU;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use glam::IVec3;
+use rustc_hash::FxHashSet;
 use steel_math::trig::cos;
 use steel_math::trig::sin;
 use steel_protocol::packets::game::CTakeItemEntity;
@@ -41,6 +48,7 @@ use crate::entity::spawn::{EntitySpawnPlacement, EntitySpawnReason, EntitySpawnR
 use crate::entity::spawn_entity;
 use crate::inventory::equipment::EquipmentSlot::Head;
 use crate::inventory::equipment::EquipmentSlot::MainHand;
+use crate::player::Player;
 use crate::player::advancement::predicate::TriggerContext;
 use crate::poi::OccupationStatus;
 use crate::world::SignalQueryContext;
@@ -234,8 +242,9 @@ pub(crate) struct RaidSavedData {
 #[derive(Debug, Default)]
 pub struct RaidManager {
     raids: SyncMutex<Vec<Raid>>,
-    viewers: SyncMutex<BTreeMap<Uuid, Vec<Uuid>>>,
+    viewers: SyncMutex<BTreeMap<Uuid, FxHashSet<Uuid>>>,
     next_id: SyncMutex<i32>,
+    has_active_state: AtomicBool,
 }
 
 impl RaidManager {
@@ -276,10 +285,12 @@ impl RaidManager {
             }
         }
         let next = used.last().copied().unwrap_or(0).saturating_add(1);
+        let has_active_state = !raids.is_empty();
         Self {
             raids: SyncMutex::new(raids),
             viewers: SyncMutex::new(BTreeMap::new()),
             next_id: SyncMutex::new(next),
+            has_active_state: AtomicBool::new(has_active_state),
         }
     }
 
@@ -349,6 +360,7 @@ impl RaidManager {
             ..Raid::default()
         };
         raids.push(raid.clone());
+        self.has_active_state.store(true, Ordering::Release);
         raid
     }
 
@@ -588,6 +600,9 @@ impl RaidManager {
     /// Advances only loaded raids. Surviving or unloaded members cannot be
     /// converted into cleared waves by a timer or by restarting the server.
     pub fn tick(&self, world: &Arc<World>) {
+        if !self.has_active_state.load(Ordering::Acquire) {
+            return;
+        }
         let mut victories = Vec::new();
         self.raids.lock().retain_mut(|raid| {
             if !world.get_game_rule(&RAIDS) || world.difficulty() == Difficulty::Peaceful {
@@ -682,6 +697,34 @@ impl RaidManager {
             Self::award_hero_of_the_village(world, &raid);
         }
         self.sync_boss_bars(world);
+        if self.raids.lock().is_empty() && self.viewers.lock().is_empty() {
+            self.has_active_state.store(false, Ordering::Release);
+        }
+    }
+
+    #[cfg(test)]
+    fn set_raids_for_test(&self, raids: Vec<Raid>) {
+        let has_active = !raids.is_empty();
+        *self.raids.lock() = raids;
+        if has_active {
+            self.has_active_state.store(true, Ordering::Release);
+        }
+    }
+
+    /// Removes a departing player from every active raid boss bar and sends
+    /// `CBossEvent::remove` directly to them so bars never linger across world
+    /// changes, respawns, or disconnects.
+    pub fn remove_player_viewer(&self, player: &Player) {
+        use steel_protocol::packets::game::CBossEvent;
+        let player_uuid = player.gameprofile.id();
+        let mut viewers = self.viewers.lock();
+        for (&raid_uuid, shown) in &mut *viewers {
+            let before = shown.len();
+            shown.retain(|id| *id != player_uuid);
+            if shown.len() != before {
+                player.send_packet(CBossEvent::remove(raid_uuid));
+            }
+        }
     }
 
     fn sync_boss_bars(&self, world: &Arc<World>) {
@@ -750,7 +793,7 @@ impl RaidManager {
                         BossBarOverlay::Progress,
                         0,
                     ));
-                    shown.push(*id);
+                    shown.insert(*id);
                 } else if raid.ticks_active % 20 == 0 || raid.status != RaidStatus::Ongoing {
                     player.send_packet(CBossEvent::update_progress(
                         raid.uuid,
@@ -1488,7 +1531,7 @@ mod lifecycle_tests {
             8
         );
         let members = raid.raiders.clone();
-        *world.raids.raids.lock() = vec![raid];
+        world.raids.set_raids_for_test(vec![raid]);
         for _ in 0..1_201 {
             world.raids.tick(world);
         }
@@ -1561,7 +1604,7 @@ mod outcome_tests {
         world.players.insert(Arc::clone(&hero));
         world.players.insert(Arc::clone(&bystander));
         // Hard raid with omen III: seven normal groups and exactly one bonus.
-        *world.raids.raids.lock() = vec![Raid {
+        world.raids.set_raids_for_test(vec![Raid {
             center,
             num_groups: 7,
             omen_level: 2,
@@ -1569,7 +1612,7 @@ mod outcome_tests {
             waves_cleared: 8,
             heroes: vec![hero.uuid()],
             ..Raid::default()
-        }];
+        }]);
         for _ in 0..40 {
             world.raids.tick(world);
         }
@@ -1598,17 +1641,17 @@ mod outcome_tests {
         let fixture = fresh_test_world("raid_loss_timeout");
         let world = &fixture.world;
         insert_ready_full_chunk(world, ChunkPos::new(0, 0));
-        *world.raids.raids.lock() = vec![Raid {
+        world.raids.set_raids_for_test(vec![Raid {
             waves_spawned: 1,
             ..Raid::default()
-        }];
+        }]);
         world.raids.tick(world);
         assert_eq!(world.raids.raids()[0].status, RaidStatus::Loss);
         assert!(!world.raids.raids()[0].is_victory());
-        *world.raids.raids.lock() = vec![Raid {
+        world.raids.set_raids_for_test(vec![Raid {
             ticks_active: 47_999,
             ..Raid::default()
-        }];
+        }]);
         world.raids.tick(world);
         assert_eq!(world.raids.raids(), [] as [Raid; 0]);
     }
@@ -1764,12 +1807,12 @@ mod village_and_unload_tests {
         world.poi_storage.lock().add(center, home, 1);
         assert!(world.poi_storage.lock().reserve_ticket(center));
         let member = Uuid::new_v4();
-        *world.raids.raids.lock() = vec![Raid {
+        world.raids.set_raids_for_test(vec![Raid {
             center: center.0,
             waves_spawned: 1,
             raiders: vec![member],
             ..Raid::default()
-        }];
+        }]);
         for _ in 0..1_201 {
             world.raids.tick(world);
         }

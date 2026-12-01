@@ -12,7 +12,10 @@ use crate::behavior::{
 };
 use crate::entity::{Entity, EntityCollisionCandidates};
 use crate::physics::shapes::join_is_not_empty;
-use crate::physics::{COLLISION_EPSILON, block_state_may_expand_collision_cursor};
+use crate::physics::{
+    COLLISION_EPSILON, StaticCollisionKind, block_state_may_expand_collision_cursor,
+    static_collision_kind,
+};
 use crate::world::{BlockRegionBounds, World};
 
 const BLOCK_COLLISION_EPSILON: f64 = 1.0e-7;
@@ -377,11 +380,31 @@ impl<'a> WorldCollisionProvider<'a> {
         block_pos: BlockPos,
         context: BlockCollisionContext,
     ) -> CollisionShape {
-        let behavior = BLOCK_BEHAVIORS.get_behavior(block_state.get_block());
-        let boxes =
-            behavior.get_collision_boxes(block_state, self.world.as_ref(), block_pos, context);
-
-        CollisionShape { boxes }
+        match static_collision_kind(block_state) {
+            StaticCollisionKind::Empty => CollisionShape {
+                boxes: BlockCollisionBoxes::new(),
+            },
+            StaticCollisionKind::FullCube => {
+                let mut boxes = BlockCollisionBoxes::new();
+                boxes.push(BlockLocalAabb::FULL_BLOCK);
+                CollisionShape { boxes }
+            }
+            StaticCollisionKind::StaticOther => {
+                let shape = block_state.get_static_collision_shape();
+                let boxes = shape.iter().copied().collect();
+                CollisionShape { boxes }
+            }
+            StaticCollisionKind::Dynamic => {
+                let behavior = BLOCK_BEHAVIORS.get_behavior(block_state.get_block());
+                let boxes = behavior.get_collision_boxes(
+                    block_state,
+                    self.world.as_ref(),
+                    block_pos,
+                    context,
+                );
+                CollisionShape { boxes }
+            }
+        }
     }
 
     fn visit_block_collision_shapes<R>(
@@ -397,6 +420,9 @@ impl<'a> WorldCollisionProvider<'a> {
     ) -> ControlFlow<R> {
         self.visit_block_collision_candidates(bounds, |block_pos, block_state, cursor_type| {
             if !should_resolve_collision_shape(block_state, cursor_type) {
+                return ControlFlow::Continue(());
+            }
+            if static_collision_kind(block_state) == StaticCollisionKind::Empty {
                 return ControlFlow::Continue(());
             }
             let collision_shape = self.get_collision_shape(block_state, block_pos, context);
@@ -426,6 +452,76 @@ impl<'a> WorldCollisionProvider<'a> {
         } else {
             context
         }
+    }
+
+    /// Returns whether any entity, world-border, or block collision shape intersects `aabb`,
+    /// evaluating the block collision context only if at least one block candidate exists.
+    pub(crate) fn has_collision_with_lazy_context(
+        &self,
+        aabb: &WorldAabb,
+        build_context: impl FnOnce() -> BlockCollisionContext,
+    ) -> bool {
+        self.has_entity_collision(aabb)
+            || self.has_world_border_collision(aabb)
+            || self.has_block_collision_with_lazy_context(aabb, build_context)
+    }
+
+    fn has_block_collision_with_lazy_context(
+        &self,
+        aabb: &WorldAabb,
+        build_context: impl FnOnce() -> BlockCollisionContext,
+    ) -> bool {
+        let bounds = BlockCollisionSearchBounds::from_aabb(aabb);
+        let mut build_context = Some(build_context);
+        let mut cached_context = None;
+        self.visit_block_collision_candidates(bounds, |block_pos, block_state, cursor_type| {
+            if !should_resolve_collision_shape(block_state, cursor_type) {
+                return ControlFlow::Continue(());
+            }
+            match static_collision_kind(block_state) {
+                StaticCollisionKind::Empty => return ControlFlow::Continue(()),
+                StaticCollisionKind::FullCube => {
+                    return if aabb.intersects(BlockLocalAabb::FULL_BLOCK.at_block(block_pos)) {
+                        ControlFlow::Break(())
+                    } else {
+                        ControlFlow::Continue(())
+                    };
+                }
+                StaticCollisionKind::StaticOther => {
+                    return if block_state
+                        .get_static_collision_shape()
+                        .into_iter()
+                        .any(|shape| aabb.intersects(shape.at_block(block_pos)))
+                    {
+                        ControlFlow::Break(())
+                    } else {
+                        ControlFlow::Continue(())
+                    };
+                }
+                StaticCollisionKind::Dynamic => {}
+            }
+            let context = *cached_context.get_or_insert_with(|| {
+                build_context
+                    .take()
+                    .map_or_else(BlockCollisionContext::empty, |build| build())
+            });
+            let collision_shape = self.get_collision_shape(block_state, block_pos, context);
+            if collision_shape.boxes.is_empty() {
+                return ControlFlow::Continue(());
+            }
+
+            if collision_shape
+                .boxes
+                .iter()
+                .map(|shape| translate_collision_shape(shape, block_pos))
+                .any(|shape| aabb.intersects(shape))
+            {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .is_break()
     }
 
     /// Returns whether an entity-context collision query intersects anything.
@@ -726,24 +822,38 @@ impl CollisionWorld for WorldCollisionProvider<'_> {
     ) -> Vec<WorldAabb> {
         let bounds = BlockCollisionSearchBounds::from_aabb(aabb);
         let mut collisions = Vec::new();
-        let _ = self.visit_block_collision_shapes(
-            bounds,
-            context,
-            |block_pos, _block_state, _cursor_type, collision_shape| {
-                if collision_shape.boxes.is_empty() {
-                    return ControlFlow::<()>::Continue(());
+        let _ = self.visit_block_collision_candidates(bounds, |pos, state, cursor_type| {
+            if !should_resolve_collision_shape(state, cursor_type) {
+                return ControlFlow::<()>::Continue(());
+            }
+            match static_collision_kind(state) {
+                StaticCollisionKind::Empty => {}
+                StaticCollisionKind::FullCube => {
+                    let world_box = BlockLocalAabb::FULL_BLOCK.at_block(pos);
+                    if aabb.intersects(world_box) {
+                        collisions.push(world_box);
+                    }
                 }
-
-                collisions.extend(
-                    collision_shape
-                        .boxes
-                        .iter()
-                        .map(|shape| translate_collision_shape(shape, block_pos))
-                        .filter(|shape| aabb.intersects(*shape)),
-                );
-                ControlFlow::<()>::Continue(())
-            },
-        );
+                StaticCollisionKind::StaticOther => {
+                    for shape in state.get_static_collision_shape() {
+                        let world_box = shape.at_block(pos);
+                        if aabb.intersects(world_box) {
+                            collisions.push(world_box);
+                        }
+                    }
+                }
+                StaticCollisionKind::Dynamic => {
+                    let collision_shape = self.get_collision_shape(state, pos, context);
+                    for shape in &collision_shape.boxes {
+                        let world_box = translate_collision_shape(shape, pos);
+                        if aabb.intersects(world_box) {
+                            collisions.push(world_box);
+                        }
+                    }
+                }
+            }
+            ControlFlow::<()>::Continue(())
+        });
         collisions
     }
 
@@ -752,28 +862,7 @@ impl CollisionWorld for WorldCollisionProvider<'_> {
         aabb: &WorldAabb,
         context: BlockCollisionContext,
     ) -> bool {
-        let bounds = BlockCollisionSearchBounds::from_aabb(aabb);
-        self.visit_block_collision_shapes(
-            bounds,
-            context,
-            |block_pos, _block_state, _cursor_type, collision_shape| {
-                if collision_shape.boxes.is_empty() {
-                    return ControlFlow::Continue(());
-                }
-
-                if collision_shape
-                    .boxes
-                    .iter()
-                    .map(|shape| translate_collision_shape(shape, block_pos))
-                    .any(|shape| aabb.intersects(shape))
-                {
-                    ControlFlow::Break(())
-                } else {
-                    ControlFlow::Continue(())
-                }
-            },
-        )
-        .is_break()
+        self.has_block_collision_with_lazy_context(aabb, || context)
     }
 
     fn get_pre_move_collisions(
@@ -852,6 +941,9 @@ impl CollisionWorld for WorldCollisionProvider<'_> {
         };
 
         let border = self.world.world_border_snapshot();
+        if !border.intersects_collision_shapes(*aabb) {
+            return Vec::new();
+        }
         let source_position = source.position();
         if !border.is_inside_close_to_border(source_position.x, source_position.z, *aabb) {
             return Vec::new();
@@ -866,6 +958,9 @@ impl CollisionWorld for WorldCollisionProvider<'_> {
         };
 
         let border = self.world.world_border_snapshot();
+        if !border.intersects_collision_shapes(*aabb) {
+            return false;
+        }
         let source_position = source.position();
         border.is_inside_close_to_border(source_position.x, source_position.z, *aabb)
             && !border.collision_shapes_for(*aabb).is_empty()

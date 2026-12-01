@@ -4,7 +4,10 @@ use std::sync::Weak;
 use std::{
     any::try_as_dyn,
     borrow::Cow,
-    sync::{Arc, LazyLock},
+    sync::{
+        Arc,
+        atomic::{AtomicI32, Ordering},
+    },
 };
 
 use glam::DVec3;
@@ -54,7 +57,6 @@ use steel_registry::{
 };
 use steel_registry::{vanilla_attributes, vanilla_fluid_tags, vanilla_items, vanilla_mob_effects};
 use steel_utils::entity_events::EntityStatus;
-use steel_utils::locks::SyncMutex;
 use steel_utils::types::{Difficulty, InteractionHand, UpdateFlags};
 use steel_utils::{
     BlockPos, BlockStateId, ChunkPos, Direction, Downcast as _, ErasedType, Identifier,
@@ -140,7 +142,7 @@ fn remove_entity_name_actions(mut component: TextComponent) -> TextComponent {
 ///
 /// Each new entity increments this counter to get a unique network ID. Starts
 /// at 1 (0 is reserved).
-static ENTITY_COUNTER: LazyLock<SyncMutex<i32>> = LazyLock::new(|| SyncMutex::new(1));
+static ENTITY_COUNTER: AtomicI32 = AtomicI32::new(1);
 const MOVEMENT_RECORD_EPSILON: f64 = 1.0e-7;
 const NO_PHYSICS_COLLISION_EPSILON: f64 = 1.0e-7;
 const IN_WALL_EYE_BOX_HEIGHT: f64 = 1.0e-6;
@@ -322,10 +324,12 @@ struct BlockEffectFireSnapshot {
 
 impl BlockEffectFireSnapshot {
     fn from_entity(entity: &dyn Entity) -> Self {
+        let (previous_remaining_fire_ticks, was_freezing) = entity.base().fire_freeze_snapshot();
+        let was_on_fire = previous_remaining_fire_ticks > 0 && !entity.fire_immune();
         Self {
-            was_on_fire: entity.is_on_fire(),
-            was_freezing: entity.is_freezing(),
-            previous_remaining_fire_ticks: entity.remaining_fire_ticks(),
+            was_on_fire,
+            was_freezing,
+            previous_remaining_fire_ticks,
         }
     }
 }
@@ -335,27 +339,42 @@ fn finish_inside_block_effects(
     effect_collector: &mut InsideBlockEffectCollector,
     before_effects: BlockEffectFireSnapshot,
 ) {
+    let had_effects = effect_collector.has_any();
+    if !had_effects
+        && !before_effects.was_on_fire
+        && !before_effects.was_freezing
+        && before_effects.previous_remaining_fire_ticks == -entity.fire_immune_ticks()
+    {
+        return;
+    }
+
     effect_collector.apply_and_clear(entity);
     if entity.is_removed() {
         return;
     }
 
-    if entity.is_in_rain() {
+    let (mut current_remaining_fire_ticks, mut is_freezing) = entity.base().fire_freeze_snapshot();
+    if current_remaining_fire_ticks > 0 && entity.is_in_rain() {
         entity.clear_fire();
+        (current_remaining_fire_ticks, is_freezing) = entity.base().fire_freeze_snapshot();
     }
 
-    let extinguished = before_effects.was_on_fire && !entity.is_on_fire()
-        || before_effects.was_freezing && !entity.is_freezing();
+    let is_on_fire = current_remaining_fire_ticks > 0 && !entity.fire_immune();
+    let extinguished =
+        before_effects.was_on_fire && !is_on_fire || before_effects.was_freezing && !is_freezing;
     if extinguished {
         entity.play_entity_on_fire_extinguished_sound();
     }
 
     let ignited_this_tick =
-        entity.remaining_fire_ticks() > before_effects.previous_remaining_fire_ticks;
-    if !entity.is_on_fire() && !ignited_this_tick {
-        entity.set_remaining_fire_ticks(-entity.fire_immune_ticks());
-    } else {
+        current_remaining_fire_ticks > before_effects.previous_remaining_fire_ticks;
+    if is_on_fire || ignited_this_tick {
         entity.sync_base_fire_freeze_entity_data();
+    } else {
+        let reset_ticks = -entity.fire_immune_ticks();
+        if current_remaining_fire_ticks != reset_ticks {
+            entity.set_remaining_fire_ticks(reset_ticks);
+        }
     }
 }
 
@@ -493,13 +512,10 @@ fn physics_state_for_move(entity: &dyn Entity) -> EntityPhysicsState {
 /// Allocates a new unique entity ID.
 ///
 /// This is the primary way to get entity IDs for spawning entities.
-/// Thread-safe through the shared counter lock.
+/// Thread-safe through a lock-free atomic counter.
 #[must_use]
 pub fn next_entity_id() -> i32 {
-    let mut counter = ENTITY_COUNTER.lock();
-    let id = *counter;
-    *counter = counter.wrapping_add(1);
-    id
+    ENTITY_COUNTER.fetch_add(1, Ordering::Relaxed)
 }
 
 fn apply_block_effect_segment(

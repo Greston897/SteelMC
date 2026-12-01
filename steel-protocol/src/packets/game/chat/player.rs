@@ -115,12 +115,14 @@ impl steel_utils::serial::WriteTo for CPlayerChat {
             None => false.write(writer)?,
         }
 
-        VarInt(match self.filter_type {
-            FilterType::PassThrough => 0,
-            FilterType::FullyFiltered => 1,
-            FilterType::PartiallyFiltered(_) => 2,
-        })
-        .write(writer)?;
+        match &self.filter_type {
+            FilterType::PassThrough => VarInt(0).write(writer)?,
+            FilterType::FullyFiltered => VarInt(1).write(writer)?,
+            FilterType::PartiallyFiltered(mask) => {
+                VarInt(2).write(writer)?;
+                mask.write(writer)?;
+            }
+        }
 
         self.chat_type.write(writer)?;
         Ok(())
@@ -159,5 +161,62 @@ impl CDisguisedChat {
             message: message.resolve(player),
             chat_type,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use steel_utils::codec::{BitSet, VarInt};
+    use steel_utils::serial::{PrefixedRead, ReadFrom, WriteTo};
+    use text_components::TextComponent;
+    use uuid::Uuid;
+
+    use super::{CPlayerChat, ChatTypeBound, FilterType};
+
+    #[test]
+    fn partially_filtered_writes_filter_mask_bit_set() {
+        let mut mask = BitSet(vec![0_u64].into_boxed_slice());
+        mask.set(0, true);
+        mask.set(2, true);
+
+        let packet = CPlayerChat::new(
+            7,
+            Uuid::nil(),
+            1,
+            None,
+            "abc".to_string(),
+            1234,
+            5678,
+            Box::new([]),
+            None,
+            FilterType::PartiallyFiltered(mask.clone()),
+            ChatTypeBound {
+                registry_id: 0,
+                sender_name: TextComponent::plain("Alex"),
+                target_name: None,
+            },
+        );
+
+        let mut encoded = Vec::new();
+        packet.write(&mut encoded).expect("player chat encode");
+
+        let mut cursor = Cursor::new(encoded.as_slice());
+        assert_eq!(VarInt::read(&mut cursor).expect("global_index").0, 7);
+        assert_eq!(Uuid::read(&mut cursor).expect("sender"), Uuid::nil());
+        assert_eq!(VarInt::read(&mut cursor).expect("index").0, 1);
+        assert!(!bool::read(&mut cursor).expect("has_signature"));
+        assert_eq!(
+            String::read_prefixed::<VarInt>(&mut cursor).expect("message"),
+            "abc"
+        );
+        assert_eq!(i64::read(&mut cursor).expect("timestamp"), 1234);
+        assert_eq!(i64::read(&mut cursor).expect("salt"), 5678);
+        assert_eq!(VarInt::read(&mut cursor).expect("prev_count").0, 0);
+        assert!(!bool::read(&mut cursor).expect("has_unsigned"));
+        assert_eq!(VarInt::read(&mut cursor).expect("filter_type").0, 2);
+        assert_eq!(BitSet::read(&mut cursor).expect("filter_mask"), mask);
+        assert_eq!(VarInt::read(&mut cursor).expect("chat_type_holder").0, 1);
     }
 }

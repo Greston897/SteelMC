@@ -31,7 +31,7 @@ impl ItemBehavior for DyeItem {
     fn interact_living_entity(
         &self,
         stack: &mut ItemStack,
-        _player: &Player,
+        player: &Player,
         target: &dyn LivingEntity,
         _hand: InteractionHand,
     ) -> InteractionResult {
@@ -48,7 +48,7 @@ impl ItemBehavior for DyeItem {
 
         sheep.play_sound(&ITEM_DYE_USE, 1.0, 1.0);
         sheep.set_color(dye_color);
-        stack.shrink_one();
+        stack.consume_one(player.has_infinite_materials());
 
         InteractionResult::Success
     }

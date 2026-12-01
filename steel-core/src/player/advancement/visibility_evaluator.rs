@@ -95,3 +95,40 @@ pub(super) enum VisibilityRule {
     Hide,
     NoChange,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unfinished_node_visibility_respects_vanilla_depth_and_precedence() {
+        assert!(!evaluate_visibility_for_unfinished_node(&[]));
+        assert!(evaluate_visibility_for_unfinished_node(&[
+            VisibilityRule::Show,
+        ]));
+        assert!(evaluate_visibility_for_unfinished_node(&[
+            VisibilityRule::Show,
+            VisibilityRule::NoChange,
+            VisibilityRule::NoChange,
+        ]));
+        // Beyond VISIBILITY_DEPTH (3), an ancestor Show no longer reveals descendants.
+        assert!(!evaluate_visibility_for_unfinished_node(&[
+            VisibilityRule::Show,
+            VisibilityRule::NoChange,
+            VisibilityRule::NoChange,
+            VisibilityRule::NoChange,
+        ]));
+        // A nearer Hide overrides an earlier Show within the window.
+        assert!(!evaluate_visibility_for_unfinished_node(&[
+            VisibilityRule::Show,
+            VisibilityRule::Hide,
+            VisibilityRule::NoChange,
+        ]));
+        // A nearer Show overrides an earlier Hide.
+        assert!(evaluate_visibility_for_unfinished_node(&[
+            VisibilityRule::Hide,
+            VisibilityRule::Show,
+            VisibilityRule::NoChange,
+        ]));
+    }
+}

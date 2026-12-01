@@ -2,31 +2,34 @@
 //! `tropical_fish_bucket`, `pufferfish_bucket`, `axolotl_bucket`,
 //! `sulfur_cube_bucket`, `tadpole_bucket`).
 //!
-//! Vanilla generates all seven from `EntityBucketItem(entityType, settings,
-//! fluid, unbucketSound)`, so one behavior instance serves them all and the
-//! entity type is resolved from the held item.
+//! Vanilla generates all seven from `MobBucketItem(entityType, fluid,
+//! emptySound, properties)`, which extends `BucketItem`: using the bucket
+//! places its water at the targeted block (including waterlogging and Nether
+//! evaporation), releases the stored mob with its `minecraft:bucket_entity_data`
+//! and `minecraft:custom_name`, plays the mob-specific empty sound, and returns
+//! an empty [`vanilla_items::BUCKET`] in survival (or keeps the stack in
+//! creative).
 
 use std::sync::Arc;
 
 use glam::DVec3;
 use steel_macros::item_behavior;
-use steel_registry::blocks::block_state_ext::BlockStateExt as _;
 use steel_registry::entity_type::EntityTypeRef;
 use steel_registry::item_stack::ItemStack;
-use steel_registry::vanilla_blocks;
-use steel_registry::vanilla_entities;
-use steel_registry::vanilla_game_events;
-use steel_registry::vanilla_items;
+use steel_registry::sound_event::SoundEventRef;
+use steel_registry::stat::vanilla_stat_types;
+use steel_registry::{
+    sound_events, vanilla_entities, vanilla_fluids, vanilla_game_events, vanilla_items,
+};
 
+use super::bucket::{filled_bucket_success_stack, place_fluid_from_bucket};
 use crate::behavior::item_utils::create_filled_result;
 use crate::behavior::{InteractionResult, ItemBehavior, UseItemContext};
 use crate::entity::bucketable;
-use crate::entity::{ENTITIES, Entity, next_entity_id};
-use crate::fluid::is_water_fluid;
-use crate::world::RaytraceAction;
+use crate::entity::{ENTITIES, Entity as _, next_entity_id};
 use crate::world::game_event::GameEventContext;
 
-/// Vanilla `EntityBucketItem`.
+/// Vanilla `MobBucketItem`.
 #[item_behavior(class = "MobBucketItem")]
 pub struct MobBucketItem;
 
@@ -52,50 +55,42 @@ impl MobBucketItem {
             None
         }
     }
+
+    /// Maps a mob bucket item to its vanilla release sound.
+    #[must_use]
+    pub fn empty_sound_for_item(stack: &ItemStack) -> SoundEventRef {
+        if stack.is(&vanilla_items::AXOLOTL_BUCKET) {
+            &sound_events::ITEM_BUCKET_EMPTY_AXOLOTL
+        } else if stack.is(&vanilla_items::TADPOLE_BUCKET) {
+            &sound_events::ITEM_BUCKET_EMPTY_TADPOLE
+        } else if stack.is(&vanilla_items::SULFUR_CUBE_BUCKET) {
+            &sound_events::ITEM_BUCKET_EMPTY_SULFUR_CUBE
+        } else {
+            &sound_events::ITEM_BUCKET_EMPTY_FISH
+        }
+    }
 }
 
 impl ItemBehavior for MobBucketItem {
     fn use_item(&self, context: &mut UseItemContext) -> InteractionResult {
-        // Vanilla `EntityBucketItem.use`: the bucket only works on a water source.
         let held = context.inv.with_item(|stack: &mut ItemStack| stack.clone());
-        let Some(entity_type) = MobBucketItem::entity_type_for_item(&held) else {
+        let Some(entity_type) = Self::entity_type_for_item(&held) else {
             return InteractionResult::Pass;
         };
 
-        let (start, end) = context.player.get_ray_endpoints();
-        let (hit_block, _direction) = context.world.raytrace(start, end, |pos, world| {
-            let state = world.get_block_state(pos);
-            if state.get_block() == &vanilla_blocks::AIR {
-                return RaytraceAction::Pass;
-            }
-            let fluid_state = state.get_fluid_state();
-            if fluid_state.is_source() {
-                return RaytraceAction::ImmediateHit;
-            }
-            if !fluid_state.is_empty() {
-                return RaytraceAction::Pass;
-            }
-            RaytraceAction::CheckShape
-        });
-
-        let Some(hit_pos) = hit_block else {
-            return InteractionResult::Pass;
-        };
-
-        if !is_water_fluid(
-            context
-                .world
-                .get_block_state(hit_pos)
-                .get_fluid_state()
-                .fluid_id,
+        let placed_pos = match place_fluid_from_bucket(
+            &vanilla_fluids::WATER,
+            context,
+            Some(Self::empty_sound_for_item(&held)),
         ) {
-            return InteractionResult::Pass;
-        }
+            Ok(pos) => pos,
+            Err(result) => return result,
+        };
 
         let position = DVec3::new(
-            f64::from(hit_pos.x()) + 0.5,
-            f64::from(hit_pos.y()) + 0.5 - f64::from(entity_type.dimensions.height) / 2.0,
-            f64::from(hit_pos.z()) + 0.5,
+            f64::from(placed_pos.x()) + 0.5,
+            f64::from(placed_pos.y()),
+            f64::from(placed_pos.z()) + 0.5,
         );
 
         let Some(entity) = ENTITIES.create(
@@ -108,7 +103,7 @@ impl ItemBehavior for MobBucketItem {
             return InteractionResult::Fail;
         };
         entity.set_rotation((context.player.rotation().0, 0.0));
-        // Vanilla `EntityBucketItem`: the released mob comes from a bucket.
+        // Vanilla `MobBucketItem.spawn`: restore saved bucket NBT and custom name.
         bucketable::release_from_bucket(entity.as_ref(), &held);
 
         if let Err(error) = context.world.try_add_entity(entity) {
@@ -118,11 +113,18 @@ impl ItemBehavior for MobBucketItem {
 
         context.world.game_event(
             &vanilla_game_events::ENTITY_PLACE,
-            hit_pos,
-            &GameEventContext::new(None, Some(context.world.get_block_state(hit_pos.below()))),
+            placed_pos,
+            &GameEventContext::new(
+                Some(context.player.as_ref()),
+                Some(context.world.get_block_state(placed_pos.below())),
+            ),
         );
+        context
+            .player
+            .award_stat(&vanilla_stat_types::ITEM_USED, held.item());
 
-        create_filled_result(context, ItemStack::new(&vanilla_items::WATER_BUCKET), true);
+        let result_stack = filled_bucket_success_stack(context);
+        create_filled_result(context, result_stack, true);
 
         InteractionResult::Success
     }

@@ -3,10 +3,12 @@
 use std::sync::Arc;
 
 use glam::DVec3;
+use steel_registry::blocks::block_state_ext::BlockStateExt as _;
 use steel_registry::fluid::{FluidState, FluidStateExt as _};
 use steel_utils::{BlockPos, ChunkPos, SectionPos, WorldAabb, axis::Axis};
 
-use crate::fluid::{get_flow, get_fluid_state, get_height};
+use crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache;
+use crate::fluid::{get_flow, get_height};
 use crate::world::World;
 
 const FLUID_INTERACTION_MARGIN: f64 = 0.001;
@@ -106,12 +108,17 @@ impl EntityFluidContact {
             return Self::default();
         }
 
+        let mut chunk_cache = LocalFullChunkHolderCache::new();
         Self::scan_with_bounds(
             bounds,
             position,
             eye_y,
             false,
-            |pos| get_fluid_state(world, pos),
+            |pos| {
+                world
+                    .get_block_state_with_local_holder_cache(pos, &mut chunk_cache)
+                    .get_fluid_state()
+            },
             |pos, fluid_state| get_height(world, pos, fluid_state),
             |_pos, _fluid_state| DVec3::ZERO,
         )
@@ -133,12 +140,17 @@ impl EntityFluidContact {
             return Self::default();
         }
 
+        let mut chunk_cache = LocalFullChunkHolderCache::new();
         Self::scan_with_bounds(
             bounds,
             position,
             eye_y,
             include_current,
-            |pos| get_fluid_state(world, pos),
+            |pos| {
+                world
+                    .get_block_state_with_local_holder_cache(pos, &mut chunk_cache)
+                    .get_fluid_state()
+            },
             |pos, fluid_state| get_height(world, pos, fluid_state),
             |pos, fluid_state| get_flow(world, pos, fluid_state),
         )
@@ -352,7 +364,7 @@ fn has_fluid_and_loaded(world: &World, bounds: FluidScanBounds) -> bool {
                                 continue;
                             };
 
-                            chunk_has_fluid |= section.read().has_fluid();
+                            chunk_has_fluid |= section.has_fluid();
                         }
 
                         chunk_has_fluid

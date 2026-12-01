@@ -5,6 +5,7 @@ pub(crate) mod broadcasting;
 pub mod datapacks;
 /// Tick-polled server jobs.
 pub mod jobs;
+pub mod mspt_profiler;
 mod packet_processor;
 mod pregen;
 pub mod rcon;
@@ -288,6 +289,7 @@ pub async fn test_server_with_worlds_and_config(
         player_admission_changed: Notify::new(),
         server_tick_changed: Notify::new(),
         tick_rate_manager: SyncRwLock::new(TickRateManager::new()),
+        mspt_profiler: Arc::new(mspt_profiler::MsptProfiler::new()),
         is_overloaded: AtomicBool::new(false),
         overload_tick_count: AtomicU32::new(0),
         tps_bar_enabled: AtomicBool::new(false),
@@ -552,6 +554,8 @@ pub struct Server {
     server_tick_changed: Notify,
     /// The tick rate manager for the server.
     pub tick_rate_manager: SyncRwLock<TickRateManager>,
+    /// Continuous low-overhead MSPT profiler backing `/msptcheck`.
+    pub mspt_profiler: Arc<mspt_profiler::MsptProfiler>,
     /// Whether the server is currently overloaded (non-critical work should be deferred).
     /// Set each tick by the run loop; subsystems read this lock-free.
     pub is_overloaded: AtomicBool,
@@ -676,6 +680,28 @@ impl Server {
         self.online_players.get_by_uuid(&uuid)
     }
 
+    /// Captures live runtime context (players, overload state, per-world
+    /// chunk/entity counts) for `/msptcheck` diagnostic exports.
+    #[must_use]
+    pub fn mspt_server_context(&self) -> mspt_profiler::MsptServerContext {
+        let mut worlds = Vec::with_capacity(self.worlds.len());
+        for world in self.worlds.values() {
+            worlds.push((
+                world.key.to_string(),
+                world.chunk_map.loaded_chunk_count(),
+                world.entity_manager().ticking_entity_count(),
+                world.players.len(),
+            ));
+        }
+        worlds.sort_by(|a, b| a.0.cmp(&b.0));
+        mspt_profiler::MsptServerContext {
+            online_players: self.online_players.len(),
+            is_overloaded: self.is_overloaded.load(Relaxed),
+            overload_ticks: self.overload_tick_count.load(Relaxed),
+            worlds,
+        }
+    }
+
     /// Reloads the data-driven server state that can change at runtime.
     ///
     /// Vanilla `/reload` rebuilds its reloadable registry layer and updates
@@ -776,7 +802,11 @@ impl Server {
         let mut changed_rules = 0_usize;
         for (world, rules) in prepared {
             if let Some(rules) = rules {
-                changed_rules += world.level_data.write().apply_game_rules(rules);
+                let changed = world.level_data.write().apply_game_rules(rules);
+                changed_rules += changed;
+                if changed > 0 {
+                    world.sync_client_game_rules();
+                }
             }
         }
         reloaded.push(format!(
@@ -1026,6 +1056,7 @@ impl Server {
                 .initialize_spawn_if_needed()
                 .await
                 .map_err(|e| format!("failed to initialize spawn for {}: {e}", world_entry.key))?;
+            world.set_performance_config(config.performance);
             Ok(world)
         };
         for domain in &resolved_worlds.domains {
@@ -1041,6 +1072,9 @@ impl Server {
                 })?;
             let primary = construct_world(primary_config, GameTimeSource::Primary).await?;
             let clock = Arc::clone(&primary.game_time);
+            // Vanilla shares one `GameRules` instance across all dimensions in a domain;
+            // seed derived dimensions (Nether, End) from the domain primary world on load.
+            let primary_game_rules = primary.level_data.read().data().game_rules_values.clone();
             worlds.insert(primary_config.key.clone(), primary);
             for world_entry in resolved_worlds
                 .worlds
@@ -1050,6 +1084,7 @@ impl Server {
                 let world =
                     construct_world(world_entry, GameTimeSource::Derived(Arc::clone(&clock)))
                         .await?;
+                world.level_data.write().data_mut().game_rules_values = primary_game_rules.clone();
                 worlds.insert(world_entry.key.clone(), world);
             }
         }
@@ -1097,6 +1132,7 @@ impl Server {
             server_tick_changed: Notify::new(),
             registry_cache,
             tick_rate_manager: SyncRwLock::new(TickRateManager::new()),
+            mspt_profiler: Arc::new(mspt_profiler::MsptProfiler::new()),
             is_overloaded: AtomicBool::new(false),
             overload_tick_count: AtomicU32::new(0),
             tps_bar_enabled: AtomicBool::new(false),
@@ -1178,7 +1214,7 @@ impl Server {
 
         let mut subscribers: Vec<Arc<Player>> = Vec::new();
         self.online_players.iter_players(|_, player| {
-            if player.debug_subscriptions().contains(&TICK_TIME_SAMPLE) {
+            if player.has_debug_subscription(TICK_TIME_SAMPLE) {
                 subscribers.push(Arc::clone(player));
             }
             true

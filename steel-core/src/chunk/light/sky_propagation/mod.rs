@@ -238,37 +238,51 @@ pub fn propagate_sky_light_changes_with_empty_sections(
         }
 
         chunk_cache.with_section_read_cache(|section_cache| {
-            chunk_cache.with_light_edit(LightLayer::Sky, |mut light_edit| {
-                let mut queues = PooledPackedLightQueues::take();
-
-                {
-                    let mut context = SkyLightPropagationContext::new(
-                        section_cache,
-                        &mut light_edit,
-                        &mut queues,
-                    )?;
-                    let mut changed_chunks = Vec::new();
-                    for change in &empty_sections {
-                        let chunk_pos =
-                            ChunkPos::new(change.section_pos.x(), change.section_pos.z());
-                        context
-                            .light
-                            .set_section_empty(change.section_pos, change.empty);
-                        if !changed_chunks.contains(&chunk_pos) {
-                            changed_chunks.push(chunk_pos);
-                        }
-                    }
-                    for chunk_pos in changed_chunks {
-                        context.deinit_and_lazy_init_empty_sections(chunk_pos, false);
-                    }
-                    context.propagate_block_changes(&positions);
-                }
-
-                let mut updated_sections = Vec::new();
-                light_edit.commit(None, |section_pos| updated_sections.push(section_pos));
-                Ok(SkyLightUpdateResult { updated_sections })
-            })
+            let mut queues = PooledPackedLightQueues::take();
+            propagate_sky_light_changes_in_cache(
+                chunk_cache,
+                section_cache,
+                &mut queues,
+                &positions,
+                &empty_sections,
+            )
         })
+    })
+}
+
+/// Runs sky-light propagation using an already-acquired chunk/section read cache and queue pair.
+pub(crate) fn propagate_sky_light_changes_in_cache(
+    chunk_cache: &super::LightChunkReadCache<'_>,
+    section_cache: &LightSectionReadCache<'_>,
+    queues: &mut PackedLightPropagationQueues,
+    positions: &[BlockPos],
+    empty_sections: &[LightSectionEmptinessChange],
+) -> Result<SkyLightUpdateResult, SkyLightPropagationContextError> {
+    chunk_cache.with_light_edit(LightLayer::Sky, |mut light_edit| {
+        queues.clear();
+
+        {
+            let mut context =
+                SkyLightPropagationContext::new(section_cache, &mut light_edit, queues)?;
+            let mut changed_chunks = Vec::new();
+            for change in empty_sections {
+                let chunk_pos = ChunkPos::new(change.section_pos.x(), change.section_pos.z());
+                context
+                    .light
+                    .set_section_empty(change.section_pos, change.empty);
+                if !changed_chunks.contains(&chunk_pos) {
+                    changed_chunks.push(chunk_pos);
+                }
+            }
+            for chunk_pos in changed_chunks {
+                context.deinit_and_lazy_init_empty_sections(chunk_pos, false);
+            }
+            context.propagate_block_changes(positions);
+        }
+
+        let mut updated_sections = Vec::new();
+        light_edit.commit(None, |section_pos| updated_sections.push(section_pos));
+        Ok(SkyLightUpdateResult { updated_sections })
     })
 }
 

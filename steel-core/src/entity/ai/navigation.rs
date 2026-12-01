@@ -1,5 +1,10 @@
 //! Path navigation state shell.
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
 use glam::DVec3;
 use steel_math::fast_floor;
 use steel_registry::REGISTRY;
@@ -44,11 +49,20 @@ pub struct NavigationRecomputeRequest {
     pub game_time: i64,
 }
 
+#[derive(Debug, Clone)]
+struct NavRecomputeFlag(Option<Arc<AtomicBool>>);
+
+impl PartialEq for NavRecomputeFlag {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PathNavigation {
     path: Option<Path>,
     path_finder: PathFinder,
-    path_type_cache: PathTypeCache,
+    fallback_path_type_cache: Option<Box<PathTypeCache>>,
     direct_target: Option<DVec3>,
     target_pos: Option<BlockPos>,
     speed_modifier: f64,
@@ -71,15 +85,16 @@ pub struct PathNavigation {
     can_walk_over_fences: bool,
     avoid_sun: bool,
     can_path_to_targets_below_surface: bool,
+    recompute_flag: NavRecomputeFlag,
 }
 
 impl PathNavigation {
     #[must_use]
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             path: None,
             path_finder: PathFinder::new(0),
-            path_type_cache: PathTypeCache::new(),
+            fallback_path_type_cache: None,
             direct_target: None,
             target_pos: None,
             speed_modifier: 0.0,
@@ -102,6 +117,29 @@ impl PathNavigation {
             can_walk_over_fences: false,
             avoid_sun: false,
             can_path_to_targets_below_surface: false,
+            recompute_flag: NavRecomputeFlag(None),
+        }
+    }
+
+    /// Attaches a lock-free atomic flag mirrored with whether this navigation can
+    /// currently react to a world block-collision recomputation check.
+    #[must_use]
+    pub(crate) fn with_recompute_flag(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.recompute_flag = NavRecomputeFlag(Some(flag));
+        self.sync_recompute_flag();
+        self
+    }
+
+    #[inline]
+    fn sync_recompute_flag(&self) {
+        if let Some(flag) = &self.recompute_flag.0 {
+            let eligible = !self.done
+                && !self.has_delayed_recomputation
+                && self
+                    .path
+                    .as_ref()
+                    .is_some_and(|path| !path.is_done() && path.node_count() > 0);
+            flag.store(eligible, Ordering::Release);
         }
     }
 
@@ -225,12 +263,15 @@ impl PathNavigation {
     }
 
     pub fn invalidate_path_type(&mut self, pos: BlockPos) {
-        self.path_type_cache.invalidate(pos);
+        if let Some(cache) = self.fallback_path_type_cache.as_deref_mut() {
+            cache.invalidate(pos);
+        }
     }
 
     pub fn stop(&mut self) {
         self.path = None;
         self.done = true;
+        self.sync_recompute_flag();
     }
 
     #[must_use]
@@ -243,6 +284,12 @@ impl PathNavigation {
             self.max_path_length(follow_range) * MAX_VISITED_NODES_SCALE,
         ));
         self.path_finder.set_max_visited_nodes(max_visited_nodes);
+    }
+
+    /// Returns a clone of the active path if it already targets one of `targets`.
+    #[must_use]
+    pub fn reusable_current_path_clone(&self, targets: &[BlockPos]) -> Option<Path> {
+        self.reusable_current_path(targets).cloned()
     }
 
     pub fn create_path(
@@ -259,8 +306,42 @@ impl PathNavigation {
             return Some(path.clone());
         }
 
+        let cache = self
+            .fallback_path_type_cache
+            .get_or_insert_with(|| Box::new(PathTypeCache::new()));
+        let mut context = PathfindingContext::with_cache(level, request.mob_position, cache);
+        let path = self.path_finder.find_path(
+            evaluator,
+            &mut context,
+            collision,
+            PathRequest {
+                targets: request.targets,
+                max_path_length: request.max_path_length,
+                reach_range: request.reach_range,
+                max_visited_nodes_multiplier: self.max_visited_nodes_multiplier,
+            },
+        )?;
+        self.target_pos = Some(path.target());
+        self.reach_range = request.reach_range;
+        self.reset_stuck_timeout();
+        Some(path)
+    }
+
+    /// Creates a path using a caller-provided shared `PathTypeCache` (such as the world's cache).
+    pub fn create_path_with_cache(
+        &mut self,
+        evaluator: &mut WalkNodeEvaluator,
+        level: &dyn LevelReader,
+        path_type_cache: &mut PathTypeCache,
+        collision: &mut impl WalkNodeCollision,
+        request: NavigationPathRequest<'_>,
+    ) -> Option<Path> {
+        if let Some(path) = self.reusable_current_path(request.targets) {
+            return Some(path.clone());
+        }
+
         let mut context =
-            PathfindingContext::with_cache(level, request.mob_position, &mut self.path_type_cache);
+            PathfindingContext::with_cache(level, request.mob_position, path_type_cache);
         let path = self.path_finder.find_path(
             evaluator,
             &mut context,
@@ -359,6 +440,7 @@ impl PathNavigation {
         if path.node_count() == 0 {
             self.path = None;
             self.done = true;
+            self.sync_recompute_flag();
             return false;
         }
 
@@ -375,6 +457,7 @@ impl PathNavigation {
         }
         if self.path.as_ref().is_none_or(Path::is_done) {
             self.done = true;
+            self.sync_recompute_flag();
             return false;
         }
 
@@ -383,6 +466,7 @@ impl PathNavigation {
         self.last_stuck_check = self.tick;
         self.last_stuck_check_pos = mob_position;
         self.done = false;
+        self.sync_recompute_flag();
         true
     }
 
@@ -413,6 +497,7 @@ impl PathNavigation {
         }
         if self.path.as_ref().is_none_or(Path::is_done) {
             self.done = true;
+            self.sync_recompute_flag();
             return false;
         }
 
@@ -421,6 +506,7 @@ impl PathNavigation {
         self.last_stuck_check = self.tick;
         self.last_stuck_check_pos = mob_position;
         self.done = false;
+        self.sync_recompute_flag();
         true
     }
 
@@ -434,6 +520,7 @@ impl PathNavigation {
         ));
         self.speed_modifier = speed_modifier;
         self.done = false;
+        self.sync_recompute_flag();
     }
 
     pub fn next_move_target(&mut self, context: NavigationTickContext) -> Option<(DVec3, f64)> {
@@ -494,11 +581,13 @@ impl PathNavigation {
     ) -> Option<NavigationRecomputeRequest> {
         if game_time - self.time_last_recompute <= MAX_TIME_RECOMPUTE || !can_update_path {
             self.has_delayed_recomputation = true;
+            self.sync_recompute_flag();
             return None;
         }
 
         let target_pos = self.target_pos?;
         self.path = None;
+        self.sync_recompute_flag();
         Some(NavigationRecomputeRequest {
             target_pos,
             reach_range: self.reach_range,
@@ -524,6 +613,7 @@ impl PathNavigation {
         self.done = self.path.as_ref().is_none_or(Path::is_done);
         self.time_last_recompute = game_time;
         self.has_delayed_recomputation = false;
+        self.sync_recompute_flag();
     }
 
     #[must_use]
@@ -555,6 +645,7 @@ impl PathNavigation {
         {
             let Some(path) = self.path.as_mut() else {
                 self.done = true;
+                self.sync_recompute_flag();
                 return None;
             };
 

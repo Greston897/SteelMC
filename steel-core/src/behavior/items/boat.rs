@@ -11,7 +11,6 @@ use std::sync::Arc;
 use glam::DVec3;
 use steel_macros::item_behavior;
 use steel_registry::entity_type::EntityTypeRef;
-use steel_registry::item_stack::ItemStack;
 use steel_registry::vanilla_game_events;
 
 use crate::behavior::{InteractionResult, ItemBehavior, UseItemContext};
@@ -105,7 +104,10 @@ impl ItemBehavior for BoatItem {
             ),
         );
 
-        context.inv.with_item(ItemStack::shrink_one);
+        let has_infinite_materials = player.has_infinite_materials();
+        context
+            .inv
+            .with_item(|stack| stack.consume_one(has_infinite_materials));
 
         InteractionResult::Success
     }

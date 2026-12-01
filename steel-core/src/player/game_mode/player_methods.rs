@@ -1,3 +1,5 @@
+use std::sync::atomic::Ordering;
+
 use super::{
     AttributeModifier, AttributeModifierOperation, Axis, BlockCollisionContext, BlockPos,
     CBlockChangedAck, CChangeDifficulty, CGameEvent, CPlayerInfoUpdate,
@@ -178,9 +180,13 @@ impl Player {
     /// Updates interaction range attribute modifiers based on game mode.
     ///
     /// Vanilla: `ServerPlayer.updatePlayerAttributes()` — applies creative-mode
-    /// range modifiers every tick.
+    /// range modifiers when the player's creative state changes.
     pub(in crate::player) fn update_player_attributes(&self) {
         let is_creative = self.game_mode() == GameType::Creative;
+        let desired_state = u8::from(is_creative) + 1;
+        if self.creative_range_state.load(Ordering::Relaxed) == desired_state {
+            return;
+        }
         let mut attrs = self.attributes().lock();
 
         if is_creative {
@@ -212,6 +218,8 @@ impl Player {
                 &Identifier::vanilla_static("creative_mode_entity_range"),
             );
         }
+        self.creative_range_state
+            .store(desired_state, Ordering::Relaxed);
     }
 
     /// Returns true if player has infinite materials (Creative mode).

@@ -7,6 +7,7 @@ use steel_registry::{vanilla_attributes, vanilla_blocks};
 use steel_utils::{BlockPos, ChunkPos};
 
 use super::{Mob, TARGET_REACH_DISTANCE_SQR};
+use crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache;
 use crate::entity::ai::goal::{Goal, GoalControl};
 use crate::entity::ai::navigation::{
     NavigationPathRequest, NavigationRecomputeRequest, NavigationTickContext,
@@ -27,6 +28,9 @@ pub(super) fn tick_path_navigation_target<M: Mob + ?Sized>(
 ) {
     let (target, speed_modifier) = {
         let mut navigation = mob.mob_base().navigation().lock();
+        if navigation.is_done() {
+            return;
+        }
         let ground_mob_position =
             ground_navigation_temp_mob_pos(mob, world.as_ref(), navigation.can_float());
         let context = NavigationTickContext {
@@ -77,19 +81,18 @@ fn ground_navigation_surface_y<M: Mob + ?Sized>(mob: &M, world: &World, can_floa
     let position = mob.position();
     let block_y = mob.block_position().y();
     let mut surface = block_y;
-    let mut state = world.get_block_state(BlockPos::containing(
-        position.x,
-        f64::from(surface),
-        position.z,
-    ));
+    let mut chunk_cache = LocalFullChunkHolderCache::new();
+    let mut state = world.get_block_state_with_local_holder_cache(
+        BlockPos::containing(position.x, f64::from(surface), position.z),
+        &mut chunk_cache,
+    );
     let mut steps = 0;
     while state.get_block() == &vanilla_blocks::WATER {
         surface += 1;
-        state = world.get_block_state(BlockPos::containing(
-            position.x,
-            f64::from(surface),
-            position.z,
-        ));
+        state = world.get_block_state_with_local_holder_cache(
+            BlockPos::containing(position.x, f64::from(surface), position.z),
+            &mut chunk_cache,
+        );
         steps += 1;
         if steps > 16 {
             return block_y;
@@ -378,13 +381,15 @@ pub trait PathfinderMob: Mob {
             .required_value(vanilla_attributes::FOLLOW_RANGE);
         let max_path_length = {
             let mut navigation = self.mob_base().navigation().lock();
+            if let Some(reused) = navigation.reusable_current_path_clone(targets) {
+                return Some(reused);
+            }
             navigation.update_pathfinder_max_visited_nodes(follow_range);
             navigation.max_path_length(follow_range)
         };
 
         let mob_position = self.block_position();
         let settings = MobPathSettings::from_mob(self);
-        let mut evaluator = WalkNodeEvaluator::new(settings);
         let collision_world =
             WorldCollisionProvider::for_path_navigation(world, self.as_entity_event_source());
         let mut collision = |aabb| {
@@ -395,17 +400,20 @@ pub trait PathfinderMob: Mob {
             )
         };
 
-        self.mob_base().navigation().lock().create_path(
-            &mut evaluator,
-            world.as_ref(),
-            &mut collision,
-            NavigationPathRequest {
-                mob_position,
-                targets,
-                max_path_length,
-                reach_range,
-            },
-        )
+        world.with_pathfinding_scratch(settings, |path_type_cache, evaluator| {
+            self.mob_base().navigation().lock().create_path_with_cache(
+                evaluator,
+                world.as_ref(),
+                path_type_cache,
+                &mut collision,
+                NavigationPathRequest {
+                    mob_position,
+                    targets,
+                    max_path_length,
+                    reach_range,
+                },
+            )
+        })
     }
 }
 

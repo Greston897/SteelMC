@@ -94,14 +94,24 @@ enum ExplosionExposureClearGridState {
     Unresolved = 0,
     StaticEmpty = 1,
     RequiresExactCollision = 2,
+    StaticFullBlock = 3,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClearGridBoxStatus {
+    AllStaticEmpty,
+    HasKnownCollision,
+    Unknown,
 }
 
 const UNRESOLVED_EXPOSURE_GRID_WORD: u64 = ExplosionExposureClearGridState::Unresolved as u64;
 
 impl ExplosionExposureClearGridState {
-    const fn for_collision(is_empty: bool) -> Self {
-        if is_empty {
+    fn for_collision(collision: OffsetVoxelShape) -> Self {
+        if collision.is_empty() {
             Self::StaticEmpty
+        } else if collision.offset() == DVec3::ZERO && collision.shape() == VoxelShape::FULL_BLOCK {
+            Self::StaticFullBlock
         } else {
             Self::RequiresExactCollision
         }
@@ -112,8 +122,9 @@ impl ExplosionExposureClearGridState {
             Self::Unresolved
         } else if encoded == Self::StaticEmpty as u64 {
             Self::StaticEmpty
+        } else if encoded == Self::StaticFullBlock as u64 {
+            Self::StaticFullBlock
         } else {
-            // The unused fourth encoding conservatively takes the exact path too.
             Self::RequiresExactCollision
         }
     }
@@ -209,6 +220,105 @@ impl ExplosionExposureClearGrid {
         let mask = EXPLOSION_EXPOSURE_CLEAR_GRID_STATE_MASK << shift;
         let value = (state as u64) << shift;
         self.states[word] = (self.states[word] & !mask) | value;
+    }
+
+    fn overlap_bounds(
+        &self,
+        bounds: BlockRegionBounds,
+    ) -> Option<(ExplosionExposureClearGridBounds, [usize; 6], bool)> {
+        let grid = self.bounds?;
+        let (min, max) = bounds.corners();
+        let grid_min_x = i64::from(grid.min.x());
+        let grid_min_y = i64::from(grid.min.y());
+        let grid_min_z = i64::from(grid.min.z());
+        let grid_max_x = grid_min_x + grid.size_x as i64 - 1;
+        let grid_max_y = grid_min_y + grid.size_y as i64 - 1;
+        let grid_max_z = grid_min_z + grid.size_z as i64 - 1;
+
+        let req_min_x = i64::from(min.x());
+        let req_min_y = i64::from(min.y());
+        let req_min_z = i64::from(min.z());
+        let req_max_x = i64::from(max.x());
+        let req_max_y = i64::from(max.y());
+        let req_max_z = i64::from(max.z());
+
+        let start_x = req_min_x.max(grid_min_x);
+        let start_y = req_min_y.max(grid_min_y);
+        let start_z = req_min_z.max(grid_min_z);
+        let end_x = req_max_x.min(grid_max_x);
+        let end_y = req_max_y.min(grid_max_y);
+        let end_z = req_max_z.min(grid_max_z);
+        if start_x > end_x || start_y > end_y || start_z > end_z {
+            return None;
+        }
+
+        let completely_inside = req_min_x >= grid_min_x
+            && req_min_y >= grid_min_y
+            && req_min_z >= grid_min_z
+            && req_max_x <= grid_max_x
+            && req_max_y <= grid_max_y
+            && req_max_z <= grid_max_z;
+        let ranges = [
+            (start_x - grid_min_x) as usize,
+            (end_x - grid_min_x) as usize,
+            (start_y - grid_min_y) as usize,
+            (end_y - grid_min_y) as usize,
+            (start_z - grid_min_z) as usize,
+            (end_z - grid_min_z) as usize,
+        ];
+        Some((grid, ranges, completely_inside))
+    }
+
+    fn check_box(&self, bounds: BlockRegionBounds) -> ClearGridBoxStatus {
+        let Some((grid, [min_x, max_x, min_y, max_y, min_z, max_z], completely_inside)) =
+            self.overlap_bounds(bounds)
+        else {
+            return ClearGridBoxStatus::Unknown;
+        };
+
+        let mut all_empty = completely_inside;
+        for y in min_y..=max_y {
+            let y_base = y * grid.size_z;
+            for z in min_z..=max_z {
+                let row_base = (y_base + z) * grid.size_x;
+                for x in min_x..=max_x {
+                    match self.state(row_base + x) {
+                        ExplosionExposureClearGridState::StaticEmpty => {}
+                        ExplosionExposureClearGridState::Unresolved => {
+                            all_empty = false;
+                        }
+                        ExplosionExposureClearGridState::RequiresExactCollision
+                        | ExplosionExposureClearGridState::StaticFullBlock => {
+                            return ClearGridBoxStatus::HasKnownCollision;
+                        }
+                    }
+                }
+            }
+        }
+
+        if all_empty {
+            ClearGridBoxStatus::AllStaticEmpty
+        } else {
+            ClearGridBoxStatus::Unknown
+        }
+    }
+
+    fn mark_box_static_empty(&mut self, bounds: BlockRegionBounds) {
+        let Some((grid, [min_x, max_x, min_y, max_y, min_z, max_z], _)) =
+            self.overlap_bounds(bounds)
+        else {
+            return;
+        };
+
+        for y in min_y..=max_y {
+            let y_base = y * grid.size_z;
+            for z in min_z..=max_z {
+                let row_base = (y_base + z) * grid.size_x;
+                for x in min_x..=max_x {
+                    self.record(row_base + x, ExplosionExposureClearGridState::StaticEmpty);
+                }
+            }
+        }
     }
 }
 
@@ -326,6 +436,17 @@ impl<'world> ExplosionExposureRaycast<'world> {
         {
             self.stats.stable_air_queries += 1;
         }
+        match self.clear_grid.check_box(bounds) {
+            ClearGridBoxStatus::AllStaticEmpty => {
+                #[cfg(test)]
+                {
+                    self.stats.stable_air_hits += 1;
+                }
+                return true;
+            }
+            ClearGridBoxStatus::HasKnownCollision => return false,
+            ClearGridBoxStatus::Unknown => {}
+        }
         #[expect(
             clippy::redundant_closure_for_method_calls,
             reason = "the method item cannot satisfy the region callback's higher-ranked lifetime"
@@ -336,9 +457,12 @@ impl<'world> ExplosionExposureRaycast<'world> {
         else {
             return false;
         };
-        #[cfg(test)]
         if clear {
-            self.stats.stable_air_hits += 1;
+            self.clear_grid.mark_box_static_empty(bounds);
+            #[cfg(test)]
+            {
+                self.stats.stable_air_hits += 1;
+            }
         }
         clear
     }
@@ -376,6 +500,14 @@ impl<'world> ExplosionExposureRaycast<'world> {
                     }
                     return false;
                 }
+                ExplosionExposureClearGridState::StaticFullBlock => {
+                    #[cfg(test)]
+                    {
+                        self.stats.clear_grid_hits += 1;
+                    }
+                    return World::clip_local_aabb(pos, from, to, BlockLocalAabb::FULL_BLOCK)
+                        .is_some();
+                }
                 ExplosionExposureClearGridState::RequiresExactCollision => {}
                 ExplosionExposureClearGridState::Unresolved => {
                     unresolved_grid_index = Some(index);
@@ -401,8 +533,7 @@ impl<'world> ExplosionExposureRaycast<'world> {
                 self.stats.cache_hits += 1;
             }
             if let Some(index) = unresolved_grid_index {
-                let grid_state =
-                    ExplosionExposureClearGridState::for_collision(entry.collision.is_empty());
+                let grid_state = ExplosionExposureClearGridState::for_collision(entry.collision);
                 self.clear_grid.record(index, grid_state);
                 #[cfg(test)]
                 {
@@ -442,10 +573,9 @@ impl<'world> ExplosionExposureRaycast<'world> {
         let retain_cache = self.retain_cache_after_collision_query(block);
         let intersects = Self::static_collision_intersects(collision, pos, from, to);
         if block_read.cacheable && retain_cache {
-            let collision_is_empty = collision.is_empty();
+            let grid_state = ExplosionExposureClearGridState::for_collision(collision);
             let mut recorded_in_grid = false;
             if let Some(index) = unresolved_grid_index {
-                let grid_state = ExplosionExposureClearGridState::for_collision(collision_is_empty);
                 self.clear_grid.record(index, grid_state);
                 recorded_in_grid = true;
                 #[cfg(test)]
@@ -453,9 +583,11 @@ impl<'world> ExplosionExposureRaycast<'world> {
                     self.stats.clear_grid_resolutions += 1;
                 }
             }
-            // Dense clear entries no longer need a large direct-cache slot. Retaining only
-            // potentially colliding shapes reduces destructive conflicts on the exact path.
-            if !recorded_in_grid || !collision_is_empty {
+            // Dense clear and full-block entries resolve directly from the 2-bit grid without
+            // occupying a direct-cache slot, leaving the exact cache free for partial shapes.
+            if !recorded_in_grid
+                || grid_state == ExplosionExposureClearGridState::RequiresExactCollision
+            {
                 self.entries[cache_index] = ExplosionExposureCacheEntry {
                     pos,
                     collision,

@@ -14,6 +14,7 @@ use std::f32::consts::TAU;
 use std::mem::discriminant;
 use std::mem::take;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use glam::DVec3;
 use rustc_hash::FxHashSet;
@@ -44,11 +45,6 @@ pub fn compute_waypoint_data(
     receiver_pos: DVec3,
     view_distance_chunks: i32,
 ) -> TrackedWaypointData {
-    let dx = receiver_pos.x - source_pos.x;
-    let dy = receiver_pos.y - source_pos.y;
-    let dz = receiver_pos.z - source_pos.z;
-    let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-
     let block_x = source_pos.x.floor() as i32;
     let block_y = source_pos.y.floor() as i32;
     let block_z = source_pos.z.floor() as i32;
@@ -59,7 +55,19 @@ pub fn compute_waypoint_data(
     let in_view = (src_chunk_x - recv_chunk_x).abs() <= view_distance_chunks
         && (src_chunk_z - recv_chunk_z).abs() <= view_distance_chunks;
 
-    if !in_view && dist > REALLY_FAR_DISTANCE {
+    if in_view {
+        return TrackedWaypointData::Vec3i {
+            x: block_x,
+            y: block_y,
+            z: block_z,
+        };
+    }
+
+    let dx = receiver_pos.x - source_pos.x;
+    let dy = receiver_pos.y - source_pos.y;
+    let dz = receiver_pos.z - source_pos.z;
+    let dist_sq = dx * dx + dy * dy + dz * dz;
+    if dist_sq > REALLY_FAR_DISTANCE * REALLY_FAR_DISTANCE {
         // Vanilla: `Vec3 direction = receiver.position().subtract(source.position()).rotateClockwise90()`
         // where `rotateClockwise90` maps `(x, y, z) -> (-z, y, x)`, then `atan2(z, x)`.
         let rot_x = -dz;
@@ -67,16 +75,10 @@ pub fn compute_waypoint_data(
         TrackedWaypointData::Azimuth {
             angle: (rot_z.atan2(rot_x)) as f32,
         }
-    } else if !in_view {
+    } else {
         TrackedWaypointData::Chunk {
             chunk_x: src_chunk_x,
             chunk_z: src_chunk_z,
-        }
-    } else {
-        TrackedWaypointData::Vec3i {
-            x: block_x,
-            y: block_y,
-            z: block_z,
         }
     }
 }
@@ -132,6 +134,8 @@ pub struct WaypointManager {
     pub(super) sent: SyncMutex<BTreeMap<Uuid, BTreeMap<Uuid, SentWaypoint>>>,
     /// Optional custom icon overrides configured via `/waypoint modify`.
     icons: SyncMutex<BTreeMap<Uuid, WaypointIcon>>,
+    /// Monotonic tick counter used to time-slice O(N^2) updates when many players are online.
+    tick_counter: AtomicU64,
 }
 
 impl WaypointManager {
@@ -203,8 +207,10 @@ impl WaypointManager {
     /// Refreshes the locator bar of every player in `world`.
     #[expect(clippy::too_many_lines, reason = "splitting would hurt readability")]
     pub fn tick(&self, world: &Arc<World>) {
-        if !world.get_game_rule(&LOCATOR_BAR) {
-            // Untrack any previously visible waypoints when the rule is turned off.
+        // Fast path: with 0 or 1 players online nobody has a peer to track,
+        // regardless of whether `minecraft:locator_bar` is enabled.
+        if world.players.len() <= 1 || !world.get_game_rule(&LOCATOR_BAR) {
+            // Untrack any previously visible waypoints when peers disappear or the rule is off.
             let drained: Vec<(Uuid, Vec<Uuid>)> = {
                 let mut sent = self.sent.lock();
                 if sent.is_empty() {
@@ -225,10 +231,10 @@ impl WaypointManager {
             return;
         }
 
-        // Fast path: with 0 or 1 players online nobody has a peer to track.
-        let mut snapshots = Vec::new();
+        let mut snapshots = Vec::with_capacity(world.players.len());
         {
             let icons = self.icons.lock();
+            let has_custom_icons = !icons.is_empty();
             world.players.iter_players(|uuid, player| {
                 let (transmit_range, receive_range) = {
                     let attrs = player.attributes().lock();
@@ -251,7 +257,11 @@ impl WaypointManager {
                     transmit_range,
                     receive_range,
                     view_distance: i32::from(player.view_distance()).max(2),
-                    icon: icons.get(uuid).cloned().unwrap_or_default(),
+                    icon: if has_custom_icons {
+                        icons.get(uuid).cloned().unwrap_or_default()
+                    } else {
+                        WaypointIcon::default()
+                    },
                 });
                 true
             });
@@ -265,14 +275,29 @@ impl WaypointManager {
 
         let live: FxHashSet<Uuid> = snapshots.iter().map(|s| s.uuid).collect();
         let mut outgoing: Vec<(&Arc<Player>, CWaypoint)> = Vec::new();
+        let tick = self.tick_counter.fetch_add(1, Ordering::Relaxed);
+        // Full every-tick refresh for <= 16 players (100% vanilla test semantics);
+        // smoothly round-robin observers at high player counts (e.g. 100 players -> 2 Hz/player)
+        // to avoid O(N^2) per-tick spikes.
+        let observer_stride = if snapshots.len() > 16 {
+            (snapshots.len() / 12).clamp(2, 10)
+        } else {
+            1
+        };
+        let tick_bucket = (tick as usize) % observer_stride;
+        let mut seen_sources: FxHashSet<Uuid> = FxHashSet::default();
+        let mut stale_sources: Vec<Uuid> = Vec::new();
 
         {
             let mut state = self.sent.lock();
             state.retain(|observer, _| live.contains(observer));
 
-            for observer in &snapshots {
+            for (obs_idx, observer) in snapshots.iter().enumerate() {
+                if observer_stride > 1 && obs_idx % observer_stride != tick_bucket {
+                    continue;
+                }
                 let tracked = state.entry(observer.uuid).or_default();
-                let mut still_valid = BTreeMap::new();
+                seen_sources.clear();
 
                 for source in &snapshots {
                     if source.uuid == observer.uuid || !source.is_alive {
@@ -297,16 +322,17 @@ impl WaypointManager {
                         }
                     }
 
+                    seen_sources.insert(source.uuid);
                     let data =
                         compute_waypoint_data(source.pos, observer.pos, observer.view_distance);
 
-                    match tracked.get(&source.uuid) {
+                    match tracked.get_mut(&source.uuid) {
                         None => {
                             outgoing.push((
                                 &observer.player,
                                 CWaypoint::track_uuid(source.uuid, source.icon.clone(), data),
                             ));
-                            still_valid.insert(
+                            tracked.insert(
                                 source.uuid,
                                 SentWaypoint {
                                     data,
@@ -324,27 +350,23 @@ impl WaypointManager {
                                 CWaypoint::track_uuid(source.uuid, source.icon.clone(), data)
                             };
                             outgoing.push((&observer.player, packet));
-                            still_valid.insert(
-                                source.uuid,
-                                SentWaypoint {
-                                    data,
-                                    icon: source.icon.clone(),
-                                },
-                            );
+                            prev.data = data;
+                            prev.icon.clone_from(&source.icon);
                         }
-                        Some(prev) => {
-                            still_valid.insert(source.uuid, prev.clone());
-                        }
+                        Some(_) => {}
                     }
                 }
 
+                stale_sources.clear();
                 for old_uuid in tracked.keys() {
-                    if !still_valid.contains_key(old_uuid) {
-                        outgoing.push((&observer.player, CWaypoint::untrack_uuid(*old_uuid)));
+                    if !seen_sources.contains(old_uuid) {
+                        stale_sources.push(*old_uuid);
                     }
                 }
-
-                *tracked = still_valid;
+                for old_uuid in &stale_sources {
+                    tracked.remove(old_uuid);
+                    outgoing.push((&observer.player, CWaypoint::untrack_uuid(*old_uuid)));
+                }
             }
         }
 

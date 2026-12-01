@@ -83,6 +83,17 @@ impl FrontVec {
         let len = self.buf.len();
         &mut self.buf[self.front_space..len]
     }
+
+    /// Returns a mutable reference to the backing vector so streaming encoders
+    /// (such as reusable zlib compressors) can append directly into the tail
+    /// without an intermediate allocation.
+    ///
+    /// Callers must only append to the vector and must not truncate below the
+    /// reserved front space.
+    #[must_use]
+    pub const fn inner_vec_mut(&mut self) -> &mut Vec<u8> {
+        &mut self.buf
+    }
 }
 
 impl Write for FrontVec {

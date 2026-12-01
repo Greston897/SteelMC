@@ -6,9 +6,11 @@ use steel_registry::item_stack::ItemStack;
 use steel_registry::stat::vanilla_stat_types;
 use steel_registry::vanilla_criteria_triggers;
 use steel_registry::{DyeColor, REGISTRY, vanilla_blocks, vanilla_custom_stats};
+use steel_utils::locks::SyncMutex;
 
 use super::*;
 use crate::behavior::{BLOCK_BEHAVIORS, InventoryTickContext, MOB_EFFECT_BEHAVIORS};
+use crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache;
 use crate::entity::consume_effect::apply_consume_effect;
 use crate::entity::damage::RecentDamageSource;
 use crate::entity::pushing::EntityPush;
@@ -85,10 +87,8 @@ pub trait LivingEntity: Entity {
         self.living_base().tick_swing_state();
         self.entity_base_tick();
         self.tick_living_environmental_damage();
-        self.living_base().decrement_hurt_time();
-        self.living_base().tick_last_hurt_by_player_memory();
         self.living_base()
-            .tick_living_combat_memory(self.tick_count());
+            .finish_base_tick_living_state(self.tick_count());
     }
 
     /// Returns vanilla arm-swing animation state.
@@ -96,11 +96,17 @@ pub trait LivingEntity: Entity {
         self.living_base().swing_state()
     }
 
-    /// Returns the animation duration adjusted by Haste or Mining Fatigue.
+    /// Returns the animation duration adjusted by Haste, Conduit Power, or Mining Fatigue.
     fn modified_swing_duration(&self, animation: SwingAnimation) -> i32 {
         let swing_duration = animation.duration;
-        if let Some(haste) = self.mob_effect(vanilla_mob_effects::HASTE) {
-            swing_duration - (1 + haste.amplifier())
+        let dig_speed_amp = self
+            .mob_effect(vanilla_mob_effects::HASTE)
+            .into_iter()
+            .chain(self.mob_effect(vanilla_mob_effects::CONDUIT_POWER))
+            .map(|effect| effect.amplifier())
+            .max();
+        if let Some(amplifier) = dig_speed_amp {
+            (swing_duration - (1 + amplifier)).max(1)
         } else if let Some(mining_fatigue) = self.mob_effect(vanilla_mob_effects::MINING_FATIGUE) {
             swing_duration + (1 + mining_fatigue.amplifier()) * 2
         } else {
@@ -563,6 +569,9 @@ pub trait LivingEntity: Entity {
     fn set_last_hurt_by_player(&self, player_uuid: Uuid, time_to_remember: i32) {
         self.living_base()
             .set_last_hurt_by_player(player_uuid, time_to_remember);
+        if time_to_remember > 0 {
+            self.base().set_ear_sleeping(false);
+        }
     }
 
     /// Returns the remaining hurt-cooldown ticks (vanilla `Entity.invulnerableTime`).
@@ -579,6 +588,9 @@ pub trait LivingEntity: Entity {
     fn set_last_hurt_by_player_memory_time(&self, time_to_remember: i32) {
         self.living_base()
             .set_last_hurt_by_player_memory_time(time_to_remember);
+        if time_to_remember > 0 {
+            self.base().set_ear_sleeping(false);
+        }
     }
 
     /// Returns ticks remaining that this entity will remember the player who last hurt it.
@@ -656,6 +668,7 @@ pub trait LivingEntity: Entity {
         if entity.as_player().is_some() {
             self.living_base()
                 .set_last_hurt_by_player_entity(entity, 100);
+            self.base().set_ear_sleeping(false);
         }
     }
 
@@ -739,6 +752,7 @@ pub trait LivingEntity: Entity {
         }
 
         self.set_no_action_time(0);
+        self.base().set_ear_sleeping(false);
 
         let mut damage = amount;
         if damage < 0.0 {
@@ -1683,24 +1697,27 @@ pub trait LivingEntity: Entity {
 
     /// Returns vanilla base `LivingEntity.canBeAffected` eligibility.
     fn default_can_be_affected(&self, effect: &MobEffectInstance) -> bool {
-        if REGISTRY
-            .entity_types
-            .is_in_tag(self.entity_type(), &EntityTypeTag::IMMUNE_TO_INFESTED)
+        let kind = effect.effect();
+        if kind == vanilla_mob_effects::INFESTED
+            && REGISTRY
+                .entity_types
+                .is_in_tag(self.entity_type(), &EntityTypeTag::IMMUNE_TO_INFESTED)
         {
-            return effect.effect() != vanilla_mob_effects::INFESTED;
+            return false;
         }
-        if REGISTRY
-            .entity_types
-            .is_in_tag(self.entity_type(), &EntityTypeTag::IMMUNE_TO_OOZING)
+        if kind == vanilla_mob_effects::OOZING
+            && REGISTRY
+                .entity_types
+                .is_in_tag(self.entity_type(), &EntityTypeTag::IMMUNE_TO_OOZING)
         {
-            return effect.effect() != vanilla_mob_effects::OOZING;
+            return false;
         }
-        if REGISTRY
-            .entity_types
-            .is_in_tag(self.entity_type(), &EntityTypeTag::IGNORES_POISON_AND_REGEN)
+        if (kind == vanilla_mob_effects::REGENERATION || kind == vanilla_mob_effects::POISON)
+            && REGISTRY
+                .entity_types
+                .is_in_tag(self.entity_type(), &EntityTypeTag::IGNORES_POISON_AND_REGEN)
         {
-            return effect.effect() != vanilla_mob_effects::REGENERATION
-                && effect.effect() != vanilla_mob_effects::POISON;
+            return false;
         }
 
         true
@@ -1927,12 +1944,9 @@ pub trait LivingEntity: Entity {
         !self.is_sleeping() && Entity::is_in_wall(self)
     }
 
-    /// Applies vanilla living in-wall damage from `baseTick`.
+    /// Applies vanilla living in-wall damage after the caller confirms that the entity is alive and
+    /// in a wall.
     fn tick_in_wall_damage(&self) {
-        if !LivingEntity::is_alive(self) || !LivingEntity::is_in_wall(self) {
-            return;
-        }
-
         if let Some(world) = self.level() {
             self.hurt(
                 &world,
@@ -2039,10 +2053,32 @@ pub trait LivingEntity: Entity {
 
     /// Ticks every equipped item.
     fn tick_equipment(&self) {
+        let mut non_empty: [Option<EquipmentSlot>; EquipmentSlot::ALL.len()] =
+            [None; EquipmentSlot::ALL.len()];
+        let mut count = 0usize;
+        {
+            let equipment = self.living_base().equipment().lock();
+            if equipment.is_all_empty() {
+                return;
+            }
+            for slot in EquipmentSlot::ALL {
+                if !equipment.get_ref(slot).is_empty() {
+                    non_empty[count] = Some(slot);
+                    count += 1;
+                }
+            }
+        }
+        if count == 0 {
+            return;
+        }
         let (Some(world), Some(owner)) = (self.level(), self.as_living_entity()) else {
             return;
         };
-        InventoryTickContext::tick_equipment(&world, owner, EquipmentSlot::ALL);
+        InventoryTickContext::tick_equipment(
+            &world,
+            owner,
+            non_empty[..count].iter().copied().flatten(),
+        );
     }
 
     /// Mutates the item in a vanilla living-entity equipment slot.
@@ -2363,7 +2399,8 @@ pub trait LivingEntity: Entity {
 
     /// Applies the powder snow speed penalty modifier if the entity is frozen and can freeze.
     fn try_add_frost(&self) {
-        if !self.is_on_non_air_block_for_frost() || self.ticks_frozen() <= 0 {
+        // Frozen ticks are usually zero, so reject before looking up the block underfoot.
+        if self.ticks_frozen() <= 0 || !self.is_on_non_air_block_for_frost() {
             return;
         }
 
@@ -2428,10 +2465,9 @@ pub trait LivingEntity: Entity {
         if let Some(mob) = self.as_mob() {
             mob.tick_body_rotation_control();
         }
-        self.living_base()
-            .tick_fall_flying_state(self.is_fall_flying());
         self.refresh_dirty_attributes();
-        self.living_base().tick_post_impulse_grace_time();
+        self.living_base()
+            .tick_fall_flying_and_post_impulse_grace(self.is_fall_flying());
     }
 
     /// Returns whether the given item in the given slot allows elytra-style gliding.
@@ -3729,9 +3765,10 @@ fn random_teleport_ground_y_avoiding(
 ) -> Option<f64> {
     let mut pos = BlockPos::containing(x, y, z);
     let mut current_y = y;
+    let mut chunk_cache = LocalFullChunkHolderCache::new();
     while pos.y() > world.get_min_y() {
         let below = pos.below();
-        let state = world.get_block_state(below);
+        let state = world.get_block_state_with_local_holder_cache(below, &mut chunk_cache);
         if state.blocks_motion() {
             // Vanilla rejects the candidate when the supporting block is tagged
             // as forbidden for this teleport.
@@ -3860,6 +3897,10 @@ pub fn create_wither_rose(dead: &dyn Entity, source: &DamageSource) {
 #[cfg(test)]
 mod shield_tests {
     use super::*;
+    use crate::behavior::init_behaviors;
+    use crate::test_support::{fresh_test_world, insert_ready_full_chunk};
+    use steel_registry::init_vanilla_registry;
+    use steel_utils::types::UpdateFlags;
 
     #[test]
     fn shield_component_is_present_on_shield_items() {
@@ -3871,5 +3912,28 @@ mod shield_tests {
     fn non_shield_items_do_not_block() {
         let dirt = ItemStack::new(&vanilla_items::DIRT);
         assert!(!dirt.has(BLOCKS_ATTACKS));
+    }
+
+    #[test]
+    fn teleport_ground_probe_reads_the_floor_in_a_cached_chunk_scope() {
+        init_vanilla_registry();
+        init_behaviors();
+        let fixture = fresh_test_world("teleport_ground_probe_cache");
+        let world = &fixture.world;
+        insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+        assert!(world.set_block(
+            BlockPos::new(0, 2, 0),
+            vanilla_blocks::STONE.default_state(),
+            UpdateFlags::UPDATE_NONE,
+        ));
+        let _lookup_scope =
+            crate::chunk::gameplay_chunk_lookup_cache::GameplayChunkLookupCacheScope::enter(
+                &world.chunk_map,
+            );
+
+        assert_eq!(
+            random_teleport_ground_y_avoiding(world, 0.5, 5.0, 0.5, None),
+            Some(3.0)
+        );
     }
 }

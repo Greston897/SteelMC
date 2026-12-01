@@ -38,11 +38,27 @@ pub trait EntityEquipment: Send {
             })
             .collect()
     }
+
+    /// Returns a monotonic revision token when this storage tracks mutations directly.
+    ///
+    /// External-backed equipment views (such as player inventories) return `None`
+    /// so callers perform a slot-by-slot comparison instead.
+    fn change_revision(&self) -> Option<u64> {
+        None
+    }
+
+    /// Returns whether every equipment slot is currently empty.
+    fn is_all_empty(&self) -> bool {
+        EquipmentSlot::ALL
+            .into_iter()
+            .all(|slot| self.get_ref(slot).is_empty())
+    }
 }
 
 /// Owned equipment storage used by non-player living entities.
 pub struct OwnedEntityEquipment {
     slots: [ItemStack; 8],
+    revision: u64,
 }
 
 impl Default for OwnedEntityEquipment {
@@ -66,6 +82,7 @@ impl OwnedEntityEquipment {
                 ItemStack::empty(),
                 ItemStack::empty(),
             ],
+            revision: 0,
         }
     }
 }
@@ -76,20 +93,32 @@ impl EntityEquipment for OwnedEntityEquipment {
     }
 
     fn get_mut(&mut self, slot: EquipmentSlot) -> &mut ItemStack {
+        self.revision = self.revision.wrapping_add(1);
         &mut self.slots[slot.index()]
     }
 
     fn set(&mut self, slot: EquipmentSlot, stack: ItemStack) -> ItemStack {
+        self.revision = self.revision.wrapping_add(1);
         mem::replace(&mut self.slots[slot.index()], stack)
     }
 
     fn take(&mut self, slot: EquipmentSlot) -> ItemStack {
+        self.revision = self.revision.wrapping_add(1);
         mem::take(&mut self.slots[slot.index()])
     }
 
     fn clear(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
         for slot in EquipmentSlot::ALL {
             self.slots[slot.index()] = ItemStack::empty();
         }
+    }
+
+    fn change_revision(&self) -> Option<u64> {
+        Some(self.revision)
+    }
+
+    fn is_all_empty(&self) -> bool {
+        self.slots.iter().all(ItemStack::is_empty)
     }
 }

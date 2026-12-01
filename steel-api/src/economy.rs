@@ -98,14 +98,57 @@ impl EconomyProvider for InMemoryEconomy {
     fn create_account(&self, p: uuid::Uuid) -> EconomyResult<()> { self.balances.lock().entry(p).or_insert(0.0); Ok(()) }
     fn balance(&self, p: uuid::Uuid) -> EconomyResult<f64> { Ok(*self.balances.lock().get(&p).unwrap_or(&0.0)) }
     fn withdraw(&self, p: uuid::Uuid, a: f64) -> EconomyResult<EconomyResponse> {
-        let mut m=self.balances.lock();
-        let bal=*m.get(&p).unwrap_or(&0.0);
-        if bal < a { return Err(EconomyError::Insufficient { need: a, have: bal }); }
-        let nb=bal-a; m.insert(p, nb); Ok(EconomyResponse::success(a, nb))
+        if !a.is_finite() || a < 0.0 {
+            return Err(EconomyError::Other("amount must be finite and non-negative".into()));
+        }
+        let mut m = self.balances.lock();
+        let bal = *m.get(&p).unwrap_or(&0.0);
+        if bal < a {
+            return Err(EconomyError::Insufficient { need: a, have: bal });
+        }
+        let nb = bal - a;
+        m.insert(p, nb);
+        Ok(EconomyResponse::success(a, nb))
     }
     fn deposit(&self, p: uuid::Uuid, a: f64) -> EconomyResult<EconomyResponse> {
-        let mut m=self.balances.lock();
-        let bal=*m.get(&p).unwrap_or(&0.0);
-        let nb=bal+a; m.insert(p, nb); Ok(EconomyResponse::success(a, nb))
+        if !a.is_finite() || a < 0.0 {
+            return Err(EconomyError::Other("amount must be finite and non-negative".into()));
+        }
+        let mut m = self.balances.lock();
+        let bal = *m.get(&p).unwrap_or(&0.0);
+        let nb = bal + a;
+        m.insert(p, nb);
+        Ok(EconomyResponse::success(a, nb))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn in_memory_economy_rejects_negative_and_non_finite_amounts() {
+        let econ = InMemoryEconomy::new();
+        let alice = uuid::Uuid::from_u128(1);
+        let bob = uuid::Uuid::from_u128(2);
+        econ.create_account(alice).expect("account created");
+
+        assert!(econ.deposit(alice, -50.0).is_err());
+        assert!(econ.deposit(alice, f64::NAN).is_err());
+        assert!(econ.deposit(alice, f64::INFINITY).is_err());
+        assert!(econ.withdraw(alice, -100.0).is_err());
+        assert!(econ.withdraw(alice, f64::NAN).is_err());
+        assert!(econ.withdraw(alice, f64::INFINITY).is_err());
+
+        let dep = econ.deposit(alice, 100.0).expect("deposit succeeds");
+        assert!(dep.success);
+        assert!((dep.balance - 100.0).abs() <= 1e-9);
+
+        assert!(econ.withdraw(alice, 150.0).is_err());
+
+        let xfer = econ.transfer(alice, bob, 40.0).expect("transfer succeeds");
+        assert!(xfer.success);
+        assert!((econ.balance(alice).expect("alice balance") - 60.0).abs() <= 1e-9);
+        assert!((econ.balance(bob).expect("bob balance") - 40.0).abs() <= 1e-9);
     }
 }
