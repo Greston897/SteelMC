@@ -1,10 +1,12 @@
 //! Block callbacks, drops, and fire creation for server explosions.
 
+use rustc_hash::{FxHashMap, FxHashSet};
 use steel_registry::blocks::block_state_ext::BlockStateExt as _;
 use steel_registry::item_stack::ItemStack;
 use steel_utils::BlockPos;
 use steel_utils::random::Random;
 use steel_utils::types::UpdateFlags;
+use steel_utils::Identifier;
 
 use crate::behavior::BLOCK_BEHAVIORS;
 use crate::behavior::blocks::FireBlock;
@@ -19,7 +21,7 @@ const MAX_DROPS_PER_COMBINED_STACK: i32 = 16;
 impl ServerExplosion<'_> {
     pub(super) fn interact_with_blocks(&self, affected: &mut [BlockPos], random: &mut impl Random) {
         random.shuffle(affected);
-        let mut stacks = Vec::new();
+        let mut stacks = StackMerger::new();
         let mut full_chunks = LocalFullChunkHolderCache::new();
 
         for &pos in affected.iter() {
@@ -32,11 +34,11 @@ impl ServerExplosion<'_> {
             BLOCK_BEHAVIORS
                 .get_behavior(state.get_block())
                 .on_explosion_hit(state, self.world, pos, self, &mut |stack, stack_pos| {
-                    add_or_append_stack(&mut stacks, stack, stack_pos);
+                    stacks.add(stack, stack_pos);
                 });
         }
 
-        for stack in stacks {
+        for stack in stacks.collectors {
             self.world.pop_resource(stack.pos, stack.stack);
         }
     }
@@ -73,6 +75,100 @@ impl ServerExplosion<'_> {
 struct StackCollector {
     pos: BlockPos,
     stack: ItemStack,
+}
+
+struct StackMergeGroup {
+    exemplar: ItemStack,
+    collector_indices: Vec<usize>,
+    first_available: usize,
+}
+
+/// Preserves Vanilla's first-compatible-stack ordering without rescanning drops of unrelated items.
+/// For repeated stackable drops, saturated collectors are skipped permanently, keeping the common
+/// large-explosion path linear in the number of emitted stacks rather than quadratic.
+struct StackMerger {
+    collectors: Vec<StackCollector>,
+    groups: FxHashMap<Identifier, Vec<StackMergeGroup>>,
+    unindexed_items: FxHashSet<Identifier>,
+}
+
+impl StackMerger {
+    fn new() -> Self {
+        Self {
+            collectors: Vec::new(),
+            groups: FxHashMap::default(),
+            unindexed_items: FxHashSet::default(),
+        }
+    }
+
+    fn add(&mut self, mut stack: ItemStack, pos: BlockPos) {
+        let stackable_input = !stack.is_empty()
+            && stack.count() > 0
+            && stack.count() <= MAX_DROPS_PER_COMBINED_STACK
+            && stack.max_stack_size() > 1
+            && stack.is_stackable();
+        if !stackable_input {
+            let item_key = stack.item().key.clone();
+            if stack.count() > 0 && stack.max_stack_size() == 1 {
+                // Positive, single-capacity stacks can never merge with another positive stack.
+                self.collectors.push(StackCollector { pos, stack });
+            } else {
+                self.unindexed_items.insert(item_key);
+                add_or_append_stack(&mut self.collectors, stack, pos);
+            }
+            return;
+        }
+
+        let item_key = stack.item().key.clone();
+        if self.unindexed_items.contains(&item_key) {
+            add_or_append_stack(&mut self.collectors, stack, pos);
+            return;
+        }
+
+        let groups = self.groups.entry(item_key).or_default();
+        let group_index = groups
+            .iter()
+            .position(|group| ItemStack::is_same_item_same_components(&group.exemplar, &stack))
+            .unwrap_or_else(|| {
+                groups.push(StackMergeGroup {
+                    exemplar: stack.copy_with_count(1),
+                    collector_indices: Vec::new(),
+                    first_available: 0,
+                });
+                groups.len() - 1
+            });
+        let group = &mut groups[group_index];
+        let stack_limit = stack.max_stack_size().min(MAX_DROPS_PER_COMBINED_STACK);
+        let mut collector_offset = group.first_available;
+
+        while collector_offset < group.collector_indices.len() && !stack.is_empty() {
+            let collector_index = group.collector_indices[collector_offset];
+            let collector = &mut self.collectors[collector_index];
+            if ItemEntity::are_mergeable(&collector.stack, &stack) {
+                let available = stack_limit - collector.stack.count();
+                let transferred = available.min(stack.count());
+                collector.stack = collector
+                    .stack
+                    .copy_with_count(collector.stack.count() + transferred);
+                stack.shrink(transferred);
+            }
+            collector_offset += 1;
+        }
+
+        while group.first_available < group.collector_indices.len() {
+            let collector_index = group.collector_indices[group.first_available];
+            if self.collectors[collector_index].stack.count() < stack_limit {
+                break;
+            }
+            group.first_available += 1;
+        }
+
+        if !stack.is_empty() {
+            let collector_index = self.collectors.len();
+            self.collectors.push(StackCollector { pos, stack });
+            group.collector_indices.push(collector_index);
+        }
+    }
 }
 
 fn add_or_append_stack(stacks: &mut Vec<StackCollector>, mut stack: ItemStack, pos: BlockPos) {
@@ -163,16 +259,79 @@ mod tests {
 
         init_vanilla_registry();
         let stack = ItemStack::with_count(&vanilla_items::STONE, INPUT_STACK_SIZE);
-        let mut stacks = Vec::new();
+        let mut stacks = StackMerger::new();
 
-        add_or_append_stack(&mut stacks, stack.clone(), BlockPos::ZERO);
-        add_or_append_stack(&mut stacks, stack, BlockPos::ZERO);
+        stacks.add(stack.clone(), BlockPos::ZERO);
+        stacks.add(stack, BlockPos::ZERO);
 
-        assert_eq!(stacks.len(), EXPECTED_STACK_COUNT);
-        assert_eq!(stacks[0].stack.count(), MAX_DROPS_PER_COMBINED_STACK);
+        assert_eq!(stacks.collectors.len(), EXPECTED_STACK_COUNT);
         assert_eq!(
-            stacks[1].stack.count(),
+            stacks.collectors[0].stack.count(),
+            MAX_DROPS_PER_COMBINED_STACK
+        );
+        assert_eq!(
+            stacks.collectors[1].stack.count(),
             INPUT_STACK_SIZE * 2 - MAX_DROPS_PER_COMBINED_STACK
+        );
+    }
+
+    #[test]
+    fn indexed_drop_merging_matches_the_legacy_first_fit_order() {
+        init_vanilla_registry();
+        let mut expected = Vec::new();
+        let mut actual = StackMerger::new();
+
+        for index in 0..512_i32 {
+            let item = match index % 3 {
+                0 => &vanilla_items::STONE,
+                1 => &vanilla_items::DIRT,
+                _ => &vanilla_items::COBBLESTONE,
+            };
+            let count = index % 4 + 1;
+            let pos = BlockPos::new(index, 64, -index);
+            let stack = ItemStack::with_count(item, count);
+            add_or_append_stack(&mut expected, stack.clone(), pos);
+            actual.add(stack, pos);
+        }
+
+        let expected = expected
+            .into_iter()
+            .map(|collector| (collector.pos, collector.stack))
+            .collect::<Vec<_>>();
+        let actual = actual
+            .collectors
+            .into_iter()
+            .map(|collector| (collector.pos, collector.stack))
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn repeated_explosion_drops_keep_only_one_open_collector_per_stack_batch() {
+        const DROP_COUNT: usize = 10_000;
+        const EXPECTED_COLLECTOR_COUNT: usize = 625;
+
+        init_vanilla_registry();
+        let mut stacks = StackMerger::new();
+        for index in 0_i32..10_000 {
+            stacks.add(
+                ItemStack::new(&vanilla_items::STONE),
+                BlockPos::new(index, 64, 0),
+            );
+        }
+
+        assert_eq!(stacks.collectors.len(), EXPECTED_COLLECTOR_COUNT);
+        assert_eq!(
+            stacks.collectors[0].pos,
+            BlockPos::new(0, 64, 0),
+            "the earliest compatible collector retains its original drop position"
+        );
+        assert_eq!(
+            stacks.collectors
+                .iter()
+                .map(|collector| collector.stack.count())
+                .sum::<i32>(),
+            10_000
         );
     }
 }
