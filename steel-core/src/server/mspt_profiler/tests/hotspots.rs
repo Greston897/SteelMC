@@ -1,7 +1,7 @@
 //! Focused headless workloads for vanilla MSPT hotspots not isolated by the broad mixed probe.
 
 use super::*;
-use crate::entity::mob::PathfinderMob;
+use crate::entity::PathfinderMob;
 use crate::entity::spawn::spawn_entity;
 use steel_registry::item_stack::ItemStack;
 use steel_registry::vanilla_items;
