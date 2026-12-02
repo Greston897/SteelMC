@@ -1536,46 +1536,76 @@ impl ItemStack {
         self.set(TOOLTIP_DISPLAY, display);
     }
 
+    /// Vanilla `ItemStack.matches` component half: effective components of both
+    /// stacks are identical.
+    ///
+    /// The effective component set of a stack is
+    /// `{prototype keys} - {explicitly removed} + {patch Set entries}`. Instead of
+    /// materialising the union of both sets in a heap hash set (which allocated
+    /// once per comparison and ran on every inventory diff, i.e. per slot per
+    /// player per tick), this walks the four candidate sources and compares each
+    /// key at most once:
+    ///
+    /// 1. `self`'s effective keys, which covers everything present in `self`.
+    /// 2. `self`'s removed keys, which only need checking when the other stack
+    ///    still has the key effectively present.
+    /// 3. `other`'s effective keys, which covers keys present only in `other`.
+    ///
+    /// A key reachable only through source 1 or 3 is visited once, so the result is
+    /// identical to the previous set-union version with no allocation at all.
     #[must_use]
     pub fn components_equal(&self, other: &Self) -> bool {
-        let mut all_keys = rustc_hash::FxHashSet::default();
-
+        // 1. Every component this stack effectively has must match on the other side.
         for key in self.prototype().keys() {
-            if !self.patch.is_removed(key) {
-                all_keys.insert(key);
+            if !self.patch.is_removed(key) && !Self::component_values_match(self, other, key) {
+                return false;
             }
         }
         for (key, entry) in self.patch.iter() {
-            if matches!(entry, ComponentPatchEntry::Set(_)) {
-                all_keys.insert(key);
+            if matches!(entry, ComponentPatchEntry::Set(_))
+                && !Self::component_values_match(self, other, key)
+            {
+                return false;
             }
         }
+
+        // 2. A component this stack removed is only equal when the other stack has
+        //    also removed (or never had) it.
+        for (key, entry) in self.patch.iter() {
+            if matches!(entry, ComponentPatchEntry::Removed)
+                && other.get_effective_value_raw(key).is_some()
+            {
+                return false;
+            }
+        }
+
+        // 3. Components present only in the other stack must not be missing here.
         for key in other.prototype().keys() {
-            if !other.patch.is_removed(key) {
-                all_keys.insert(key);
+            if !other.patch.is_removed(key) && self.get_effective_value_raw(key).is_none() {
+                return false;
             }
         }
         for (key, entry) in other.patch.iter() {
-            if matches!(entry, ComponentPatchEntry::Set(_)) {
-                all_keys.insert(key);
-            }
-        }
-        for key in all_keys {
-            let val_a = self.get_effective_value_raw(key);
-            let val_b = other.get_effective_value_raw(key);
-
-            match (val_a, val_b) {
-                (Some(a), Some(b)) => {
-                    if a != b {
-                        return false;
-                    }
-                }
-                (None, None) => {}
-                _ => return false,
+            if matches!(entry, ComponentPatchEntry::Set(_))
+                && self.get_effective_value_raw(key).is_none()
+            {
+                return false;
             }
         }
 
         true
+    }
+
+    /// Whether both stacks resolve `key` to the same effective component data.
+    fn component_values_match(&self, other: &Self, key: &Identifier) -> bool {
+        match (
+            self.get_effective_value_raw(key),
+            other.get_effective_value_raw(key),
+        ) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => true,
+            _ => false,
+        }
     }
 
     /// Vanilla `ItemStack.getCustomName`: an explicit custom name, or a
@@ -2482,4 +2512,115 @@ fn nbt_path_set(data: &mut simdnbt::owned::NbtCompound, path: &str, value: simdn
         .unwrap_or_else(simdnbt::owned::NbtCompound::new);
     nbt_path_set(&mut child, &rest, value);
     data.insert(first, simdnbt::owned::NbtTag::Compound(child));
+}
+
+#[cfg(test)]
+mod components_equal_tests {
+    use super::*;
+    use crate::data_components::components::Rarity;
+    use crate::data_components::vanilla_components::{CUSTOM_NAME, MAX_STACK_SIZE, RARITY};
+
+    fn stone() -> ItemStack {
+        ItemStack::new(&vanilla_items::STONE)
+    }
+
+    fn named(name: &str) -> ItemStack {
+        let mut stack = stone();
+        stack.set(CUSTOM_NAME, text_components::TextComponent::plain(name.to_owned()));
+        stack
+    }
+
+    #[test]
+    fn identical_stacks_are_equal() {
+        assert!(stone().components_equal(&stone()));
+        assert!(named("a").components_equal(&named("a")));
+    }
+
+    #[test]
+    fn different_values_and_items_differ() {
+        assert!(!named("a").components_equal(&named("b")));
+        assert!(!stone().components_equal(&named("a")));
+        assert!(!named("a").components_equal(&stone()));
+        assert!(!ItemStack::is_same_item_same_components(
+            &stone(),
+            &ItemStack::new(&vanilla_items::DIRT)
+        ));
+    }
+
+    #[test]
+    fn count_is_ignored_by_components_but_checked_by_matches() {
+        let mut two = stone();
+        two.count = 2;
+        assert!(stone().components_equal(&two));
+        assert!(!ItemStack::matches(&stone(), &two));
+    }
+
+    #[test]
+    fn overridden_prototype_component_is_compared() {
+        let mut weaker = stone();
+        // STONE's prototype supplies MAX_STACK_SIZE; overriding it is a patch Set.
+        weaker.set(MAX_STACK_SIZE, 16);
+        assert!(!stone().components_equal(&weaker));
+        assert!(!weaker.components_equal(&stone()));
+        assert!(weaker.components_equal(&weaker.clone()));
+    }
+
+    #[test]
+    fn removed_prototype_component_differs_from_intact_one() {
+        let mut stripped = stone();
+        stripped.remove(MAX_STACK_SIZE);
+        // Asymmetry check: the old set-union implementation had to see the removed
+        // key from both sides, so assert both directions and the shared-key case.
+        assert!(!stone().components_equal(&stripped));
+        assert!(!stripped.components_equal(&stone()));
+        assert!(stripped.components_equal(&stripped.clone()));
+
+        let mut also_stripped = stone();
+        also_stripped.remove(MAX_STACK_SIZE);
+        assert!(stripped.components_equal(&also_stripped));
+    }
+
+    #[test]
+    fn removal_and_override_of_the_same_component_differ() {
+        let mut removed = stone();
+        removed.remove(MAX_STACK_SIZE);
+        let mut overridden = stone();
+        overridden.set(MAX_STACK_SIZE, 16);
+        assert!(!removed.components_equal(&overridden));
+        assert!(!overridden.components_equal(&removed));
+    }
+
+    #[test]
+    fn set_to_prototype_value_collapses_to_no_patch() {
+        // `set` clears the patch entry when the value matches the prototype, so a
+        // stack explicitly set to the default must still compare equal to an
+        // untouched stack in both directions.
+        let mut explicit = stone();
+        let default_size = explicit.max_stack_size();
+        explicit.set(MAX_STACK_SIZE, default_size);
+        assert!(stone().components_equal(&explicit));
+        assert!(explicit.components_equal(&stone()));
+    }
+
+    #[test]
+    fn multiple_patched_components_are_all_compared() {
+        let mut left = stone();
+        left.set(MAX_STACK_SIZE, 16);
+        left.set(RARITY, Rarity::Epic);
+        let mut right = left.clone();
+        assert!(left.components_equal(&right));
+        right.set(MAX_STACK_SIZE, 32);
+        assert!(!left.components_equal(&right));
+        assert!(!right.components_equal(&left));
+    }
+
+    #[test]
+    fn empty_stacks_compare_equal() {
+        let mut a = ItemStack::empty();
+        let mut b = ItemStack::empty();
+        a.count = 0;
+        b.count = 0;
+        assert!(a.components_equal(&b));
+        assert!(ItemStack::is_same_item_same_components(&a, &b));
+    }
 }

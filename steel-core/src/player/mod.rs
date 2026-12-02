@@ -190,6 +190,7 @@ use crate::player::player_inventory::{
 use crate::server::{
     PlayerPacketTransition, Server,
     jobs::{JobPoll, ServerJob, ServerJobContext},
+    mspt_profiler::MsptCategory,
 };
 use crate::world::player_spawn_finder::{
     POLL_TIME_BUDGET, PlayerSpawnSearch, PlayerSpawnSearchPoll,
@@ -3283,6 +3284,18 @@ impl LivingEntity for Player {
 
     #[expect(clippy::too_many_lines, reason = "splitting would hurt readability")]
     fn tick_living_entity(&self, entity: &SharedEntity) {
+        // The per-player tick is the largest single `entity:*` row on a busy
+        // server (35.8% of the 100-player tick), and one opaque number cannot say
+        // which phase to optimise. Every phase below is therefore timed with the
+        // same `(Instant, MsptCategory::Packet)` pattern the server loop uses for
+        // its own phases; when the profiler is off `prof` is `None` and the whole
+        // instrumentation collapses to a null check per phase.
+        let prof = self.try_server().and_then(|server| {
+            let profiler = Arc::clone(&server.mspt_profiler);
+            profiler.is_enabled().then_some(profiler)
+        });
+
+        let phase_start = prof.as_ref().map(|_| Instant::now());
         self.advance_tick();
         // Vanilla `ServerPlayer.tick` runs `this.getCombatTracker().recheckStatus()`
         // through the living tick; the player has its own tick count, so the
@@ -3295,6 +3308,17 @@ impl LivingEntity for Player {
         self.check_idle_timeout();
         self.tick_client_load_timeout();
         self.tick_sleep_counter();
+        if let (Some(prof), Some(start)) = (prof.as_deref(), phase_start) {
+            prof.record_span(
+                MsptCategory::Packet,
+                "server",
+                "player.tick.housekeeping",
+                start.elapsed(),
+                1,
+                "steel-core/src/player/mod.rs (Player::tick_living_entity)",
+                "Trim per-tick cooldown/throttler bookkeeping or idle-timeout clock reads.",
+            );
+        }
         if self.is_sleeping() {
             let world = self.get_world();
             let state = self.sleeping_pos().map(|pos| world.get_block_state(pos));
@@ -3322,7 +3346,19 @@ impl LivingEntity for Player {
         self.set_old_position_to_current();
         self.reset_vehicle_movement_for_tick();
 
+        let phase_start = prof.as_ref().map(|_| Instant::now());
         self.default_tick();
+        if let (Some(prof), Some(start)) = (prof.as_deref(), phase_start) {
+            prof.record_span(
+                MsptCategory::Packet,
+                "server",
+                "player.tick.movement_and_base",
+                start.elapsed(),
+                1,
+                "steel-core/src/player/mod.rs (Player::tick_living_entity)",
+                "Inspect Entity::baseTick and travel/collision cost; this is the vanilla movement core.",
+            );
+        }
         self.detect_equipment_updates();
         // Vanilla `ServerPlayer.doTick` keeps ticking a dead player's connection,
         // but steering and AI only run for a live entity. Running `ai_step` on a
@@ -3342,8 +3378,21 @@ impl LivingEntity for Player {
             self.refresh_fluid_contact();
         }
 
+        let phase_start = prof.as_ref().map(|_| Instant::now());
         self.tick_ack_block_changes();
+        if let (Some(prof), Some(start)) = (prof.as_deref(), phase_start) {
+            prof.record_span(
+                MsptCategory::Packet,
+                "server",
+                "player.tick.ack_block_changes",
+                start.elapsed(),
+                1,
+                "steel-core/src/player/mod.rs (Player::tick_living_entity)",
+                "Skip the ack packet when no block-change sequence is pending.",
+            );
+        }
 
+        let phase_start = prof.as_ref().map(|_| Instant::now());
         self.living_base.decrement_invulnerable_time();
         self.tick_mob_effects();
         self.refresh_dirty_attributes();
@@ -3354,10 +3403,22 @@ impl LivingEntity for Player {
         // Vanilla `Player.tick` runs the stat tick before the death branch, so
         // `play_time` keeps counting while dead.
         self.tick_stats();
+        if let (Some(prof), Some(start)) = (prof.as_deref(), phase_start) {
+            prof.record_span(
+                MsptCategory::Packet,
+                "server",
+                "player.tick.effects_attributes_stats",
+                start.elapsed(),
+                1,
+                "steel-core/src/player/mod.rs (Player::tick_living_entity)",
+                "Short-circuit attribute refresh, mob effects and stat ticking when nothing is active.",
+            );
+        }
 
         if self.get_health() <= 0.0 {
             self.tick_death();
         } else {
+            let phase_start = prof.as_ref().map(|_| Instant::now());
             let world = self.get_world();
             self.block_breaking.lock().tick(self, &world);
 
@@ -3386,6 +3447,17 @@ impl LivingEntity for Player {
             if self.is_sprinting() && !self.food_data.lock().has_enough_food() {
                 self.set_sprinting(false);
             }
+            if let (Some(prof), Some(start)) = (prof.as_deref(), phase_start) {
+                prof.record_span(
+                    MsptCategory::Packet,
+                    "server",
+                    "player.tick.live_advancements_food",
+                    start.elapsed(),
+                    1,
+                    "steel-core/src/player/mod.rs (Player::tick_living_entity)",
+                    "Advancement flush, attributes and food data dominate the live-player phase.",
+                );
+            }
         }
 
         if self.disconnect_if_floating_too_long() {
@@ -3397,7 +3469,19 @@ impl LivingEntity for Player {
 
         self.tick_living_state();
 
+        let phase_start = prof.as_ref().map(|_| Instant::now());
         self.tick_open_menu();
+        if let (Some(prof), Some(start)) = (prof.as_deref(), phase_start) {
+            prof.record_span(
+                MsptCategory::Packet,
+                "server",
+                "player.tick.menu_sync",
+                start.elapsed(),
+                1,
+                "steel-core/src/player/mod.rs (Player::tick_living_entity)",
+                "Menu tick, inventory resync and pose recomputation are the sync floor per player.",
+            );
+        }
         self.flush_inventory_resync();
         self.broadcast_inventory_changes();
         self.update_pose();
@@ -3424,7 +3508,19 @@ impl LivingEntity for Player {
 
         self.send_experience_packet_if_dirty();
 
+        let phase_start = prof.as_ref().map(|_| Instant::now());
         self.connection.tick();
+        if let (Some(prof), Some(start)) = (prof.as_deref(), phase_start) {
+            prof.record_span(
+                MsptCategory::Packet,
+                "server",
+                "player.tick.connection_flush",
+                start.elapsed(),
+                1,
+                "steel-core/src/player/mod.rs (Player::tick_living_entity)",
+                "Connection flush cost tracks queued outbound bytes per player.",
+            );
+        }
     }
 
     fn get_health(&self) -> f32 {

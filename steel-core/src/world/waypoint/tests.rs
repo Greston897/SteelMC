@@ -1,13 +1,16 @@
 //! Tests for locator-bar waypoint transmission.
 
-use std::collections::BTreeMap;
-
 use glam::DVec3;
 use steel_protocol::packets::game::{TrackedWaypointData, WaypointIcon};
 use steel_utils::Identifier;
 use uuid::Uuid;
 
-use super::{SentWaypoint, WaypointManager, compute_waypoint_data, needs_update};
+use rustc_hash::FxHashMap;
+
+use super::{
+    SentWaypoint, WaypointManager, compute_waypoint_data, covers_round_robin, needs_update,
+    observer_stride_for, snapshot_digest,
+};
 
 #[test]
 fn new_manager_tracks_nothing() {
@@ -112,10 +115,10 @@ fn icon_color_and_style_overrides_clean_up_default_entries() {
 }
 
 #[test]
-fn tracked_state_preserves_ordering() {
+fn tracked_state_keeps_every_observer_and_source() {
     let manager = WaypointManager::new();
     let observer = Uuid::from_u128(7);
-    let mut tracked = BTreeMap::new();
+    let mut tracked = FxHashMap::default();
     let sample = SentWaypoint {
         data: TrackedWaypointData::Vec3i { x: 1, y: 0, z: 2 },
         icon: WaypointIcon::default(),
@@ -125,6 +128,49 @@ fn tracked_state_preserves_ordering() {
     manager.sent.lock().insert(observer, tracked);
 
     let state = manager.sent.lock();
-    let keys: Vec<Uuid> = state[&observer].keys().copied().collect();
-    assert_eq!(keys, vec![Uuid::from_u128(8), Uuid::from_u128(9)]);
+    assert_eq!(state[&observer].len(), 2);
+    assert!(state[&observer].contains_key(&Uuid::from_u128(8)));
+    assert!(state[&observer].contains_key(&Uuid::from_u128(9)));
+}
+
+#[test]
+fn snapshot_digest_is_order_independent_and_field_sensitive() {
+    let manager = WaypointManager::new();
+    let first = manager.snapshot_key(Uuid::from_u128(1), 1.0, 64.0, 2.0);
+    let second = manager.snapshot_key(Uuid::from_u128(2), 3.0, 64.0, 4.0);
+
+    let forward = snapshot_digest([first, second].into_iter());
+    let reverse = snapshot_digest([second, first].into_iter());
+    assert_eq!(forward, reverse, "iteration order must not change the digest");
+
+    let moved = manager.snapshot_key(Uuid::from_u128(2), 3.0, 64.0, 5.0);
+    assert_ne!(
+        forward,
+        snapshot_digest([first, moved].into_iter()),
+        "a moved player must invalidate the steady-state fast path"
+    );
+
+    let hidden = manager.snapshot_key_with_crouch(Uuid::from_u128(2), 3.0, 64.0, 4.0, true);
+    assert_ne!(
+        forward,
+        snapshot_digest([first, hidden].into_iter()),
+        "a sneaking player must invalidate the steady-state fast path"
+    );
+}
+
+#[test]
+fn round_robin_fast_path_needs_one_tick_per_bucket() {
+    // Up to sixteen players refresh in full every tick, so one unchanged tick
+    // already covers every bucket.
+    assert!(covers_round_robin(1, observer_stride_for(16)));
+    assert_eq!(observer_stride_for(16), 1);
+
+    // At 100 players the stride is 8 buckets: the first 7 unchanged ticks still
+    // have unrefreshed buckets, the 8th does not.
+    let stride = observer_stride_for(100);
+    assert_eq!(stride, 8);
+    for stable in 1..stride as u64 {
+        assert!(!covers_round_robin(stable, stride));
+    }
+    assert!(covers_round_robin(stride as u64, stride));
 }

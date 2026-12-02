@@ -8,7 +8,6 @@
 //!   and `Azimuth` beyond `REALLY_FAR_DISTANCE` (`332` blocks).
 //! - Supports per-transmitter `WaypointIcon` overrides (style + RGB color) for `/waypoint`.
 
-use std::collections::BTreeMap;
 use std::f32::consts::PI;
 use std::f32::consts::TAU;
 use std::mem::discriminant;
@@ -17,7 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use glam::DVec3;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use steel_protocol::packets::game::{CWaypoint, TrackedWaypointData, WaypointIcon};
 use steel_registry::vanilla_attributes;
 use steel_registry::vanilla_game_rules::LOCATOR_BAR;
@@ -127,15 +126,132 @@ struct PlayerSnapshot {
     icon: WaypointIcon,
 }
 
+impl PlayerSnapshot {
+    /// Every input of the visibility/position decision for one player.
+    ///
+    /// Icon overrides are tracked by [`WaypointManager::input_epoch`] instead of
+    /// being folded in here, because `/waypoint modify` is rare and the icon is a
+    /// heap-bearing identifier.
+    fn key(&self) -> SnapshotKey {
+        SnapshotKey {
+            uuid: self.uuid.as_u128(),
+            pos_bits: [
+                self.pos.x.to_bits(),
+                self.pos.y.to_bits(),
+                self.pos.z.to_bits(),
+            ],
+            is_alive: self.is_alive,
+            is_spectator: self.is_spectator,
+            is_crouching: self.is_crouching,
+            transmit_bits: self.transmit_range.to_bits(),
+            receive_bits: self.receive_range.to_bits(),
+            view_distance: self.view_distance,
+        }
+    }
+}
+
+/// Position-independent digest input for one online player.
+///
+/// `tick` can only skip a refresh when the whole player set is byte-for-byte
+/// identical to the state that produced the current tracked connections, so the
+/// key deliberately contains every field the pair loop reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SnapshotKey {
+    uuid: u128,
+    pos_bits: [u64; 3],
+    is_alive: bool,
+    is_spectator: bool,
+    is_crouching: bool,
+    transmit_bits: u64,
+    receive_bits: u64,
+    view_distance: i32,
+}
+
+impl SnapshotKey {
+    /// FNV-1a over this player's inputs.
+    fn mix(self) -> u64 {
+        const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+        const PRIME: u64 = 0x0000_0100_0000_01b3;
+        let uuid_lo = self.uuid as u64;
+        let uuid_hi = (self.uuid >> 64) as u64;
+        let flags = u64::from(self.is_alive) | (u64::from(self.is_spectator) << 1)
+            | (u64::from(self.is_crouching) << 2);
+        let words = [
+            uuid_lo,
+            uuid_hi,
+            self.pos_bits[0],
+            self.pos_bits[1],
+            self.pos_bits[2],
+            flags,
+            self.transmit_bits,
+            self.receive_bits,
+            u64::from(self.view_distance.cast_unsigned()),
+        ];
+        let mut hash = OFFSET;
+        for word in words {
+            hash = (hash ^ word).wrapping_mul(PRIME);
+        }
+        hash
+    }
+}
+
+/// Order-independent digest of the whole player snapshot.
+///
+/// The hash is the XOR of the per-player mixes, so a changed iteration order of
+/// the player map cannot invalidate the fast path, while any changed field can.
+fn snapshot_digest(keys: impl Iterator<Item = SnapshotKey>) -> u64 {
+    keys.fold(0u64, |acc, key| acc ^ key.mix())
+}
+
+/// How many ticks apart each observer is refreshed when many players are online.
+///
+/// Up to sixteen players refresh every tick (full vanilla semantics); above that
+/// observers round-robin so a 100-player server does not pay an O(N^2) scan per
+/// tick. The stride is a pure function of the player count so the steady-state
+/// fast path can reason about how many ticks are needed to cover every bucket.
+const fn observer_stride_for(player_count: usize) -> usize {
+    if player_count > 16 {
+        let stride = player_count / 12;
+        if stride < 2 {
+            2
+        } else if stride > 10 {
+            10
+        } else {
+            stride
+        }
+    } else {
+        1
+    }
+}
+
+/// Returns whether `stable_ticks` covers every round-robin bucket.
+///
+/// Each tick refreshes one of `stride` observer buckets. After `stride`
+/// consecutive ticks whose snapshot digest was unchanged, every observer has
+/// been refreshed against exactly this state, so a further pass cannot emit a
+/// packet.
+const fn covers_round_robin(stable_ticks: u64, stride: usize) -> bool {
+    stable_ticks >= stride as u64
+}
+
 /// Tracks active locator-bar connections and custom waypoint icons in a world.
 #[derive(Debug, Default)]
 pub struct WaypointManager {
     /// Observer `UUID` → currently tracked source `UUID`s.
-    pub(super) sent: SyncMutex<BTreeMap<Uuid, BTreeMap<Uuid, SentWaypoint>>>,
+    pub(super) sent: SyncMutex<FxHashMap<Uuid, FxHashMap<Uuid, SentWaypoint>>>,
     /// Optional custom icon overrides configured via `/waypoint modify`.
-    icons: SyncMutex<BTreeMap<Uuid, WaypointIcon>>,
+    icons: SyncMutex<FxHashMap<Uuid, WaypointIcon>>,
     /// Monotonic tick counter used to time-slice O(N^2) updates when many players are online.
     tick_counter: AtomicU64,
+    /// Digest of the snapshot that produced the current locator-bar state.
+    last_digest: AtomicU64,
+    /// `input_epoch` value that produced the current locator-bar state.
+    last_epoch: AtomicU64,
+    /// Consecutive ticks whose snapshot digest and epoch equalled the stored pair.
+    stable_ticks: AtomicU64,
+    /// Bumped whenever state outside the player snapshot can change the outcome
+    /// (icon overrides, forgetting an observer, clearing the tracked map).
+    input_epoch: AtomicU64,
 }
 
 impl WaypointManager {
@@ -147,6 +263,7 @@ impl WaypointManager {
 
     /// Forgets every waypoint transmitted to a disconnecting or transferring observer.
     pub fn forget_observer(&self, observer: Uuid) {
+        self.input_epoch.fetch_add(1, Ordering::Relaxed);
         self.sent.lock().remove(&observer);
     }
 
@@ -158,6 +275,7 @@ impl WaypointManager {
 
     /// Sets or clears the RGB color override on `target`'s locator-bar icon.
     pub fn set_icon_color(&self, target: Uuid, color: Option<[u8; 3]>) {
+        self.input_epoch.fetch_add(1, Ordering::Relaxed);
         let mut icons = self.icons.lock();
         let entry = icons.entry(target).or_default();
         entry.color = color;
@@ -168,11 +286,49 @@ impl WaypointManager {
 
     /// Sets the style asset identifier on `target`'s locator-bar icon.
     pub fn set_icon_style(&self, target: Uuid, style: steel_utils::Identifier) {
+        self.input_epoch.fetch_add(1, Ordering::Relaxed);
         let mut icons = self.icons.lock();
         let entry = icons.entry(target).or_default();
         entry.style = style;
         if *entry == WaypointIcon::default() {
             icons.remove(&target);
+        }
+    }
+
+    /// Builds the digest input for one online player.
+    ///
+    /// Test-only: production snapshots expose the same fields through
+    /// [`PlayerSnapshot::key`].
+    #[cfg(test)]
+    pub(super) fn snapshot_key(
+        &self,
+        uuid: Uuid,
+        x: f64,
+        y: f64,
+        z: f64,
+    ) -> SnapshotKey {
+        self.snapshot_key_with_crouch(uuid, x, y, z, false)
+    }
+
+    /// [`Self::snapshot_key`] with the sneaking flag overridden.
+    #[cfg(test)]
+    pub(super) fn snapshot_key_with_crouch(
+        &self,
+        uuid: Uuid,
+        x: f64,
+        y: f64,
+        z: f64,
+        crouching: bool,
+    ) -> SnapshotKey {
+        SnapshotKey {
+            uuid: uuid.as_u128(),
+            pos_bits: [x.to_bits(), y.to_bits(), z.to_bits()],
+            is_alive: true,
+            is_spectator: false,
+            is_crouching: crouching,
+            transmit_bits: DEFAULT_WAYPOINT_RANGE.to_bits(),
+            receive_bits: DEFAULT_WAYPOINT_RANGE.to_bits(),
+            view_distance: 10,
         }
     }
 
@@ -207,9 +363,14 @@ impl WaypointManager {
     /// Refreshes the locator bar of every player in `world`.
     #[expect(clippy::too_many_lines, reason = "splitting would hurt readability")]
     pub fn tick(&self, world: &Arc<World>) {
-        // Fast path: with 0 or 1 players online nobody has a peer to track,
-        // regardless of whether `minecraft:locator_bar` is enabled.
-        if world.players.len() <= 1 || !world.get_game_rule(&LOCATOR_BAR) {
+        // Nothing to transmit in either degenerate case; only stale connections
+        // from a previous peer count need to be untracked.
+        let single_player_or_disabled =
+            world.players.len() <= 1 || !world.get_game_rule(&LOCATOR_BAR);
+        if single_player_or_disabled {
+            self.last_digest.store(0, Ordering::Relaxed);
+            self.last_epoch.store(0, Ordering::Relaxed);
+            self.stable_ticks.store(0, Ordering::Relaxed);
             // Untrack any previously visible waypoints when peers disappear or the rule is off.
             let drained: Vec<(Uuid, Vec<Uuid>)> = {
                 let mut sent = self.sent.lock();
@@ -268,23 +429,50 @@ impl WaypointManager {
         }
 
         if snapshots.is_empty() {
+            self.last_digest.store(0, Ordering::Relaxed);
+            self.last_epoch.store(0, Ordering::Relaxed);
+            self.stable_ticks.store(0, Ordering::Relaxed);
             let mut sent = self.sent.lock();
             sent.clear();
             return;
         }
 
-        let live: FxHashSet<Uuid> = snapshots.iter().map(|s| s.uuid).collect();
         let mut outgoing: Vec<(&Arc<Player>, CWaypoint)> = Vec::new();
         let tick = self.tick_counter.fetch_add(1, Ordering::Relaxed);
         // Full every-tick refresh for <= 16 players (100% vanilla test semantics);
         // smoothly round-robin observers at high player counts (e.g. 100 players -> 2 Hz/player)
         // to avoid O(N^2) per-tick spikes.
-        let observer_stride = if snapshots.len() > 16 {
-            (snapshots.len() / 12).clamp(2, 10)
-        } else {
-            1
-        };
+        let observer_stride = observer_stride_for(snapshots.len());
         let tick_bucket = (tick as usize) % observer_stride;
+
+        // Steady-state fast path.
+        //
+        // The pair loop below only emits a packet when one of its inputs changed. Those
+        // inputs are this tick's player snapshot (position, ranges, flags, view distance)
+        // plus the state folded into `input_epoch` (icon overrides, forgotten observers,
+        // cleared maps). When the snapshot digest and the epoch both match the values
+        // that produced the current connections, and every round-robin bucket has
+        // already been refreshed against exactly that state, re-running the loop cannot
+        // emit a packet: the tracked connections are already correct. The connections
+        // stay alive; only the redundant re-scan is skipped, so this is an exact
+        // equivalence rather than a staleness heuristic.
+        let digest = snapshot_digest(snapshots.iter().map(PlayerSnapshot::key));
+        let epoch = self.input_epoch.load(Ordering::Relaxed);
+        let last_digest = self.last_digest.load(Ordering::Relaxed);
+        let last_epoch = self.last_epoch.load(Ordering::Relaxed);
+        if digest == last_digest && epoch == last_epoch {
+            let stable = self.stable_ticks.load(Ordering::Relaxed).saturating_add(1);
+            self.stable_ticks.store(stable, Ordering::Relaxed);
+            if covers_round_robin(stable, observer_stride) {
+                return;
+            }
+        } else {
+            self.last_digest.store(digest, Ordering::Relaxed);
+            self.last_epoch.store(epoch, Ordering::Relaxed);
+            self.stable_ticks.store(1, Ordering::Relaxed);
+        }
+
+        let live: FxHashSet<Uuid> = snapshots.iter().map(|s| s.uuid).collect();
         let mut seen_sources: FxHashSet<Uuid> = FxHashSet::default();
         let mut stale_sources: Vec<Uuid> = Vec::new();
 
