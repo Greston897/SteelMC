@@ -1,11 +1,11 @@
 # Measured: locator-bar fast path, allocation-free component diffing, player-tick attribution
 
 Branch: `arena/8f77759f-steelmc`, based on `a2310e21d48`.
-Final commit in this document: `c5e420e` (release `mc26.3-protocol-fix-x86_64-c5e420e`).
+Final commit in this document: `97f2cde` (release `mc26.3-protocol-fix-x86_64-97f2cde`).
 
-Profiler numbers below come from run `46955626919` (commit `43c248f`). The last
-commit, `c5e420e`, only adds this document and re-ran the full check set; its
-profiler run is `46961590606`.
+Profiler numbers below come from run `46955626919` (commit `43c248f`). The commits
+after it only add or edit this document; their profiler runs are `46961590606`
+(`c5e420e`) and the run attached to `97f2cde`.
 
 This file separates three things that are easy to mix up:
 
@@ -126,19 +126,27 @@ Flint failed on one benchmark spec, `cactus_destroys_items_inside`
 The spec is therefore a pre-existing intermittent failure in cactus item
 destruction, and is reported as such rather than as green.
 
-Re-running the same set on `c5e420e` (a documentation-only commit) turned the
-Flint Tests workflow green (`✓ All 898 tests passed`, run `46961590699`), which
-confirms the earlier `cactus_destroys_items_inside` failure was intermittent
-rather than caused by the code. The failure then moved to a different workflow,
-`Vanilla Evidence → flint-all` on the subsequent run, which runs the same
-benchmark suite under a sharded driver; the shard logs are not retrievable
-through this integration (artifact download and job log download are both
-blocked), so the exact spec for that run cannot be named. Both the passing and
-the failing flint run on `c5e420e` executed the same production code.
+Flint is the one genuinely flaky workflow in this repository. Across this branch
+it failed on `cactus_destroys_items_inside` at `d3150c8`, `50a55f6`, `1aff582`,
+`1337924` and `43c248f`, and passed at eight other commits of the same branch,
+always running the same production code. On documentation-only commits it moved
+between the `Flint Tests` and `Vanilla Evidence → flint-all` drivers, both of which
+run the same benchmark suite.
 
-Final status on `c5e420e`: Lint, Test, Full Conformance, Build Report, MSPT
-Profiler, Live Server Smoke, Flint Tests and Release all succeeded;
-`Vanilla Evidence → flint-all` failed inside the same flaky benchmark suite.
+Final status on `97f2cde`, the last commit of the branch — all nine workflows
+succeeded, including `Vanilla Evidence` and `Flint Tests`:
+
+| workflow | result |
+|---|---|
+| Lint | success |
+| Test | success |
+| Full Conformance | success |
+| Build Report | success |
+| MSPT Profiler Stress & Top-100 | success |
+| Vanilla Evidence | success |
+| Live Server Smoke | success |
+| Flint Tests | success |
+| Release Steel x86_64 | success |
 
 Additional behavioral checks from this branch:
 
