@@ -2658,53 +2658,51 @@ mod components_equal_tests {
         true
     }
 
+    /// Builds one stack per interesting component state for `base`.
+    fn state_variants(base: crate::items::ItemRef) -> Vec<ItemStack> {
+        let plain = ItemStack::new(base);
+
+        let mut named = plain.clone();
+        named.set(
+            CUSTOM_NAME,
+            text_components::TextComponent::plain("x".to_owned()),
+        );
+
+        let mut sized = plain.clone();
+        sized.set(MAX_STACK_SIZE, 16);
+
+        let mut stripped = plain.clone();
+        stripped.remove(MAX_STACK_SIZE);
+
+        let mut both = plain.clone();
+        both.set(MAX_STACK_SIZE, 16);
+        both.set(RARITY, Rarity::Epic);
+
+        vec![plain, named, sized, stripped, both]
+    }
+
     #[test]
     fn matches_the_reference_set_union_on_every_shape() {
-        // Cover the four interesting states per component: absent, prototype
-        // value, patched value, removed, crossed against real and empty items.
-        fn variants() -> Vec<ItemStack> {
-            let mut out = Vec::new();
-            for base in [&vanilla_items::STONE, &vanilla_items::DIRT, &vanilla_items::AIR] {
-                let plain = ItemStack::new(base);
-                out.push(plain.clone());
+        // Absent, named, patched, removed and multi-patched states, crossed across
+        // two real items and AIR.
+        let mut all = Vec::new();
+        all.extend(state_variants(&vanilla_items::STONE));
+        all.extend(state_variants(&vanilla_items::DIRT));
+        all.extend(state_variants(&vanilla_items::AIR));
 
-                let mut named = plain.clone();
-                named.set(
-                    CUSTOM_NAME,
-                    text_components::TextComponent::plain("x".to_owned()),
-                );
-                out.push(named);
-
-                let mut sized = plain.clone();
-                sized.set(MAX_STACK_SIZE, 16);
-                out.push(sized);
-
-                let mut stripped = plain.clone();
-                stripped.remove(MAX_STACK_SIZE);
-                out.push(stripped);
-
-                let mut both = plain;
-                both.set(MAX_STACK_SIZE, 16);
-                both.set(RARITY, Rarity::Epic);
-                out.push(both);
-            }
-            out
-        }
-
-        let all = variants();
         for (i, a) in all.iter().enumerate() {
+            assert!(a.components_equal(a), "variant {i} must equal itself");
             for (j, b) in all.iter().enumerate() {
                 assert_eq!(
                     a.components_equal(b),
                     reference_components_equal(a, b),
-                    "fast path disagrees with the set-union oracle for variants {i} and {j}"
+                    "fast path disagrees with the set-union oracle for {i} vs {j}"
                 );
                 assert_eq!(
                     a.components_equal(b),
                     b.components_equal(a),
-                    "comparison must be symmetric for variants {i} and {j}"
+                    "comparison must be symmetric for {i} vs {j}"
                 );
-                assert!(a.components_equal(a), "variant {i} must equal itself");
             }
         }
     }
