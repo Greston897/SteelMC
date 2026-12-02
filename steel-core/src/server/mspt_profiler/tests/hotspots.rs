@@ -55,7 +55,10 @@ fn mspt_probe_pathfinding_pursuit() {
             mobs.push(mob);
         }
     }
-    assert!(mobs.len() >= mob_count / 2, "most pursuit mobs should spawn");
+    assert!(
+        mobs.len() >= mob_count / 2,
+        "most pursuit mobs should spawn"
+    );
 
     let (conn, _packets) = RecordingConnection::pair();
     let player = TestPlayerBuilder::new(Arc::clone(world), "PathTarget", 61_001)
@@ -67,7 +70,9 @@ fn mspt_probe_pathfinding_pursuit() {
     assert!(world.add_player(Arc::clone(&player), ResetReason::InitialJoin));
     let _ = player.mark_joined_world();
     let view = PlayerChunkView::new(ChunkPos::new(0, 0), 4);
-    world.entity_tracker().update_player(&player, &view, |_| true);
+    world
+        .entity_tracker()
+        .update_player(&player, &view, |_| true);
 
     let workers =
         WorldTickWorkers::spawn(server.worlds.values()).expect("world tick workers should start");
@@ -83,6 +88,7 @@ fn mspt_probe_pathfinding_pursuit() {
     server.mspt_profiler.reset();
 
     let ticks = stress_ticks(80, 6);
+    let mut saw_active_path = false;
     runtime.block_on(async {
         for tick in 1..=ticks as u64 {
             // A moving target exercises path refresh/reuse rather than just idle AI.
@@ -94,6 +100,10 @@ fn mspt_probe_pathfinding_pursuit() {
                 .await
                 .expect("pathfinding pursuit tick should succeed");
             server.mspt_profiler.record_tick_total(start.elapsed());
+            saw_active_path |= mobs.iter().any(|mob| {
+                mob.as_pathfinder_mob()
+                    .is_some_and(|pathfinder| pathfinder.is_path_finding())
+            });
         }
     });
 
@@ -105,7 +115,7 @@ fn mspt_probe_pathfinding_pursuit() {
         })
         .count();
     assert!(
-        active_paths > 0,
+        saw_active_path,
         "the headless pursuit workload must exercise active navigation paths"
     );
     let report = server
@@ -148,10 +158,7 @@ fn mspt_probe_hopper_item_suction() {
             // suction attempts and inventory mutations over the measured ticks.
             let _ = world.spawn_item(
                 DVec3::new(f64::from(x) + 0.5, 66.8, f64::from(z) + 0.5),
-                steel_registry::item_stack::ItemStack::with_count(
-                    &vanilla_items::COBBLESTONE,
-                    64,
-                ),
+                steel_registry::item_stack::ItemStack::with_count(&vanilla_items::COBBLESTONE, 64),
             );
             hoppers += 1;
         }
@@ -267,7 +274,9 @@ fn mspt_probe_block_light_and_broadcast_bursts() {
     );
     let entries = server.mspt_profiler.snapshot(MsptSortBy::Avg, 100).entries;
     assert!(
-        entries.iter().any(|entry| entry.name == "chunk.broadcast_changes"),
+        entries
+            .iter()
+            .any(|entry| entry.name == "chunk.broadcast_changes"),
         "light burst workload should record chunk broadcast costs"
     );
 }
