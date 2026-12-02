@@ -1,17 +1,13 @@
 # Measured: locator-bar fast path, allocation-free component diffing, player-tick attribution
 
 Branch: `arena/8f77759f-steelmc`, based on `a2310e21d48`.
-Final commit in this document: `0355c53` (release tag derives from the commit
-SHA, see the releases list).
+All production changes are in commits up to `43c248f`. Every commit after it only
+touches this document, and exists to re-run the check set because the measured
+probes assert on live behaviour; the release tag always derives from the head
+commit SHA. So the numbers below describe the code that is on the branch now.
 
-`97f2cde`, `ca0769a`, `f84f9cc` and `0355c53` are the same production tree; only
-this document changes between them, and the extra commits exist to re-run the
-check set because this branch touches measured performance scenarios whose
-probes assert on live behaviour.
-
-Profiler numbers below come from run `46955626919` (commit `43c248f`). The commits
-after it only add or edit this document; their profiler runs are `46961590606`
-(`c5e420e`) and the run attached to `97f2cde`.
+Profiler numbers below come from run `46955626919` (commit `43c248f`, the last
+commit that changed production code). Later runs re-execute the same code.
 
 This file separates three things that are easy to mix up:
 
