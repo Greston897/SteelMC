@@ -1,7 +1,9 @@
 //! Focused headless workloads for vanilla MSPT hotspots not isolated by the broad mixed probe.
 
 use super::*;
+use crate::entity::mob::PathfinderMob;
 use crate::entity::spawn::spawn_entity;
+use steel_registry::item_stack::ItemStack;
 use steel_registry::vanilla_items;
 
 #[test]
@@ -102,7 +104,7 @@ fn mspt_probe_pathfinding_pursuit() {
             server.mspt_profiler.record_tick_total(start.elapsed());
             saw_active_path |= mobs.iter().any(|mob| {
                 mob.as_pathfinder_mob()
-                    .is_some_and(|pathfinder| pathfinder.is_path_finding())
+                    .is_some_and(PathfinderMob::is_path_finding)
             });
         }
     });
@@ -111,7 +113,7 @@ fn mspt_probe_pathfinding_pursuit() {
         .iter()
         .filter(|mob| {
             mob.as_pathfinder_mob()
-                .is_some_and(|pathfinder| pathfinder.is_path_finding())
+                .is_some_and(PathfinderMob::is_path_finding)
         })
         .count();
     assert!(
@@ -158,7 +160,7 @@ fn mspt_probe_hopper_item_suction() {
             // suction attempts and inventory mutations over the measured ticks.
             let _ = world.spawn_item(
                 DVec3::new(f64::from(x) + 0.5, 66.8, f64::from(z) + 0.5),
-                steel_registry::item_stack::ItemStack::with_count(&vanilla_items::COBBLESTONE, 64),
+                ItemStack::with_count(&vanilla_items::COBBLESTONE, 64),
             );
             hoppers += 1;
         }
