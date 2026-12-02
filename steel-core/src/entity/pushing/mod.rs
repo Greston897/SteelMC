@@ -2,8 +2,6 @@
 
 use std::cell::RefCell;
 
-use steel_registry::vanilla_game_rules::MAX_ENTITY_CRAMMING;
-
 use super::selector::EntitySelector;
 use super::{Entity, LivingEntity, SharedEntity};
 use crate::world::World;
@@ -30,28 +28,32 @@ impl EntityPush {
         }
 
         let target = pusher.as_entity_event_source();
+        let target_id = target.id();
+        let bbox = target.bounding_box();
         let candidates = if let Some(default_push) = target.as_default_entity_push() {
-            let max_cramming = world.get_game_rule(&MAX_ENTITY_CRAMMING);
-            let target_id = target.id();
+            let max_cramming = world.cached_max_entity_cramming();
             let borrow_limit = usize::try_from(max_cramming)
                 .ok()
                 .filter(|&limit| limit > 0);
-            let fallback = world.entity_manager().try_with_entities_in_aabb(
-                &target.bounding_box(),
-                borrow_limit,
-                |entities| {
-                    let below_cramming_limit = max_cramming <= 0
-                        || entities.len() < max_cramming as usize
-                        || (entities.len() == max_cramming as usize
-                            && entities.iter().any(|entity| entity.id() == target_id));
+            let fallback =
+                world
+                    .entity_manager()
+                    .try_with_entities_in_aabb(&bbox, borrow_limit, |entities| {
+                        let only_self = entities.len() == 1 && entities[0].id() == target_id;
+                        if entities.is_empty() || only_self {
+                            return true;
+                        }
+                        let below_cramming_limit = max_cramming <= 0
+                            || entities.len() < max_cramming as usize
+                            || (entities.len() == max_cramming as usize
+                                && entities.iter().any(|entity| entity.id() == target_id));
 
-                    below_cramming_limit
-                        && entities
-                            .iter()
-                            .all(|entity| entity.as_default_entity_push().is_some())
-                        && Self::push_selected_entities(default_push, entities)
-                },
-            );
+                        below_cramming_limit
+                            && entities
+                                .iter()
+                                .all(|entity| entity.as_default_entity_push().is_some())
+                            && Self::push_selected_entities(default_push, entities)
+                    });
 
             let Some(candidates) = fallback else {
                 return;
@@ -59,7 +61,17 @@ impl EntityPush {
 
             candidates
         } else {
-            world.get_entities_in_aabb(&target.bounding_box())
+            let fallback =
+                world
+                    .entity_manager()
+                    .try_with_entities_in_aabb(&bbox, Some(1), |entities| {
+                        entities.is_empty()
+                            || (entities.len() == 1 && entities[0].id() == target_id)
+                    });
+            let Some(candidates) = fallback else {
+                return;
+            };
+            candidates
         };
 
         let entities = World::filter_pushable_entities(target, candidates);

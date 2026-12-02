@@ -1,5 +1,6 @@
 use super::*;
 use crate::chunk::{Chunk, gameplay_chunk_lookup_cache::LocalFullChunkHolderCache};
+use crate::physics::{StaticCollisionKind, static_collision_kind};
 
 mod neighbor_updater;
 
@@ -294,34 +295,47 @@ impl World {
             self.update_navigating_mobs_after_block_collision_change(pos, old_state, block_state);
         }
 
+        let block_behaviors = &*BLOCK_BEHAVIORS;
         if flags.contains(UpdateFlags::UPDATE_NEIGHBORS) {
             self.update_neighbors_at(pos, old_state.get_block());
-            let behavior = BLOCK_BEHAVIORS.get_behavior(block_state.get_block());
-            if behavior.has_analog_output_signal(block_state) {
-                self.update_neighbor_for_output_signal(pos, block_state.get_block());
+            let new_block = block_state.get_block();
+            if !block_behaviors.is_default_behavior(new_block)
+                && block_behaviors
+                    .get_behavior(new_block)
+                    .has_analog_output_signal(block_state)
+            {
+                self.update_neighbor_for_output_signal(pos, new_block);
             }
         }
 
         if !flags.contains(UpdateFlags::UPDATE_KNOWN_SHAPE) && update_limit > 0 {
             let neighbor_flags =
                 flags & !(UpdateFlags::UPDATE_NEIGHBORS | UpdateFlags::UPDATE_SUPPRESS_DROPS);
-            let old_behavior = BLOCK_BEHAVIORS.get_behavior(old_state.get_block());
-            old_behavior.update_indirect_neighbour_shapes(
-                old_state,
-                self,
-                pos,
-                neighbor_flags,
-                update_limit - 1,
-            );
+            let old_block = old_state.get_block();
+            if !block_behaviors.is_default_behavior(old_block) {
+                block_behaviors
+                    .get_behavior(old_block)
+                    .update_indirect_neighbour_shapes(
+                        old_state,
+                        self,
+                        pos,
+                        neighbor_flags,
+                        update_limit - 1,
+                    );
+            }
             self.update_neighbour_shapes(block_state, pos, neighbor_flags, update_limit - 1);
-            let new_behavior = BLOCK_BEHAVIORS.get_behavior(block_state.get_block());
-            new_behavior.update_indirect_neighbour_shapes(
-                block_state,
-                self,
-                pos,
-                neighbor_flags,
-                update_limit - 1,
-            );
+            let new_block = block_state.get_block();
+            if !block_behaviors.is_default_behavior(new_block) {
+                block_behaviors
+                    .get_behavior(new_block)
+                    .update_indirect_neighbour_shapes(
+                        block_state,
+                        self,
+                        pos,
+                        neighbor_flags,
+                        update_limit - 1,
+                    );
+            }
         }
 
         if REGISTRY.poi_types.type_id_for_state(old_state)
@@ -339,48 +353,21 @@ impl World {
         old_state: BlockStateId,
         new_state: BlockStateId,
     ) {
-        let collision_shape_changed = self.block_collision_shape_changed(pos, old_state, new_state);
+        self.invalidate_path_type(pos);
+        if self.navigating_mobs.is_empty()
+            || !self.block_collision_shape_changed(pos, old_state, new_state)
+        {
+            return;
+        }
         let game_time = self.game_time();
-        for entity_id in self.navigating_mob_ids() {
-            let Some(entity) = self.entity_manager.get_by_id(entity_id) else {
-                self.untrack_navigating_mob(entity_id);
-                continue;
-            };
-            let Some(pathfinder) = entity.as_pathfinder_mob() else {
-                self.untrack_navigating_mob(entity_id);
-                continue;
-            };
-            {
-                let mut navigation = pathfinder.mob_base().navigation().lock();
-                navigation.invalidate_path_type(pos);
-            }
-            if !collision_shape_changed {
-                continue;
-            }
-            if !pathfinder.is_path_finding() {
-                continue;
-            }
-
-            let should_recompute = {
-                let navigation = pathfinder.mob_base().navigation().lock();
-                navigation.should_recompute_path(pos, pathfinder.position())
-            };
-            if !should_recompute {
-                continue;
-            }
-
-            let request = {
-                let mut navigation = pathfinder.mob_base().navigation().lock();
-                navigation.request_recompute_path(game_time, pathfinder.can_update_path())
-            };
-            if let Some(request) = request {
+        let pending = self
+            .navigating_mobs
+            .collect_recompute_requests(pos, game_time);
+        for (entity, request) in pending {
+            if let Some(pathfinder) = entity.as_pathfinder_mob() {
                 pathfinder.recompute_path(request);
             }
         }
-    }
-
-    pub(super) fn navigating_mob_ids(&self) -> Vec<i32> {
-        self.navigating_mobs.ids()
     }
 
     pub(super) fn block_collision_shape_changed(
@@ -389,15 +376,47 @@ impl World {
         old_state: BlockStateId,
         new_state: BlockStateId,
     ) -> bool {
+        if old_state == new_state {
+            return false;
+        }
+        let old_kind = static_collision_kind(old_state);
+        let new_kind = static_collision_kind(new_state);
+        if matches!(
+            (old_kind, new_kind),
+            (StaticCollisionKind::Empty, StaticCollisionKind::Empty)
+                | (StaticCollisionKind::FullCube, StaticCollisionKind::FullCube)
+        ) {
+            return false;
+        }
+        if matches!(
+            (old_kind, new_kind),
+            (StaticCollisionKind::Empty, StaticCollisionKind::FullCube)
+                | (StaticCollisionKind::FullCube, StaticCollisionKind::Empty)
+        ) {
+            return true;
+        }
         let old_shape = self.block_collision_shape(pos, old_state);
         let new_shape = self.block_collision_shape(pos, new_state);
+        if old_shape == new_shape {
+            return false;
+        }
         join_is_not_empty(old_shape, new_shape, BooleanOp::NotSame)
     }
 
     pub(super) fn block_collision_shape(&self, pos: BlockPos, state: BlockStateId) -> VoxelShape {
-        BLOCK_BEHAVIORS
-            .get_behavior(state.get_block())
-            .get_collision_shape(state, self, pos, BlockCollisionContext::empty())
+        let block = state.get_block();
+        if block != &vanilla_blocks::SCAFFOLDING
+            && block != &vanilla_blocks::POWDER_SNOW
+            && block != &vanilla_blocks::HONEY_BLOCK
+        {
+            return state.get_static_collision_shape();
+        }
+        BLOCK_BEHAVIORS.get_behavior(block).get_collision_shape(
+            state,
+            self,
+            pos,
+            BlockCollisionContext::empty(),
+        )
     }
 
     /// Updates all neighbors of the given position about a block change.
@@ -427,9 +446,10 @@ impl World {
         }
 
         self.update_neighbors_at(pos, block);
-        if BLOCK_BEHAVIORS
-            .get_behavior(block)
-            .has_analog_output_signal(state)
+        if !BLOCK_BEHAVIORS.is_default_behavior(block)
+            && BLOCK_BEHAVIORS
+                .get_behavior(block)
+                .has_analog_output_signal(state)
         {
             self.update_neighbor_for_output_signal(pos, block);
         }
@@ -457,17 +477,7 @@ impl World {
         flags: UpdateFlags,
         update_limit: i32,
     ) {
-        for direction in Direction::UPDATE_SHAPE_ORDER {
-            let neighbor_pos = pos.relative(direction);
-            self.neighbor_shape_changed(
-                direction.opposite(),
-                neighbor_pos,
-                pos,
-                state,
-                flags,
-                update_limit,
-            );
-        }
+        self.update_neighbour_shapes(state, pos, flags, update_limit);
     }
 
     /// Updates comparators that can read analog output from `pos`.
@@ -514,8 +524,23 @@ impl World {
         flags: UpdateFlags,
         update_limit: i32,
     ) {
+        let block_behaviors = &*BLOCK_BEHAVIORS;
+        let can_skip_noop = self.neighbor_updater.can_fast_skip_noop();
+        let mut chunk_cache = LocalFullChunkHolderCache::new();
         for direction in Direction::UPDATE_SHAPE_ORDER {
             let neighbor_pos = pos.relative(direction);
+            if can_skip_noop {
+                if !self.is_in_valid_bounds(neighbor_pos) {
+                    continue;
+                }
+                let neighbor_state =
+                    self.get_block_state_with_local_holder_cache(neighbor_pos, &mut chunk_cache);
+                if block_behaviors.is_default_behavior(neighbor_state.get_block())
+                    && !neighbor_state.has_fluid()
+                {
+                    continue;
+                }
+            }
             self.neighbor_shape_changed(
                 direction.opposite(),
                 neighbor_pos,
@@ -569,6 +594,7 @@ impl World {
         );
     }
 
+    #[cfg(test)]
     pub(super) fn execute_neighbor_shape_update(
         self: &Arc<Self>,
         direction: Direction,
@@ -578,30 +604,60 @@ impl World {
         flags: UpdateFlags,
         update_limit: i32,
     ) {
-        if !self.is_in_valid_bounds(pos) {
+        let mut chunk_cache = LocalFullChunkHolderCache::new();
+        let update = ShapeUpdate::new(
+            direction,
+            neighbor_state,
+            pos,
+            neighbor_pos,
+            flags,
+            update_limit,
+        );
+        self.execute_neighbor_shape_update_cached(&update, &mut chunk_cache);
+    }
+
+    pub(super) fn execute_neighbor_shape_update_cached(
+        self: &Arc<Self>,
+        update: &ShapeUpdate,
+        chunk_cache: &mut LocalFullChunkHolderCache,
+    ) {
+        if !self.is_in_valid_bounds(update.pos) {
             return;
         }
 
-        let current_state = self.get_block_state(pos);
+        let current_state = self.get_block_state_with_local_holder_cache(update.pos, chunk_cache);
 
-        if flags.contains(UpdateFlags::UPDATE_SKIP_SHAPE_UPDATE_ON_WIRE)
+        if update
+            .flags
+            .contains(UpdateFlags::UPDATE_SKIP_SHAPE_UPDATE_ON_WIRE)
             && current_state.get_block() == &vanilla_blocks::REDSTONE_WIRE
         {
             return;
         }
 
         let block_behaviors = &*BLOCK_BEHAVIORS;
-        let behavior = block_behaviors.get_behavior(current_state.get_block());
+        let current_block = current_state.get_block();
+        if block_behaviors.is_default_behavior(current_block) && !current_state.has_fluid() {
+            return;
+        }
+
+        let behavior = block_behaviors.get_behavior(current_block);
         let new_state = behavior.update_shape(
             current_state,
             self,
-            pos,
-            direction,
-            neighbor_pos,
-            neighbor_state,
+            update.pos,
+            update.direction,
+            update.neighbor_pos,
+            update.neighbor_state,
         );
 
-        self.update_or_destroy(current_state, new_state, pos, flags, update_limit);
+        self.update_or_destroy(
+            current_state,
+            new_state,
+            update.pos,
+            update.flags,
+            update.update_limit,
+        );
     }
 
     pub(crate) fn update_or_destroy(
@@ -667,7 +723,11 @@ impl World {
             return;
         }
         let block_behaviors = &*BLOCK_BEHAVIORS;
-        let behavior = block_behaviors.get_behavior(state.get_block());
+        let block = state.get_block();
+        if block_behaviors.is_default_behavior(block) {
+            return;
+        }
+        let behavior = block_behaviors.get_behavior(block);
         behavior.handle_neighbor_changed(state, self, pos, source_block, moved_by_piston);
     }
 

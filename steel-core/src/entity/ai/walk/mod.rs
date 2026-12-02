@@ -9,15 +9,20 @@ pub use collision::WalkNodeCollision;
 pub use node_evaluator::WalkNodeEvaluator;
 pub use path_evaluator::WalkPathEvaluator;
 use path_evaluator::does_block_have_partial_collision;
+pub(crate) use path_evaluator::warm_path_evaluator_tables;
 pub use settings::MobPathSettings;
 
+use std::sync::OnceLock;
+
+use rustc_hash::FxHashMap;
 use steel_math::fast_floor;
+use steel_registry::REGISTRY;
 use steel_registry::blocks::block_state_ext::BlockStateExt as _;
 use steel_registry::blocks::properties::BlockStateProperties;
 use steel_registry::fluid::FluidState;
 use steel_registry::vanilla_block_tags::BlockTag;
 use steel_registry::vanilla_blocks;
-use steel_utils::{BlockPos, Direction, WorldAabb, axis::Axis};
+use steel_utils::{BlockPos, BlockStateId, Direction, PackedBlockPos, WorldAabb, axis::Axis};
 
 use crate::behavior::{BLOCK_BEHAVIORS, BlockCollisionContext, BlockStateBehaviorExt as _};
 use crate::entity::Mob;

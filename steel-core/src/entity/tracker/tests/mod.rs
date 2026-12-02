@@ -96,6 +96,10 @@ impl Entity for PairingTestEntity {
         self.vehicle.lock().as_ref().and_then(Weak::upgrade)
     }
 
+    fn has_passengers(&self) -> bool {
+        !self.passengers.lock().is_empty()
+    }
+
     fn passengers(&self) -> Vec<SharedEntity> {
         let mut live_passengers = Vec::new();
         self.passengers.lock().retain(|passenger| {
@@ -141,6 +145,7 @@ fn track_entity_for_player(tracker: &EntityTracker, entity: &SharedEntity, playe
     let pos = entity.position();
     let mut seen_by = FxHashSet::default();
     seen_by.insert(player_id);
+    let initial_passengers = tracker.direct_tracked_passenger_ids(entity.as_ref());
     let tracked_entity = TrackedEntity {
         entity: Arc::downgrade(entity),
         server_entity: SyncMutex::new(ServerEntityMovementSyncState::new(
@@ -152,13 +157,18 @@ fn track_entity_for_player(tracker: &EntityTracker, entity: &SharedEntity, playe
             entity.entity_type().update_interval,
             entity.entity_type().track_deltas,
         )),
-        last_passenger_ids: SyncMutex::new(tracker.direct_tracked_passenger_ids(entity.as_ref())),
+        had_passengers: AtomicBool::new(!initial_passengers.is_empty()),
+        last_passenger_ids: SyncMutex::new(initial_passengers),
+        is_leashable: entity.as_leashable().is_some(),
+        boss_bar_uuid: None,
         last_leash_holder_id: SyncMutex::new(leash_holder_id(entity.as_ref())),
         tracking_range: EntityTrackingRange::from_client_chunk_range(
             entity.entity_type().client_tracking_range,
         ),
         registered_chunk: ChunkPos::from_entity_pos(pos),
+        seen_count: AtomicU32::new(seen_by.len() as u32),
         seen_by: SyncRwLock::new(seen_by),
+        ear_sleeping: entity.base().ear_sleeping_flag(),
     };
     assert!(
         tracker
@@ -170,7 +180,11 @@ fn track_entity_for_player(tracker: &EntityTracker, entity: &SharedEntity, playe
 
 fn mark_seen_by_player(tracker: &EntityTracker, entity_id: i32, player_id: i32) {
     tracker.entities.update_sync(&entity_id, |_, tracked| {
-        tracked.seen_by.write().insert(player_id);
+        let mut seen_by = tracked.seen_by.write();
+        seen_by.insert(player_id);
+        tracked
+            .seen_count
+            .store(seen_by.len() as u32, Ordering::Relaxed);
     });
 }
 

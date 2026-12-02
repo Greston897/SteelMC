@@ -8,12 +8,14 @@ use crate::entity::Entity;
 use crate::fluid::{fluid_state_to_block, is_lava_fluid, is_water_fluid};
 use crate::player::advancement::predicate::TriggerContext;
 use crate::world::RaytraceAction;
+use glam::DVec3;
 use steel_macros::item_behavior;
 use steel_registry::blocks::block_state_ext::BlockStateExt;
 use steel_registry::blocks::properties::Direction;
 use steel_registry::fluid::{FluidRef, FluidState};
 use steel_registry::item_stack::ItemStack;
 use steel_registry::level_events;
+use steel_registry::sound_event::SoundEventRef;
 use steel_registry::sound_events;
 use steel_registry::stat::vanilla_stat_types;
 use steel_registry::vanilla_blocks;
@@ -50,7 +52,7 @@ impl ItemBehavior for BucketItem {
     }
 }
 
-fn filled_bucket_success_stack(context: &UseItemContext) -> ItemStack {
+pub(super) fn filled_bucket_success_stack(context: &UseItemContext) -> ItemStack {
     if context.player.has_infinite_materials() {
         context
             .inv
@@ -62,12 +64,6 @@ fn filled_bucket_success_stack(context: &UseItemContext) -> ItemStack {
 
 fn use_empty_bucket(context: &mut UseItemContext) -> InteractionResult {
     let (start, end) = context.player.get_ray_endpoints();
-
-    // Vanilla `BucketItem.tryBucket`: an empty bucket first tries to scoop up a
-    // `Bucketable` mob along the player's view ray.
-    if let Some(result) = try_catch_bucketable_entity(context, start, end) {
-        return result;
-    }
 
     // Raytrace: stop on source fluids
     let (hit_block, hit_direction) = context.world.raytrace(start, end, |pos, world| {
@@ -139,6 +135,37 @@ fn use_empty_bucket(context: &mut UseItemContext) -> InteractionResult {
 }
 
 fn use_filled_bucket(fluid: FluidRef, context: &mut UseItemContext) -> InteractionResult {
+    // Vanilla `Bucketable.bucketMobPickup`: a water bucket first scoops up any
+    // `Bucketable` mob along the player's view ray instead of pouring water.
+    if fluid == &vanilla_fluids::WATER {
+        let (start, end) = context.player.get_ray_endpoints();
+        if let Some(result) = try_catch_bucketable_entity(context, start, end) {
+            return result;
+        }
+    }
+
+    if let Err(result) = place_fluid_from_bucket(fluid, context, None) {
+        return result;
+    }
+
+    let result_stack = filled_bucket_success_stack(context);
+    create_filled_result(context, result_stack, true);
+    InteractionResult::Success
+}
+
+/// Raytraces for a fluid placement target and places `fluid` from a filled
+/// bucket (shared between [`BucketItem`] and [`super::MobBucketItem`]).
+///
+/// When `sound_override` is `Some`, that sound is played instead of the
+/// default water/lava bucket empty sound (matching `MobBucketItem.playEmptySound`).
+///
+/// Returns the [`BlockPos`] where the fluid was placed (or evaporated), or the
+/// [`InteractionResult`] to return on miss/failure.
+pub(super) fn place_fluid_from_bucket(
+    fluid: FluidRef,
+    context: &mut UseItemContext,
+    sound_override: Option<SoundEventRef>,
+) -> Result<BlockPos, InteractionResult> {
     let (start, end) = context.player.get_ray_endpoints();
     let (ray_block, ray_dir) = context.world.raytrace(start, end, |pos, world| {
         let state = world.get_block_state(pos);
@@ -152,15 +179,15 @@ fn use_filled_bucket(fluid: FluidRef, context: &mut UseItemContext) -> Interacti
     });
 
     let (Some(clicked_pos), Some(direction)) = (ray_block, ray_dir) else {
-        return InteractionResult::Pass;
+        return Err(InteractionResult::Pass);
     };
 
     if !context.world.is_in_valid_bounds(clicked_pos) {
-        return InteractionResult::Fail;
+        return Err(InteractionResult::Fail);
     }
 
     if !may_use_bucket_at(context, clicked_pos, direction) {
-        return InteractionResult::Fail;
+        return Err(InteractionResult::Fail);
     }
 
     let clicked_state = context.world.get_block_state(clicked_pos);
@@ -212,7 +239,7 @@ fn use_filled_bucket(fluid: FluidRef, context: &mut UseItemContext) -> Interacti
         if is_water_bucket && is_liquid_container {
             let source_water = FluidState::source(&vanilla_fluids::WATER);
             behavior.place_liquid(context.world, pos, state, source_water);
-            play_empty_sound_and_event(context, pos, fluid);
+            play_empty_sound_and_event(context, pos, fluid, sound_override);
             return true;
         }
 
@@ -223,7 +250,7 @@ fn use_filled_bucket(fluid: FluidRef, context: &mut UseItemContext) -> Interacti
             .is_same(fluid_state.fluid_id);
 
         if is_same_fluid && fluid_state.is_source() {
-            play_empty_sound_and_event(context, pos, fluid);
+            play_empty_sound_and_event(context, pos, fluid, sound_override);
             return true;
         }
 
@@ -244,7 +271,7 @@ fn use_filled_bucket(fluid: FluidRef, context: &mut UseItemContext) -> Interacti
                 .world
                 .schedule_fluid_tick_default(pos, fluid, tick_delay);
 
-            play_empty_sound_and_event(context, pos, fluid);
+            play_empty_sound_and_event(context, pos, fluid, sound_override);
 
             return true;
         }
@@ -255,16 +282,15 @@ fn use_filled_bucket(fluid: FluidRef, context: &mut UseItemContext) -> Interacti
     // whatever the bucket.
     let primary_pos =
         filled_bucket_primary_pos(clicked_state, clicked_pos, direction, is_water_bucket);
+    let fallback_pos = direction.relative(clicked_pos);
 
-    if !try_place_fluid(primary_pos, true)
-        && !try_place_fluid(direction.relative(clicked_pos), false)
-    {
-        return InteractionResult::Fail;
+    if try_place_fluid(primary_pos, true) {
+        Ok(primary_pos)
+    } else if try_place_fluid(fallback_pos, false) {
+        Ok(fallback_pos)
+    } else {
+        Err(InteractionResult::Fail)
     }
-
-    let result_stack = filled_bucket_success_stack(context);
-    create_filled_result(context, result_stack, true);
-    InteractionResult::Success
 }
 
 /// Whether the player may use the held bucket against the `direction` face of `pos`.
@@ -275,12 +301,19 @@ fn may_use_bucket_at(context: &UseItemContext, pos: BlockPos, direction: Directi
         .may_use_item_at(direction.relative(pos), direction, &item)
 }
 
-fn play_empty_sound_and_event(context: &UseItemContext, pos: BlockPos, fluid: FluidRef) {
-    let sound_event = if is_lava_fluid(fluid) {
-        &sound_events::ITEM_BUCKET_EMPTY_LAVA
-    } else {
-        &sound_events::ITEM_BUCKET_EMPTY
-    };
+fn play_empty_sound_and_event(
+    context: &UseItemContext,
+    pos: BlockPos,
+    fluid: FluidRef,
+    sound_override: Option<SoundEventRef>,
+) {
+    let sound_event = sound_override.unwrap_or_else(|| {
+        if is_lava_fluid(fluid) {
+            &sound_events::ITEM_BUCKET_EMPTY_LAVA
+        } else {
+            &sound_events::ITEM_BUCKET_EMPTY
+        }
+    });
     context.world.play_block_sound(
         sound_event,
         pos,
@@ -313,8 +346,8 @@ fn filled_bucket_primary_pos(
 /// the nearest alive, not-yet-bucketed `Bucketable` mob within reach.
 fn try_catch_bucketable_entity(
     context: &UseItemContext,
-    start: glam::DVec3,
-    end: glam::DVec3,
+    start: DVec3,
+    end: DVec3,
 ) -> Option<InteractionResult> {
     use crate::entity::bucketable::{is_bucketable, try_bucket_entity};
     use crate::entity::projectile::get_entity_hit_result;
@@ -340,7 +373,6 @@ mod tests {
         player::game_mode::use_item,
         test_support::{TestPlayerBuilder, fresh_test_world, insert_ready_full_chunk},
     };
-    use glam::DVec3;
     use std::sync::Arc;
     use steel_registry::{
         RegistryHolderSet,

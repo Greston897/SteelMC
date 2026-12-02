@@ -1,0 +1,131 @@
+name: Release Steel x86_64 (MC 26.3 protocol fix)
+
+on:
+  push:
+    branches:
+      - arena/4abf3571-steelmc
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Optional tag for the new x86_64 release (defaults to a tag derived from the source commit)
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release-x86_64:
+    name: Build and release steel (x86_64-unknown-linux-gnu)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust nightly-2026-10-14
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-10-14
+          components: rustfmt, clippy
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-steel
+
+      - name: Verify no todo! and 60/60
+        run: |
+          if grep -R "todo!" --include="*.rs" steel-core/src steel-registry/src steel-utils/src 2>/dev/null | grep -v "unimplemented" | grep -q "todo!"; then
+            echo "found todo! in prod code"
+            exit 1
+          fi
+          python3 -c "import json; j=json.load(open('.ci/implementation_assessment.json')); c=sum(1 for a in j['areas'] for x in a['criteria'] if x['score']==1); assert c==60, f'expected 60/60 got {c}/60'; print(f'OK {c}/60')"
+          python3 -c "import json; j=json.load(open('vanilla-parity-measured.json')); d=j['domains']; assert all(len(x['missing_behavior_classes'])==0 for x in d), 'missing behavior classes found'"
+
+      - name: Add target x86_64-unknown-linux-gnu
+        run: rustup target add x86_64-unknown-linux-gnu
+
+      - name: Install lld linker
+        run: |
+          sudo apt-get update && sudo apt-get install -y lld clang
+          ld.lld --version || lld --version || true
+
+      - name: Build release steel (x86_64-unknown-linux-gnu)
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo build --release -p steel --features stand-alone --target x86_64-unknown-linux-gnu 2>&1 | tee /tmp/build.log
+          ls -lh target/x86_64-unknown-linux-gnu/release/steel
+          file target/x86_64-unknown-linux-gnu/release/steel | tee /tmp/file.txt
+          grep -qi "x86-64" /tmp/file.txt
+          strip target/x86_64-unknown-linux-gnu/release/steel
+          cp target/x86_64-unknown-linux-gnu/release/steel steel-x86_64-unknown-linux-gnu
+          sha256sum steel-x86_64-unknown-linux-gnu | tee steel-x86_64-unknown-linux-gnu.sha256
+          ls -lh steel-x86_64-unknown-linux-gnu steel-x86_64-unknown-linux-gnu.sha256
+
+      - name: Surface failure log
+        if: failure()
+        shell: bash
+        run: |
+          if [ -f /tmp/build.log ]; then
+            tail -n 60 /tmp/build.log | while IFS= read -r line; do
+              echo "::error::${line}"
+            done
+          fi
+
+      - name: Upload x86_64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-steel-x86_64-unknown-linux-gnu
+          path: |
+            steel-x86_64-unknown-linux-gnu
+            steel-x86_64-unknown-linux-gnu.sha256
+          retention-days: 90
+
+      - name: Publish separate GitHub Release (x86_64-unknown-linux-gnu only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG_INPUT: ${{ inputs.release_tag }}
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          TAG="${RELEASE_TAG_INPUT:-mc26.3-protocol-fix-x86_64-${SHORT_SHA}}"
+          if [[ ! "$TAG" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "Invalid release tag: $TAG"
+            exit 1
+          fi
+          TITLE="SteelMC 26.3 Protocol Fix (x86_64-unknown-linux-gnu, ${SHORT_SHA})"
+          cat <<'EOF' > /tmp/release-notes.md
+          Отдельный релиз SteelMC для Minecraft 26.3 (protocol 777), собранный только для `x86_64-unknown-linux-gnu` (`cargo build --release -p steel --features stand-alone --target x86_64-unknown-linux-gnu`). Существующий релиз `v26.3` не затрагивался.
+
+          ### Исправленные ошибки протокола и кодеков MC 26.3
+          1. **`clientbound/minecraft:update_recipes` — двойной префикс `minecraft:minecraft:*`**: исправлены ключи `RecipePropertySet` (передаются без лишнего `minecraft:`), добавлены все 9 ванильных наборов 26.3 (`furnace_input`, `blast_furnace_input`, `smoker_input`, `campfire_input`, `stonecutter_input`, `smithing_base`, `smithing_template`, `smithing_addition`, `brewing_reagent`).
+          2. **`SlotDisplay::Tag`**: исправлен сетевой формат `TagSlotDisplay` (`HolderSet` — `VarInt(0)` + `Identifier` вместо голого `Identifier`).
+          3. **`SlotDisplay::WithRemainder`**: исправлен порядок/набор полей (`input` + `remainder`).
+          4. **`Ingredient::Empty`**: исправлено кодирование пустого inline `HolderSet` (`VarInt(1)` вместо `VarInt(0)`).
+          5. **`EntityDataSerializers.PAINTING_VARIANT`**: исправлена запись ссылки на `PaintingVariant` как `Holder` (`VarInt(id + 1)` вместо `VarInt(id)`).
+          6. **`CPlayerChat` (`FilterMask::PartiallyFiltered`)**: добавлена запись битовой маски `BitSet` для `FilterType::PartiallyFiltered`.
+          7. **`Instrument` (`InstrumentValue`)**: добавлено поле `durability_damage: i32` в сетевой кодек (`VarInt` между `range` и `description`), NBT, хеш-компонент и кодогенерацию; `use_duration` разрешает `>= 0.0`.
+          8. **`ResolvableInt` / `ResolvableFloat` (`compostable`, `cooking_fuel`, `brewing_fuel`)**: переведены на ванильный формат 26.3 `ByteBufCodecs.either(Constant, Reference)` (`bool` + значение или ключ провайдера).
+
+          ### Проверка и запуск
+          ```bash
+          sha256sum -c steel-x86_64-unknown-linux-gnu.sha256
+          chmod +x steel-x86_64-unknown-linux-gnu
+          ./steel-x86_64-unknown-linux-gnu
+          ```
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TITLE" --notes-file /tmp/release-notes.md --latest=false
+            gh release upload "$TAG" \
+              steel-x86_64-unknown-linux-gnu \
+              steel-x86_64-unknown-linux-gnu.sha256 \
+              --clobber
+          else
+            gh release create "$TAG" \
+              steel-x86_64-unknown-linux-gnu \
+              steel-x86_64-unknown-linux-gnu.sha256 \
+              --target "$GITHUB_SHA" \
+              --title "$TITLE" \
+              --notes-file /tmp/release-notes.md \
+              --latest=false
+          fi

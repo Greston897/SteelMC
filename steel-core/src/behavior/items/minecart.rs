@@ -3,7 +3,6 @@ use steel_macros::item_behavior;
 use steel_registry::blocks::block_state_ext::BlockStateExt as _;
 use steel_registry::blocks::properties::{BlockStateProperties, RailShape};
 use steel_registry::entity_type::EntityTypeRef;
-use steel_registry::item_stack::ItemStack;
 use steel_registry::vanilla_block_tags::BlockTag;
 use steel_registry::vanilla_game_events;
 
@@ -91,7 +90,10 @@ impl ItemBehavior for MinecartItem {
             ),
         );
 
-        context.inv.with_item(ItemStack::shrink_one);
+        let has_infinite_materials = context.player.has_infinite_materials();
+        context
+            .inv
+            .with_item(|stack| stack.consume_one(has_infinite_materials));
 
         InteractionResult::Success
     }

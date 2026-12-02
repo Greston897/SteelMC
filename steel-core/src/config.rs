@@ -124,6 +124,91 @@ pub struct RuntimeConfig {
     pub chunk_encoding_threads: Option<usize>,
     /// Remote-console settings; disabled unless a password is configured.
     pub rcon: RconConfig,
+    /// Smart proximity ticking, DAB, EAR, predictive wake-up, and high-player scaling.
+    pub performance: PerformanceConfig,
+}
+
+/// Smart proximity ticking and predictive wake-up configuration (`[server.performance]`).
+///
+/// Keeps entities and chunks within each player's immediate area or predicted movement
+/// corridor running at full vanilla 20 TPS while gracefully sleeping or throttling
+/// distant unattended entities and chunks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PerformanceConfig {
+    /// Master switch for proximity-based EAR, DAB, predictive wake-up, and adaptive chunk ticking.
+    pub smart_ticking: bool,
+    /// Horizontal activation radius (blocks) around players for passive/animal mobs.
+    pub activation_range_animals: u16,
+    /// Horizontal activation radius (blocks) around players for hostile monsters.
+    pub activation_range_monsters: u16,
+    /// Horizontal activation radius (blocks) around players for raiders.
+    pub activation_range_raiders: u16,
+    /// Horizontal activation radius (blocks) around players for misc/item/decoration entities.
+    pub activation_range_misc: u16,
+    /// Tick interval for sleeping entities outside activation and predictive zones (`20` = 1 Hz).
+    pub inactive_entity_tick_interval: u16,
+    /// Distance (blocks) beyond which DAB begins throttling heavy mob AI steps.
+    pub dab_start_distance: u16,
+    /// Maximum DAB AI interval (ticks) for distant active mobs.
+    pub dab_max_tick_freq: u16,
+    /// Number of ticks ahead to project a moving player's velocity vector for predictive wake-up.
+    pub predictive_lookahead_ticks: u16,
+    /// Maximum distance (blocks) ahead of a fast-moving player to pre-warm entities and chunks.
+    pub predictive_max_distance: u16,
+    /// Half-width (blocks) of the predictive wake-up corridor along a moving player's trajectory.
+    pub predictive_corridor_radius: u16,
+    /// Radius (in chunks) around players and their predicted path that runs full-rate random ticks.
+    pub active_chunk_tick_radius: u8,
+    /// Random-tick interval divisor for loaded chunks outside active and predictive zones (`0` pauses distant random ticks).
+    pub distant_chunk_tick_interval: u16,
+    /// Automatically tighten distant activation/chunk radii when many players are online (e.g. 50-100)
+    /// while preserving full responsiveness right next to every player and ahead of their movement.
+    pub auto_scale_for_player_count: bool,
+}
+
+impl Default for PerformanceConfig {
+    fn default() -> Self {
+        Self {
+            smart_ticking: true,
+            activation_range_animals: 12,
+            activation_range_monsters: 16,
+            activation_range_raiders: 28,
+            activation_range_misc: 10,
+            inactive_entity_tick_interval: 40,
+            dab_start_distance: 6,
+            dab_max_tick_freq: 12,
+            predictive_lookahead_ticks: 80,
+            predictive_max_distance: 42,
+            predictive_corridor_radius: 8,
+            active_chunk_tick_radius: 1,
+            distant_chunk_tick_interval: 0,
+            auto_scale_for_player_count: true,
+        }
+    }
+}
+
+impl PerformanceConfig {
+    /// Returns a configuration with smart proximity ticking disabled (100% vanilla ticking everywhere).
+    #[must_use]
+    pub const fn vanilla() -> Self {
+        Self {
+            smart_ticking: false,
+            activation_range_animals: 12,
+            activation_range_monsters: 16,
+            activation_range_raiders: 28,
+            activation_range_misc: 10,
+            inactive_entity_tick_interval: 40,
+            dab_start_distance: 6,
+            dab_max_tick_freq: 12,
+            predictive_lookahead_ticks: 80,
+            predictive_max_distance: 42,
+            predictive_corridor_radius: 8,
+            active_chunk_tick_radius: 1,
+            distant_chunk_tick_interval: 0,
+            auto_scale_for_player_count: true,
+        }
+    }
 }
 
 /// Vanilla `server.properties` RCON settings.
@@ -181,6 +266,7 @@ impl Default for RuntimeConfig {
             chunk_generation_threads: None,
             chunk_encoding_threads: None,
             rcon: RconConfig::default(),
+            performance: PerformanceConfig::default(),
         }
     }
 }

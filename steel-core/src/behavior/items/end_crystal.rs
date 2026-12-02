@@ -33,12 +33,13 @@ impl EndCrystalItem {
     /// The entity volume the crystal needs free: one block wide, two tall.
     #[must_use]
     pub fn occupied_box(spawn: BlockPos) -> WorldAabb {
-        WorldAabb::entity_box(
-            f64::from(spawn.x()) + 0.5,
+        WorldAabb::new(
+            f64::from(spawn.x()),
             f64::from(spawn.y()),
-            f64::from(spawn.z()) + 0.5,
-            0.5,
-            1.0,
+            f64::from(spawn.z()),
+            f64::from(spawn.x()) + 1.0,
+            f64::from(spawn.y()) + 2.0,
+            f64::from(spawn.z()) + 1.0,
         )
     }
 }
@@ -92,7 +93,8 @@ impl ItemBehavior for EndCrystalItem {
         // arena ring, and then offers the fight a chance to start the respawn.
         context.world.update_dragon_fight_crystals();
         context.world.try_respawn_dragon();
-        context.inv.with_item(|stack| stack.consume_one(false));
+        let infinite = context.player.has_infinite_materials();
+        context.inv.with_item(|stack| stack.consume_one(infinite));
 
         InteractionResult::Success
     }
@@ -107,8 +109,8 @@ mod tests {
     use steel_registry::items::item::BlockHitResult;
     use steel_registry::{init_vanilla_registry, vanilla_blocks, vanilla_items};
     use steel_utils::Downcast as _;
-    use steel_utils::types::{InteractionHand, UpdateFlags};
-    use steel_utils::{BlockPos, ChunkPos, Direction};
+    use steel_utils::types::{GameType, InteractionHand, UpdateFlags};
+    use steel_utils::{BlockPos, ChunkPos, Direction, WorldAabb};
 
     use super::EndCrystalItem;
     use crate::behavior::ItemBehavior as _;
@@ -238,5 +240,30 @@ mod tests {
         let mut context = place_context(world, &player, pos);
         assert_eq!(EndCrystalItem.use_on(&mut context), InteractionResult::Fail);
         assert!(crystals(world).is_empty());
+    }
+
+    #[test]
+    fn creative_placement_does_not_consume_end_crystal() {
+        let (fixture, player, pos) = base_fixture("crystal_creative", &vanilla_blocks::OBSIDIAN);
+        let world = &fixture.world;
+        assert!(player.set_game_mode(GameType::Creative));
+
+        let mut context = place_context(world, &player, pos);
+        assert_eq!(
+            EndCrystalItem.use_on(&mut context),
+            InteractionResult::Success
+        );
+        assert_eq!(crystals(world).len(), 1);
+        assert_eq!(
+            player.inventory.lock().get_selected_item().count(),
+            2,
+            "creative placement must not decrement the held end crystal stack"
+        );
+    }
+
+    #[test]
+    fn occupied_box_matches_vanilla_1x2x1_footprint() {
+        let box_ = EndCrystalItem::occupied_box(BlockPos::new(10, 65, -4));
+        assert_eq!(box_, WorldAabb::new(10.0, 65.0, -4.0, 11.0, 67.0, -3.0));
     }
 }

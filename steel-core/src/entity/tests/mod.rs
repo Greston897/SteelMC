@@ -751,6 +751,7 @@ struct LivingFluidTestEntity {
     can_stand_on_fluid: bool,
     vehicle: bool,
     on_non_air_block_for_frost: bool,
+    frost_block_check_count: SyncMutex<usize>,
     in_wall_for_base_tick: bool,
     flying_player: bool,
     rejects_wither: bool,
@@ -782,6 +783,7 @@ impl LivingFluidTestEntity {
             can_stand_on_fluid: false,
             vehicle: false,
             on_non_air_block_for_frost: false,
+            frost_block_check_count: SyncMutex::new(0),
             in_wall_for_base_tick: false,
             flying_player: false,
             rejects_wither: false,
@@ -817,6 +819,10 @@ impl LivingFluidTestEntity {
     const fn with_non_air_frost_block(mut self) -> Self {
         self.on_non_air_block_for_frost = true;
         self
+    }
+
+    fn frost_block_check_count(&self) -> usize {
+        *self.frost_block_check_count.lock()
     }
 
     const fn with_in_wall_for_base_tick(mut self) -> Self {
@@ -928,6 +934,7 @@ impl LivingEntity for LivingFluidTestEntity {
     }
 
     fn is_on_non_air_block_for_frost(&self) -> bool {
+        *self.frost_block_check_count.lock() += 1;
         self.on_non_air_block_for_frost
     }
 

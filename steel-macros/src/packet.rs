@@ -45,11 +45,11 @@ pub fn client_packet_derive(input: TokenStream) -> TokenStream {
         }
     }
 
-    let (impl_generics, ty_generics, _) = input.generics.split_for_impl();
+    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
 
     let expanded = quote! {
         #[automatically_derived]
-        impl #impl_generics crate::packet_traits::ClientPacket for #name #ty_generics {
+        impl #impl_generics crate::packet_traits::ClientPacket for #name #ty_generics #where_clause {
             fn get_id(&self, protocol: crate::utils::ConnectionProtocol) -> Option<i32> {
                 match protocol {
                     #(#match_arms)*
@@ -66,25 +66,11 @@ pub fn client_packet_derive(input: TokenStream) -> TokenStream {
 pub fn server_packet_derive(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     let name = input.ident;
-
-    //let attr = input
-    //    .attrs
-    //    .iter()
-    //    .find(|a| a.path().is_ident("packet_id"))
-    //    .expect("ServerPacket requires a #[packet_id(...)] attribute");
-
-    //let id_expr: Expr = if let Meta::List(meta) = &attr.meta {
-    //    syn::parse2(meta.tokens.clone())
-    //        .expect("Failed to parse packet_id content as expression")
-    //} else {
-    //    panic!("`packet_id` must be used as #[packet_id(...)]");
-    //};
+    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
 
     let expanded = quote! {
         #[automatically_derived]
-        impl crate::packet_traits::ServerPacket for #name {
-    //        const ID: i32 = #id_expr as i32;
-        }
+        impl #impl_generics crate::packet_traits::ServerPacket for #name #ty_generics #where_clause {}
     };
 
     TokenStream::from(expanded)

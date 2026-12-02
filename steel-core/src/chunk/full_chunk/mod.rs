@@ -151,6 +151,10 @@ impl BlockRandomPositionGenerator {
         Self { value }
     }
 
+    pub(crate) const fn state(&self) -> i32 {
+        self.value
+    }
+
     pub(crate) const fn next_local(&mut self) -> (usize, usize, usize) {
         self.value = self.value.wrapping_mul(3).wrapping_add(1_013_904_223);
         let value = self.value >> 2;
@@ -1855,12 +1859,15 @@ impl FullChunkRef<'_> {
     /// Extracts the chunk data for sending to the client.
     #[must_use]
     pub fn extract_chunk_data(&self) -> ChunkPacketData {
-        let data = Vec::new();
+        // Pre-size for typical overworld sections (~1 KB each) to avoid
+        // repeated Vec reallocations and copies while serializing a chunk.
+        let estimated_bytes = self.chunk.sections.sections.len().saturating_mul(1024);
+        let data = Vec::with_capacity(estimated_bytes);
 
         let mut cursor = Cursor::new(data);
-        self.chunk.sections.sections.iter().for_each(|section| {
+        for section in &self.chunk.sections.sections {
             section.read().write(&mut cursor);
-        });
+        }
 
         let heightmaps = {
             let heightmaps = self.chunk.heightmaps.read();

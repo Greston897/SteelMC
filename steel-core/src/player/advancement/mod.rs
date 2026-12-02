@@ -183,35 +183,55 @@ impl PlayerAdvancement {
         granted
     }
 
+    /// Returns whether any tick or location advancement listeners are registered.
+    #[must_use]
+    pub(crate) const fn has_location_or_tick_listeners(&self) -> bool {
+        !self.location_listeners.is_empty() || !self.tick_listeners.is_empty()
+    }
+
     /// Re-evaluates tick listeners; currently no listeners are registered.
     pub fn trigger_tick(&mut self, player: &Player, context: &TriggerContext) -> usize {
-        self.trigger_listeners(player, &self.tick_listeners.clone(), context)
+        if self.tick_listeners.is_empty() {
+            return 0;
+        }
+        let matching = Self::collect_matching_listeners(&self.tick_listeners, context);
+        self.award_matching_listeners(player, matching)
     }
 
     /// Re-evaluates location listeners; currently no listeners are registered.
     pub fn trigger_location(&mut self, player: &Player, context: &TriggerContext) -> usize {
-        self.trigger_listeners(player, &self.location_listeners.clone(), context)
+        if self.location_listeners.is_empty() {
+            return 0;
+        }
+        let matching = Self::collect_matching_listeners(&self.location_listeners, context);
+        self.award_matching_listeners(player, matching)
     }
 
-    /// Grants every listener in `listeners` whose predicate accepts `context`.
-    fn trigger_listeners(
-        &mut self,
-        player: &Player,
+    /// Collects matching listeners without cloning the full listener list when none match.
+    fn collect_matching_listeners(
         listeners: &[(AdvancementRef, String)],
         context: &TriggerContext,
+    ) -> Vec<(AdvancementRef, String)> {
+        let mut matching = Vec::new();
+        for (advancement, criterion_id) in listeners {
+            if advancement
+                .get_criterion(criterion_id)
+                .and_then(|criterion| criterion.instance())
+                .is_none_or(|instance| predicate::matches(instance, context))
+            {
+                matching.push((*advancement, criterion_id.clone()));
+            }
+        }
+        matching
+    }
+
+    /// Grants every matched `(advancement, criterion_id)` pair.
+    fn award_matching_listeners(
+        &mut self,
+        player: &Player,
+        matching: Vec<(AdvancementRef, String)>,
     ) -> usize {
         let mut granted = 0;
-        // Collect first: `award` mutates `self`.
-        let matching: Vec<(AdvancementRef, String)> = listeners
-            .iter()
-            .filter(|(advancement, criterion_id)| {
-                advancement
-                    .get_criterion(criterion_id)
-                    .and_then(|criterion| criterion.instance())
-                    .is_none_or(|instance| predicate::matches(instance, context))
-            })
-            .cloned()
-            .collect();
         for (advancement, criterion_id) in matching {
             if self.award(player, advancement, &criterion_id) {
                 granted += 1;

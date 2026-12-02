@@ -192,16 +192,27 @@ impl Player {
             return;
         }
 
+        let self_id = self.id();
         let pickup_area = self.bounding_box().inflate_xyz(1.0, 0.5, 1.0);
         let world = self.get_world();
-        let entities = world.get_entities_in_aabb(&pickup_area);
 
-        let Some(player_arc) = world.players.get_by_entity_id(self.id()) else {
+        // Zero-allocation fast path: avoid Vec/Arc cloning and player map lookup
+        // whenever no other live entity overlaps the player's pickup box.
+        let manager = world.entity_manager();
+        let Some(entities) = manager.try_with_entities_in_aabb(&pickup_area, None, |entities| {
+            !entities
+                .iter()
+                .any(|entity| entity.id() != self_id && !entity.is_removed())
+        }) else {
+            return;
+        };
+
+        let Some(player_arc) = world.players.get_by_entity_id(self_id) else {
             return;
         };
 
         for entity in entities {
-            if entity.id() == self.id() || entity.is_removed() {
+            if entity.id() == self_id || entity.is_removed() {
                 continue;
             }
 

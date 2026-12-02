@@ -160,7 +160,7 @@ impl ChunkMap {
         // Entity visibility also depends on exact player position, not only
         // chunk-view changes. Vanilla refreshes tracked entities for accepted
         // movement within the same chunk as well.
-        let sent_chunks = player.chunk_sender().lock().sent_chunks_snapshot();
+        let sent_chunks = player.chunk_sender().lock().sent_chunks_shared();
         world
             .entity_tracker()
             .update_player(player, &new_view, |chunk| sent_chunks.contains(&chunk));

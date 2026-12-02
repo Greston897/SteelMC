@@ -237,25 +237,30 @@ impl CreeperEntity {
         // stays visible (`canContinueToUse` + `tick`).
         let already_swelling = self.swell_dir() > 0;
         let dir = match self.target() {
-            Some(target)
-                if self.distance_to_sqr(target.position()) <= SWELL_DISTANCE_SQR
+            Some(target) => {
+                // Reuse the single per-tick target position/distance for both vanilla range
+                // thresholds; the old guard recalculated the same squared distance on start ticks.
+                let distance_sqr = self.distance_to_sqr(target.position());
+                if distance_sqr <= SWELL_DISTANCE_SQR
                     && self.has_line_of_sight_cached(target.as_ref())
-                    && (already_swelling
-                        || self.distance_to_sqr(target.position()) < SWELL_START_DISTANCE_SQR) =>
-            {
-                1
+                    && (already_swelling || distance_sqr < SWELL_START_DISTANCE_SQR)
+                {
+                    1
+                } else {
+                    -1
+                }
             }
-            _ => -1,
+            None => -1,
         };
         self.set_swell_dir(dir);
 
-        let was_idle = self.swell() == 0;
-        if dir > 0 && was_idle {
+        let current_swell = self.swell();
+        if dir > 0 && current_swell == 0 {
             // Vanilla plays the primer exactly on the idle -> swelling edge.
             self.play_sound(&sound_events::ENTITY_CREEPER_PRIMED, 1.0, 0.5);
         }
 
-        let swell = Self::next_swell(self.swell(), dir);
+        let swell = Self::next_swell(current_swell, dir);
         self.set_swell(swell);
         if swell >= MAX_SWELL {
             self.explode(entity);

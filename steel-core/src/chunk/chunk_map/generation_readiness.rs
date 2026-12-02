@@ -23,24 +23,34 @@ impl ChunkMap {
             Arc::clone(&self.generation_pool),
             self.cancel_token.child_token(),
         ));
-        self.pending_generation_tasks.lock().push(Arc::clone(&task));
+        let mut pending = self.pending_generation_tasks.lock();
+        pending.push(Arc::clone(&task));
+        self.has_pending_generation_tasks
+            .store(true, Ordering::Release);
+        drop(pending);
         task
     }
 
     /// Runs queued generation tasks.
     #[instrument(level = "trace", skip(self))]
     pub fn run_generation_tasks_b(&self) {
-        if self.generation_refill_stopped.load(Ordering::Acquire) {
+        if self.generation_refill_stopped.load(Ordering::Acquire)
+            || !self.has_pending_generation_tasks.load(Ordering::Acquire)
+        {
             return;
         }
 
         let mut pending = self.pending_generation_tasks.lock();
         if pending.is_empty() {
+            self.has_pending_generation_tasks
+                .store(false, Ordering::Release);
             return;
         }
 
         pending.retain(|task| !task.is_cancelled());
         if pending.is_empty() {
+            self.has_pending_generation_tasks
+                .store(false, Ordering::Release);
             return;
         }
 
@@ -70,6 +80,8 @@ impl ChunkMap {
             "Running generation tasks"
         );
         let tasks = pending.drain(..task_count).collect::<Vec<_>>();
+        self.has_pending_generation_tasks
+            .store(!pending.is_empty(), Ordering::Release);
         self.running_generation_tasks
             .fetch_add(tasks.len(), Ordering::AcqRel);
         drop(pending); // Release lock before spawning
@@ -183,6 +195,7 @@ impl ChunkMap {
         }
 
         if let Some((_, holder)) = self.chunks.remove_sync(&pos) {
+            self.encoded_chunk_cache.evict_chunk(pos);
             let _ = self.unloading_chunks.insert_sync(pos, holder);
         }
     }

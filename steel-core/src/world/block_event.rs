@@ -2,8 +2,10 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Instant;
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use steel_protocol::packet_traits::EncodedPacket;
 use steel_protocol::packets::game::CBlockEvent;
 use steel_protocol::utils::ConnectionProtocol;
@@ -16,6 +18,7 @@ use super::World;
 use crate::behavior::BLOCK_BEHAVIORS;
 use crate::entity::Entity as _;
 use crate::player::connection::NetworkConnection as _;
+use crate::server::mspt_profiler::{BatchAccum, MsptCategory};
 
 #[derive(Clone, Copy, Debug)]
 struct BlockEventData {
@@ -80,12 +83,15 @@ impl World {
     /// for Vanilla behavior parity and are truncated to bytes only for the
     /// client packet.
     pub fn block_event(&self, pos: BlockPos, block: BlockRef, param_a: i32, param_b: i32) {
-        self.block_events.lock().push(BlockEventData {
+        let mut queue = self.block_events.lock();
+        if queue.push(BlockEventData {
             pos,
             block,
             param_a,
             param_b,
-        });
+        }) {
+            self.has_block_events.store(true, Ordering::Release);
+        }
     }
 
     /// Runs queued block events in Vanilla insertion order.
@@ -95,10 +101,24 @@ impl World {
     /// confirmed radius-1 Full neighborhood so the game tick never waits for
     /// chunk I/O. Deferred events retain their Vanilla retry behavior.
     pub(crate) fn run_block_events(self: &Arc<Self>) {
+        if !self.has_block_events.load(Ordering::Acquire) {
+            return;
+        }
+        let profiler = self.mspt_profiler();
+        let mut batch: Option<FxHashMap<&'static str, BatchAccum>> = profiler
+            .as_ref()
+            .map(|_| FxHashMap::with_capacity_and_hasher(8, FxBuildHasher));
         let mut deferred = Vec::new();
 
         loop {
-            let event = self.block_events.lock().pop_front();
+            let event = {
+                let mut queue = self.block_events.lock();
+                let next = queue.pop_front();
+                if next.is_none() {
+                    self.has_block_events.store(false, Ordering::Release);
+                }
+                next
+            };
             let Some(event) = event else {
                 break;
             };
@@ -112,9 +132,25 @@ impl World {
                 continue;
             }
 
+            let ev_start = batch.as_ref().map(|_| Instant::now());
             if self.do_block_event(event) {
                 self.broadcast_block_event(event);
             }
+            if let (Some(map), Some(start)) = (batch.as_mut(), ev_start) {
+                let block_name: &'static str = &event.block.key.path;
+                map.entry(block_name).or_default().add(start.elapsed());
+            }
+        }
+
+        if let (Some(prof), Some(map)) = (profiler.as_deref(), batch.as_ref()) {
+            prof.record_batch(
+                MsptCategory::BlockEvent,
+                self.profiler_world_tag(),
+                "block_event:",
+                "steel-core/src/world/block_event.rs (World::do_block_event)",
+                "Optimize block event trigger_event and packet encoding for piston/note/chest events.",
+                map,
+            );
         }
 
         if deferred.is_empty() {
@@ -124,6 +160,7 @@ impl World {
         for event in deferred {
             queue.push(event);
         }
+        self.has_block_events.store(true, Ordering::Release);
     }
 
     fn do_block_event(self: &Arc<Self>, event: BlockEventData) -> bool {

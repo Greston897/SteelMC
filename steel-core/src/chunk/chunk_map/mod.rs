@@ -1,11 +1,11 @@
 use arc_swap::ArcSwap;
-use rayon::ThreadPool;
+use rayon::{ThreadPool, prelude::*};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use std::{
     io, mem,
     sync::{
         Arc, Weak,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -56,9 +56,8 @@ use crate::chunk::gameplay_chunk_lookup_cache::{
 use crate::chunk::light::{
     LIGHT_CACHE_RADIUS, LightCacheLayout, LightCacheSetupRadius, LightLayer,
     LightSectionEmptinessChange, LightSectionRange, LightWorkWindowGate, LightWorkset,
-    build_chunk_light_update_packet_for_sections,
-    propagate_block_light_changes_with_empty_sections,
-    propagate_sky_light_changes_with_empty_sections,
+    PooledPackedLightQueues, build_chunk_light_update_packet_for_sections,
+    propagate_block_light_changes_in_cache, propagate_sky_light_changes_in_cache,
 };
 use crate::chunk::player_chunk_view::PlayerChunkView;
 use crate::chunk::simulation_ticket_manager::SimulationLevelChange;
@@ -70,8 +69,10 @@ use crate::chunk::{
     status::ChunkStatus,
 };
 use crate::chunk_saver::ChunkStorage;
-use crate::player::connection::NetworkConnection;
+use crate::player::chunk_sender::EncodedChunkCache;
+use crate::server::mspt_profiler::{MsptCategory, MsptProfiler};
 use crate::world::World;
+use crate::world::broadcasts::{TickPlayerLookup, send_encoded_to_player_ids};
 use crate::world::tick_scheduler::{BlockTick, FluidTick, ScheduledTickRunBatch};
 use crate::worldgen::{ChunkGeneratorType, WorldGenContext};
 use crate::{entity::Entity, player::Player};
@@ -223,6 +224,8 @@ pub struct ChunkMap {
     pub(crate) unloading_chunks: scc::HashMap<ChunkPos, Arc<ChunkHolder>, FxBuildHasher>,
     /// Queue of pending generation tasks.
     pub pending_generation_tasks: SyncMutex<Vec<Arc<ChunkGenerationTask>>>,
+    /// Lock-free mirror indicating whether `pending_generation_tasks` may be non-empty.
+    has_pending_generation_tasks: AtomicBool,
     /// Tracker for generation, save, and unload tasks.
     pub task_tracker: TaskTracker,
     /// Authoritative ticket storage and loading/simulation propagation.
@@ -237,12 +240,16 @@ pub struct ChunkMap {
     ticking_chunks: ArcSwap<TickingChunkSnapshot>,
     /// Final-unload callbacks waiting for the serialized lifecycle boundary.
     finalized_block_entity_unloads: SyncMutex<Vec<FinalizedBlockEntityUnload>>,
+    /// Lock-free mirror indicating whether `finalized_block_entity_unloads` may be non-empty.
+    has_finalized_block_entity_unloads: AtomicBool,
     /// The world generation context.
     pub world_gen_context: Arc<WorldGenContext>,
     /// The thread pool to use for chunk generation (throughput-oriented).
     pub generation_pool: Arc<ThreadPool>,
     /// The thread pool to use for CPU-heavy chunk persistence work.
     chunk_encoding_pool: Arc<ThreadPool>,
+    /// Bounded cross-tick cache of encoded `CLevelChunkWithLight` packets.
+    encoded_chunk_cache: EncodedChunkCache,
     /// The thread pool to use for chunk ticking (latency-oriented).
     //pub tick_pool: Arc<ThreadPool>,
     /// The runtime to use for chunk tasks.
@@ -251,8 +258,12 @@ pub struct ChunkMap {
     pub storage: Arc<ChunkStorage>,
     /// Chunk holders with pending block changes to broadcast.
     pub chunks_to_broadcast: SyncMutex<Vec<Arc<ChunkHolder>>>,
+    /// Lock-free mirror indicating whether `chunks_to_broadcast` may be non-empty.
+    has_chunks_to_broadcast: AtomicBool,
     /// Coalesced light changes and drained-but-not-yet-applied light work.
     light_updates: SyncMutex<LightUpdateState>,
+    /// Lock-free mirror indicating whether queued light updates are pending.
+    has_pending_light_updates: AtomicBool,
     /// Notifies save barriers when in-flight light propagation state changes.
     light_updates_progress_notify: Notify,
     /// Radius-2 work-window gate for light-engine worksets.
@@ -267,9 +278,22 @@ pub struct ChunkMap {
     generation_refill_stopped: AtomicBool,
     /// Whether the notify-driven refill loop has been started for this map.
     generation_refill_started: AtomicBool,
+    /// Persistent vanilla `Level.randValue` LCG state for uniform random block ticks.
+    random_tick_lcg: AtomicI32,
+    /// Whether `random_tick_lcg` and `weather_rng` have been initialized from world seed.
+    random_tick_lcg_seeded: AtomicBool,
+    /// Persistent deterministic PRNG state for per-chunk 1/48 precipitation rolls.
+    weather_rng: AtomicU64,
     /// Parent cancellation token for all generation tasks.
     /// Child tokens are created per-task; cancelling this cancels everything.
     pub cancel_token: CancellationToken,
+}
+
+struct HolderBroadcast {
+    light_packet: Option<(Vec<i32>, EncodedPacket)>,
+    block_tracking_players: Vec<i32>,
+    block_packets: Vec<EncodedPacket>,
+    block_entity_positions: Vec<BlockPos>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -377,6 +401,7 @@ impl ChunkMap {
             chunks: scc::HashMap::with_capacity_and_hasher(2048, FxBuildHasher),
             unloading_chunks: scc::HashMap::with_capacity_and_hasher(256, FxBuildHasher),
             pending_generation_tasks: SyncMutex::new(Vec::with_capacity(32)),
+            has_pending_generation_tasks: AtomicBool::new(false),
             task_tracker: TaskTracker::new(),
             scheduling: ChunkSchedulingCoordinator::new(
                 ticket_storage,
@@ -388,6 +413,7 @@ impl ChunkMap {
             full_neighborhood: SyncMutex::new(FullNeighborhoodIndex::default()),
             ticking_chunks: ArcSwap::from_pointee(TickingChunkSnapshot::default()),
             finalized_block_entity_unloads: SyncMutex::new(Vec::new()),
+            has_finalized_block_entity_unloads: AtomicBool::new(false),
             world_gen_context: Arc::new(WorldGenContext::new(
                 generator,
                 world,
@@ -397,10 +423,13 @@ impl ChunkMap {
             )),
             generation_pool,
             chunk_encoding_pool,
+            encoded_chunk_cache: EncodedChunkCache::default(),
             chunk_runtime,
             storage,
             chunks_to_broadcast: SyncMutex::new(Vec::new()),
+            has_chunks_to_broadcast: AtomicBool::new(false),
             light_updates: SyncMutex::new(LightUpdateState::default()),
+            has_pending_light_updates: AtomicBool::new(false),
             light_updates_progress_notify: Notify::new(),
             light_work_window_gate: Arc::new(LightWorkWindowGate::new()),
             running_generation_tasks: AtomicUsize::new(0),
@@ -408,6 +437,9 @@ impl ChunkMap {
             generation_refill_cancel_token: CancellationToken::new(),
             generation_refill_stopped: AtomicBool::new(false),
             generation_refill_started: AtomicBool::new(false),
+            random_tick_lcg: AtomicI32::new(0),
+            random_tick_lcg_seeded: AtomicBool::new(false),
+            weather_rng: AtomicU64::new(0),
             cancel_token: CancellationToken::new(),
         }
     }
@@ -446,7 +478,12 @@ impl ChunkMap {
         self.generation_refill_cancel_token.cancel();
         self.generation_refill_notify.notify_waiters();
 
-        let pending = mem::take(&mut *self.pending_generation_tasks.lock());
+        let pending = {
+            let mut guard = self.pending_generation_tasks.lock();
+            self.has_pending_generation_tasks
+                .store(false, Ordering::Release);
+            mem::take(&mut *guard)
+        };
         for task in pending {
             task.cancel();
             task.center_holder().clear_generation_task_if_current(&task);
@@ -454,15 +491,36 @@ impl ChunkMap {
     }
 
     pub(crate) fn notify_generation_refill(&self) {
-        self.generation_refill_notify.notify_one();
+        if self.has_pending_generation_tasks.load(Ordering::Acquire) {
+            self.generation_refill_notify.notify_one();
+        }
     }
 
     fn run_or_notify_generation_refill(&self) {
+        if !self.has_pending_generation_tasks.load(Ordering::Acquire) {
+            return;
+        }
         if self.generation_refill_started.load(Ordering::Acquire) {
             self.notify_generation_refill();
         } else {
             self.run_generation_tasks_b();
         }
+    }
+
+    /// Returns whether this chunk map currently has no active/unloading chunks,
+    /// queued ticket changes, or pending light/block broadcasts.
+    #[must_use]
+    pub(crate) fn is_idle(&self) -> bool {
+        self.chunks.is_empty()
+            && self.unloading_chunks.is_empty()
+            && !self.scheduling.has_pending_updates()
+            && !self.scheduling.has_timed_tickets()
+            && !self.has_pending_light_updates.load(Ordering::Acquire)
+            && !self.has_chunks_to_broadcast.load(Ordering::Acquire)
+            && !self
+                .has_finalized_block_entity_unloads
+                .load(Ordering::Acquire)
+            && !self.has_pending_generation_tasks.load(Ordering::Acquire)
     }
 
     /// Executes a function with access to a fully loaded chunk.
@@ -663,7 +721,13 @@ impl ChunkMap {
 
     /// Advances eligible timed chunk tickets by one server tick.
     pub(crate) fn tick_timed_tickets(&self) {
+        if !self.scheduling.has_timed_tickets() {
+            return;
+        }
         let expirations = self.eligible_timed_ticket_expirations();
+        if expirations.is_empty() {
+            return;
+        }
         self.scheduling.tick_timed_tickets(&expirations);
     }
 
@@ -702,138 +766,238 @@ impl ChunkMap {
         true
     }
 
+    /// Returns the world's bounded cross-tick encoded chunk packet cache.
+    #[must_use]
+    pub(crate) const fn encoded_chunk_cache(&self) -> &EncodedChunkCache {
+        &self.encoded_chunk_cache
+    }
+
     /// Broadcasts pending block changes and completed light changes to nearby players.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "block and light packet construction share the same holder drain"
-    )]
     pub fn broadcast_changed_chunks(&self) {
         self.propagate_queued_light_changes();
 
+        if !self.has_chunks_to_broadcast.load(Ordering::Acquire) {
+            return;
+        }
+
         let holders = {
             let mut guard = self.chunks_to_broadcast.lock();
+            self.has_chunks_to_broadcast.store(false, Ordering::Release);
             if guard.is_empty() {
                 return;
             }
             mem::take(&mut *guard)
         };
 
-        let mut world = None;
-
-        for holder in holders {
-            let chunk_pos = holder.get_pos();
-            // Vanilla publishes block changes independently of unfinished light propagation.
-            let world = world.get_or_insert_with(|| self.world_gen_context.world());
-            let has_skylight = world.dimension_type.has_skylight;
-            let min_y = holder.min_y();
-            holder.clear_broadcast_queued();
-
-            let light_changes = holder.take_changed_light_sections();
-            // Take all pending changes from this chunk holder
-            let changes_by_section = holder.take_changed_blocks();
-            let has_publishable_light_changes =
-                !light_changes.block.is_empty() || (has_skylight && !light_changes.sky.is_empty());
-
-            if !has_publishable_light_changes && changes_by_section.is_empty() {
-                continue;
+        let world = self.world_gen_context.world();
+        let player_lookup = TickPlayerLookup::from_players(&world.players);
+        if player_lookup.is_empty() {
+            for holder in holders {
+                holder.clear_broadcast_queued();
+                let _ = holder.take_changed_light_sections();
+                let _ = holder.take_changed_blocks();
             }
+            return;
+        }
 
-            if has_publishable_light_changes
-                && let Some(chunk) = holder.try_chunk(ChunkStatus::Full)
-            {
-                let tracking_players = world.get_light_packet_tracking_players(chunk_pos);
-                if !tracking_players.is_empty() {
-                    let light_data = {
-                        let light = chunk.light();
-                        let sky_sections = if has_skylight {
-                            light_changes.sky.as_slice()
-                        } else {
-                            &[]
-                        };
-                        build_chunk_light_update_packet_for_sections(
-                            chunk_pos,
-                            &light,
-                            has_skylight,
-                            sky_sections,
-                            &light_changes.block,
-                        )
-                    };
-                    let light_packet = CLightUpdate {
-                        x: chunk_pos.0.x,
-                        z: chunk_pos.0.y,
-                        light_data,
-                    };
+        // Encode independent per-chunk light and block delta packets in parallel
+        // across `chunk_encoding_pool` when a burst dirties multiple chunks (e.g.
+        // TNT chains, flowing water waves, or piston/redstone contraptions).
+        let broadcasts: Vec<HolderBroadcast> =
+            if holders.len() >= 4 && self.chunk_encoding_pool.current_num_threads() > 1 {
+                self.chunk_encoding_pool.install(|| {
+                    holders
+                        .par_iter()
+                        .filter_map(|holder| Self::encode_holder_broadcast(holder, &world))
+                        .collect()
+                })
+            } else {
+                holders
+                    .iter()
+                    .filter_map(|holder| Self::encode_holder_broadcast(holder, &world))
+                    .collect()
+            };
 
-                    let Ok(encoded) = EncodedPacket::from_bare(
-                        light_packet,
-                        world.compression,
-                        ConnectionProtocol::Play,
-                    ) else {
+        for broadcast in broadcasts {
+            if let Some((recipients, encoded)) = broadcast.light_packet {
+                send_encoded_to_player_ids(&player_lookup, &recipients, None, encoded);
+            }
+            for encoded in broadcast.block_packets {
+                send_encoded_to_player_ids(
+                    &player_lookup,
+                    &broadcast.block_tracking_players,
+                    None,
+                    encoded,
+                );
+            }
+            for block_pos in broadcast.block_entity_positions {
+                world.broadcast_block_entity_if_needed(block_pos);
+            }
+        }
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "block and light packet construction share the same holder drain"
+    )]
+    fn encode_holder_broadcast(holder: &ChunkHolder, world: &World) -> Option<HolderBroadcast> {
+        let chunk_pos = holder.get_pos();
+        // Vanilla publishes block changes independently of unfinished light propagation.
+        let has_skylight = world.dimension_type.has_skylight;
+        let min_y = holder.min_y();
+        holder.clear_broadcast_queued();
+
+        let light_changes = holder.take_changed_light_sections();
+        let changes_by_section = holder.take_changed_blocks();
+        let has_publishable_light_changes =
+            !light_changes.block.is_empty() || (has_skylight && !light_changes.sky.is_empty());
+
+        if !has_publishable_light_changes && changes_by_section.is_empty() {
+            return None;
+        }
+
+        let mut light_packet = None;
+        if has_publishable_light_changes && let Some(chunk) = holder.try_chunk(ChunkStatus::Full) {
+            let tracking_players = world.get_light_packet_tracking_players(chunk_pos);
+            if !tracking_players.is_empty() {
+                let light_data = {
+                    let light = chunk.light();
+                    let sky_sections = if has_skylight {
+                        light_changes.sky.as_slice()
+                    } else {
+                        &[]
+                    };
+                    build_chunk_light_update_packet_for_sections(
+                        chunk_pos,
+                        &light,
+                        has_skylight,
+                        sky_sections,
+                        &light_changes.block,
+                    )
+                };
+                let capacity_hint = light_data
+                    .sky_updates
+                    .len()
+                    .saturating_add(light_data.block_updates.len())
+                    .saturating_mul(2048)
+                    .saturating_add(128);
+                let packet = CLightUpdate {
+                    x: chunk_pos.0.x,
+                    z: chunk_pos.0.y,
+                    light_data,
+                };
+
+                match EncodedPacket::from_bare_with_capacity(
+                    packet,
+                    capacity_hint,
+                    world.compression,
+                    ConnectionProtocol::Play,
+                ) {
+                    Ok(encoded) => {
+                        light_packet = Some((tracking_players, encoded));
+                    }
+                    Err(_) => {
                         log::warn!("Failed to encode light update packet");
-                        continue;
-                    };
-
-                    for entity_id in &tracking_players {
-                        if let Some(player) = world.players.get_by_entity_id(*entity_id) {
-                            player.connection.send_encoded(encoded.clone());
-                        }
                     }
                 }
             }
+        }
 
-            if changes_by_section.is_empty() {
-                continue;
-            }
+        if changes_by_section.is_empty() {
+            return light_packet.map(|light_packet| HolderBroadcast {
+                light_packet: Some(light_packet),
+                block_tracking_players: Vec::new(),
+                block_packets: Vec::new(),
+                block_entity_positions: Vec::new(),
+            });
+        }
 
-            // Get players whose client already has the base chunk packet.
-            let tracking_players = world.get_packet_tracking_players(chunk_pos);
-            if tracking_players.is_empty() {
-                continue;
-            }
+        // Get players whose client already has the base chunk packet.
+        let block_tracking_players = world.get_packet_tracking_players(chunk_pos);
+        if block_tracking_players.is_empty() {
+            return light_packet.map(|light_packet| HolderBroadcast {
+                light_packet: Some(light_packet),
+                block_tracking_players: Vec::new(),
+                block_packets: Vec::new(),
+                block_entity_positions: Vec::new(),
+            });
+        }
 
-            // For each section with changes, send appropriate packet
-            for (section_index, changed_positions) in changes_by_section {
-                let section_y = min_y / 16 + section_index as i32;
-                let section_pos = SectionPos::new(chunk_pos.0.x, section_y, chunk_pos.0.y);
+        let full_chunk = holder.try_full_chunk();
+        let may_have_block_entities =
+            full_chunk.is_none_or(|chunk| !chunk.common().block_entities.is_empty());
 
-                if changed_positions.len() == 1 {
-                    // Single block change - use CBlockUpdate
-                    let Some(&packed) = changed_positions.iter().next() else {
-                        continue;
-                    };
-                    let block_pos = section_pos.relative_to_block_pos(packed);
-                    let block_state = world.get_block_state(block_pos);
+        let mut block_packets = Vec::with_capacity(changes_by_section.len());
+        let mut block_entity_positions = Vec::new();
 
-                    tracing::trace!(
-                        ?block_pos,
-                        ?block_state,
-                        player_count = tracking_players.len(),
-                        "Broadcasting single block update"
-                    );
+        for (section_index, changed_positions) in changes_by_section {
+            let section_y = min_y / 16 + section_index as i32;
+            let section_pos = SectionPos::new(chunk_pos.0.x, section_y, chunk_pos.0.y);
+            let section = full_chunk
+                .as_ref()
+                .and_then(|chunk| chunk.sections().sections.get(section_index));
 
-                    let update_packet = CBlockUpdate {
-                        pos: block_pos,
-                        block_state,
-                    };
+            if changed_positions.len() == 1 {
+                let Some(&packed) = changed_positions.iter().next() else {
+                    continue;
+                };
+                let block_pos = section_pos.relative_to_block_pos(packed);
+                let block_state = section.map_or_else(
+                    || world.get_block_state(block_pos),
+                    |sec| {
+                        sec.read().states().get(
+                            (block_pos.0.x & 15) as usize,
+                            (block_pos.0.y & 15) as usize,
+                            (block_pos.0.z & 15) as usize,
+                        )
+                    },
+                );
 
-                    let Ok(encoded) = EncodedPacket::from_bare(
-                        update_packet,
-                        world.compression,
-                        ConnectionProtocol::Play,
-                    ) else {
-                        log::warn!("Failed to encode block update packet");
-                        continue;
-                    };
+                tracing::trace!(
+                    ?block_pos,
+                    ?block_state,
+                    player_count = block_tracking_players.len(),
+                    "Broadcasting single block update"
+                );
 
-                    for entity_id in &tracking_players {
-                        if let Some(player) = world.players.get_by_entity_id(*entity_id) {
-                            player.connection.send_encoded(encoded.clone());
-                        }
-                    }
-                    world.broadcast_block_entity_if_needed(block_pos);
+                let update_packet = CBlockUpdate {
+                    pos: block_pos,
+                    block_state,
+                };
+
+                let Ok(encoded) = EncodedPacket::from_bare(
+                    update_packet,
+                    world.compression,
+                    ConnectionProtocol::Play,
+                ) else {
+                    log::warn!("Failed to encode block update packet");
+                    continue;
+                };
+                block_packets.push(encoded);
+                if may_have_block_entities {
+                    block_entity_positions.push(block_pos);
+                }
+            } else {
+                let changes: Vec<BlockChange> = if let Some(sec) = section {
+                    let guard = sec.read();
+                    let states = guard.states();
+                    changed_positions
+                        .iter()
+                        .map(|&packed| {
+                            let block_pos = section_pos.relative_to_block_pos(packed);
+                            let block_state = states.get(
+                                (block_pos.0.x & 15) as usize,
+                                (block_pos.0.y & 15) as usize,
+                                (block_pos.0.z & 15) as usize,
+                            );
+                            BlockChange {
+                                pos: packed,
+                                block_state,
+                            }
+                        })
+                        .collect()
                 } else {
-                    // Multiple block changes - use CSectionBlocksUpdate
-                    let changes: Vec<BlockChange> = changed_positions
+                    changed_positions
                         .iter()
                         .map(|&packed| {
                             let block_pos = section_pos.relative_to_block_pos(packed);
@@ -843,41 +1007,56 @@ impl ChunkMap {
                                 block_state,
                             }
                         })
-                        .collect();
+                        .collect()
+                };
 
-                    tracing::trace!(
-                        change_count = changes.len(),
-                        ?section_pos,
-                        player_count = tracking_players.len(),
-                        "Broadcasting section block updates"
-                    );
+                tracing::trace!(
+                    change_count = changes.len(),
+                    ?section_pos,
+                    player_count = block_tracking_players.len(),
+                    "Broadcasting section block updates"
+                );
 
-                    let packet = CSectionBlocksUpdate {
-                        section_pos,
-                        changes,
-                    };
+                let capacity_hint = changes.len().saturating_mul(6).saturating_add(16);
+                let packet = CSectionBlocksUpdate {
+                    section_pos,
+                    changes,
+                };
 
-                    let Ok(encoded) = EncodedPacket::from_bare(
-                        packet,
-                        world.compression,
-                        ConnectionProtocol::Play,
-                    ) else {
-                        log::warn!("Failed to encode section block update packet");
-                        continue;
-                    };
-
-                    for entity_id in &tracking_players {
-                        if let Some(player) = world.players.get_by_entity_id(*entity_id) {
-                            player.connection.send_encoded(encoded.clone());
-                        }
-                    }
+                let Ok(encoded) = EncodedPacket::from_bare_with_capacity(
+                    packet,
+                    capacity_hint,
+                    world.compression,
+                    ConnectionProtocol::Play,
+                ) else {
+                    log::warn!("Failed to encode section block update packet");
+                    continue;
+                };
+                block_packets.push(encoded);
+                if may_have_block_entities {
                     for &packed in &changed_positions {
-                        let block_pos = section_pos.relative_to_block_pos(packed);
-                        world.broadcast_block_entity_if_needed(block_pos);
+                        block_entity_positions.push(section_pos.relative_to_block_pos(packed));
                     }
                 }
             }
         }
+
+        if light_packet.is_none() && block_packets.is_empty() && block_entity_positions.is_empty() {
+            return None;
+        }
+
+        Some(HolderBroadcast {
+            light_packet,
+            block_tracking_players,
+            block_packets,
+            block_entity_positions,
+        })
+    }
+
+    /// Returns the number of currently tracked chunk holders in this map.
+    #[must_use]
+    pub fn loaded_chunk_count(&self) -> usize {
+        self.chunks.len()
     }
 
     /// Processes chunk updates, ticks chunks, and executes ready scheduled ticks.
@@ -886,6 +1065,10 @@ impl ChunkMap {
     /// * `world` - The world reference (needed for executing scheduled tick callbacks)
     /// Game tick: scheduled ticks, the unified chunk-source phase, random ticks,
     /// broadcasts, and unload handoff. Generation and persistence work remain async.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "chunk map game tick orchestrates vanilla phases and records per-phase MSPT metrics"
+    )]
     #[instrument(level = "trace", skip(self, world), name = "chunk_map_game_tick")]
     pub fn tick_game(
         self: &Arc<Self>,
@@ -896,6 +1079,8 @@ impl ChunkMap {
     ) -> ChunkMapGameTickTimings {
         let _source_phase_guard = self.source_phase_guard.lock();
         let mut timings = ChunkMapGameTickTimings::default();
+        let profiler = world.mspt_profiler();
+        let world_tag = world.profiler_world_tag();
 
         if tick_count.is_multiple_of(100) {
             tracing::debug!(
@@ -922,13 +1107,67 @@ impl ChunkMap {
                 // Block and fluid collection share the same post-`tick_time`
                 // timestamp even though block callbacks run between the phases.
                 let current_tick = world.game_time();
+                let block_collect_start = profiler.as_ref().map(|_| Instant::now());
                 let ready_block_ticks =
                     Self::collect_scheduled_block_ticks(world, &tickable_chunks, current_tick);
+                let block_tick_count = ready_block_ticks.len() as u64;
+                if let (Some(prof), Some(t0)) = (profiler.as_deref(), block_collect_start) {
+                    prof.record_world_span(
+                        MsptCategory::Chunk,
+                        world_tag,
+                        "chunk.collect_scheduled_blocks",
+                        t0.elapsed(),
+                        1,
+                        "steel-core/src/world/tick_scheduler/scheduler.rs",
+                        "Optimize sparse scheduled-block head scan when many chunks are ticking.",
+                    );
+                }
+                let block_exec_start = profiler.as_ref().map(|_| Instant::now());
                 Self::execute_scheduled_block_ticks(world, ready_block_ticks);
+                if let (Some(prof), Some(t0)) = (profiler.as_deref(), block_exec_start)
+                    && block_tick_count > 0
+                {
+                    prof.record_world_span(
+                        MsptCategory::Chunk,
+                        world_tag,
+                        "chunk.exec_scheduled_blocks_total",
+                        t0.elapsed(),
+                        block_tick_count,
+                        "steel-core/src/chunk/chunk_map/scheduled_ticks.rs",
+                        "Inspect scheduled_block:<block> entries for redstone/gravity hotspots.",
+                    );
+                }
 
+                let fluid_collect_start = profiler.as_ref().map(|_| Instant::now());
                 let ready_fluid_ticks =
                     Self::collect_scheduled_fluid_ticks(world, &tickable_chunks, current_tick);
+                let fluid_tick_count = ready_fluid_ticks.len() as u64;
+                if let (Some(prof), Some(t0)) = (profiler.as_deref(), fluid_collect_start) {
+                    prof.record_world_span(
+                        MsptCategory::Chunk,
+                        world_tag,
+                        "chunk.collect_scheduled_fluids",
+                        t0.elapsed(),
+                        1,
+                        "steel-core/src/world/tick_scheduler/scheduler.rs",
+                        "Optimize sparse scheduled-fluid head scan.",
+                    );
+                }
+                let fluid_exec_start = profiler.as_ref().map(|_| Instant::now());
                 Self::execute_scheduled_fluid_ticks(world, ready_fluid_ticks);
+                if let (Some(prof), Some(t0)) = (profiler.as_deref(), fluid_exec_start)
+                    && fluid_tick_count > 0
+                {
+                    prof.record_world_span(
+                        MsptCategory::Chunk,
+                        world_tag,
+                        "chunk.exec_scheduled_fluids_total",
+                        t0.elapsed(),
+                        fluid_tick_count,
+                        "steel-core/src/chunk/chunk_map/scheduled_ticks.rs",
+                        "Inspect scheduled_fluid:<fluid> entries for flowing water/lava hotspots.",
+                    );
+                }
                 timings.tick_chunks += start.elapsed();
             }
             timings.lookup_cache.merge(lookup_cache_scope.finish());
@@ -937,9 +1176,24 @@ impl ChunkMap {
         // Vanilla purges stale tickets only during normal level ticks, then
         // propagates simulation and loading levels together in ServerChunkCache::tick.
         if runs_normally {
+            let tt_start = profiler.as_ref().map(|_| Instant::now());
             self.tick_timed_tickets();
+            if let (Some(prof), Some(t0)) = (profiler.as_deref(), tt_start) {
+                prof.record_world_span(
+                    MsptCategory::Chunk,
+                    world_tag,
+                    "chunk.timed_tickets",
+                    t0.elapsed(),
+                    1,
+                    "steel-core/src/chunk/chunk_ticket_storage.rs",
+                    "Skip timed ticket lock/scan when no timed tickets exist.",
+                );
+            }
         }
         timings.scheduling = self.run_chunk_source_updates();
+        if let Some(prof) = profiler.as_deref() {
+            Self::record_scheduling_timings(prof, world_tag, &timings.scheduling);
+        }
 
         {
             let lookup_cache_scope = GameplayChunkLookupCacheScope::enter(self);
@@ -958,41 +1212,86 @@ impl ChunkMap {
                 )
                 .entered();
                 let start = Instant::now();
-                // Vanilla parity: seed the LCG from world seed + tick count so
-                // flint fixtures are deterministic (cactus_placement_on_supports expects
-                // age 0 at t6). Previously used runtime RNG which made that test flaky.
-                let seed = (world.seed() as i32).wrapping_add(tick_count as i32);
-                let mut random_positions = BlockRandomPositionGenerator::from_seed(seed);
+                // Vanilla parity: persist `Level.randValue` across ticks (initialized once
+                // from the world seed for determinism) instead of re-seeding linearly per tick,
+                // which starves upper-bit Y coordinates in `BlockRandomPositionGenerator`.
+                self.ensure_random_tick_rng_seeded(world.seed());
+                let mut random_positions = BlockRandomPositionGenerator::from_seed(
+                    self.random_tick_lcg.load(Ordering::Relaxed),
+                );
+                let mut weather_state = self.weather_rng.load(Ordering::Relaxed);
+                let can_have_weather = world.can_have_weather();
+                let mut precip_dur = Duration::ZERO;
+                let mut precip_calls = 0u64;
+                let mut random_dur = Duration::ZERO;
+                let mut random_chunk_calls = 0u64;
+                let activation = world.activation_snapshot();
                 for &index in &tickable_chunks.random_chunk_indices {
                     // Vanilla random chunk ticks use the entity-ticking range but only
                     // require the same confirmed block-ticking chunk used by scheduled ticks.
                     let tickable_chunk = &tickable_chunks.block[index];
+                    if !activation.should_tick_chunk_random(tickable_chunk.pos, tick_count) {
+                        continue;
+                    }
                     if let Some(chunk) = tickable_chunk.holder.try_full_chunk() {
-                        // Precipitation samples the column height, independently
-                        // of whether any section contains random-ticking blocks.
-                        // Use same LCG for determinism (previously used thread RNG, making
-                        // cactus placement flaky). Vanilla uses Level.random.nextInt(48).
-                        for _ in 0..random_tick_speed {
-                            let (check, _, _) = random_positions.next_local();
-                            if check % 48 == 0 {
-                                let (x, _, z) = random_positions.next_local();
-                                let pos = tickable_chunk.pos;
-                                world.tick_precipitation_column(
-                                    pos.0.x * 16 + x as i32,
-                                    pos.0.y * 16 + z as i32,
-                                );
+                        // Precipitation samples the column height once per chunk with
+                        // vanilla's 1/48 chance (`Level.random.nextInt(48) == 0`),
+                        // independently of `random_tick_speed` and section block bits.
+                        if can_have_weather && Self::next_weather_roll(&mut weather_state) {
+                            let p_start = profiler.as_ref().map(|_| Instant::now());
+                            let (x, _, z) = random_positions.next_local();
+                            let pos = tickable_chunk.pos;
+                            world.tick_precipitation_column(
+                                pos.0.x * 16 + x as i32,
+                                pos.0.y * 16 + z as i32,
+                            );
+                            if let Some(t0) = p_start {
+                                precip_dur += t0.elapsed();
+                                precip_calls += 1;
                             }
                         }
                         if !tickable_chunk.randomly_ticking_sections.is_empty() {
+                            let r_start = profiler.as_ref().map(|_| Instant::now());
                             chunk.tick_random_blocks(
                                 world,
                                 random_tick_speed,
                                 &mut random_positions,
                             );
+                            if let Some(t0) = r_start {
+                                random_dur += t0.elapsed();
+                                random_chunk_calls += 1;
+                            }
                         }
                     }
                 }
+                self.random_tick_lcg
+                    .store(random_positions.state(), Ordering::Relaxed);
+                self.weather_rng.store(weather_state, Ordering::Relaxed);
                 timings.tick_chunks += start.elapsed();
+                if let Some(prof) = profiler.as_deref() {
+                    if precip_calls > 0 {
+                        prof.record_world_span(
+                            MsptCategory::Chunk,
+                            world_tag,
+                            "chunk.precipitation",
+                            precip_dur,
+                            precip_calls,
+                            "steel-core/src/world/mod.rs (World::tick_precipitation_column)",
+                            "Short-circuit weather precipitation when not raining and biomes are warm.",
+                        );
+                    }
+                    if random_chunk_calls > 0 {
+                        prof.record_world_span(
+                            MsptCategory::Chunk,
+                            world_tag,
+                            "chunk.random_ticks",
+                            random_dur,
+                            random_chunk_calls,
+                            "steel-core/src/chunk/full_chunk/mod.rs (FullChunk::tick_random_blocks)",
+                            "Optimize random-tick block dispatch, section lock acquisition, and light checks.",
+                        );
+                    }
+                }
             }
             timings.lookup_cache.merge(lookup_cache_scope.finish());
         }
@@ -1002,6 +1301,17 @@ impl ChunkMap {
             let start = Instant::now();
             self.broadcast_changed_chunks();
             timings.broadcast_changes = start.elapsed();
+            if let Some(prof) = profiler.as_deref() {
+                prof.record_world_span(
+                    MsptCategory::Chunk,
+                    world_tag,
+                    "chunk.broadcast_changes",
+                    timings.broadcast_changes,
+                    1,
+                    "steel-core/src/chunk/chunk_map/mod.rs (ChunkMap::broadcast_changed_chunks)",
+                    "Avoid iterating clean chunks or re-encoding unchanged sections.",
+                );
+            }
         }
 
         {
@@ -1009,9 +1319,114 @@ impl ChunkMap {
             let start = Instant::now();
             self.process_unloads();
             timings.scheduling.process_unloads = start.elapsed();
+            if let Some(prof) = profiler.as_deref() {
+                prof.record_world_span(
+                    MsptCategory::Chunk,
+                    world_tag,
+                    "chunk.process_unloads",
+                    timings.scheduling.process_unloads,
+                    1,
+                    "steel-core/src/chunk/chunk_map/mod.rs (ChunkMap::process_unloads)",
+                    "Keep unload queue lock-free when empty.",
+                );
+            }
         }
 
         timings
+    }
+
+    fn record_scheduling_timings(
+        prof: &MsptProfiler,
+        world_tag: &Arc<str>,
+        scheduling: &ChunkMapSchedulingTimings,
+    ) {
+        let rows: [(&'static str, Duration, &'static str, &'static str); 9] = [
+            (
+                "chunk.ticket_updates",
+                scheduling.ticket_updates,
+                "steel-core/src/chunk/chunk_scheduler.rs (run_all_updates)",
+                "Skip full ticket propagation when no source ticket mutations occurred.",
+            ),
+            (
+                "chunk.block_entity_unloads",
+                scheduling.block_entity_unloads,
+                "steel-core/src/chunk/chunk_map/mod.rs (finish_block_entity_unloads)",
+                "Short-circuit when no chunk holders are pending unload.",
+            ),
+            (
+                "chunk.readiness_demotions",
+                scheduling.readiness_demotions,
+                "steel-core/src/chunk/chunk_map/mod.rs (run_chunk_source_updates)",
+                "Avoid full neighborhood scans when load_changes is empty.",
+            ),
+            (
+                "chunk.lifecycle_commit",
+                scheduling.lifecycle_commit,
+                "steel-core/src/chunk/chunk_map/mod.rs (run_chunk_source_updates)",
+                "Keep lifecycle commits batched only for changed chunks.",
+            ),
+            (
+                "chunk.readiness_reconcile",
+                scheduling.readiness_reconcile,
+                "steel-core/src/chunk/chunk_map/generation_readiness.rs",
+                "Optimize neighborhood readiness lookup and candidate deduplication.",
+            ),
+            (
+                "chunk.post_process_generation",
+                scheduling.post_process_generation,
+                "steel-core/src/chunk/chunk_map/generation_readiness.rs",
+                "Spread heavy post-processing spikes across ticks if max_ms spikes.",
+            ),
+            (
+                "chunk.ticking_snapshot_rebuild",
+                scheduling.ticking_snapshot_rebuild,
+                "steel-core/src/chunk/chunk_map/mod.rs (rebuild_ticking_snapshot)",
+                "Only rebuild ticking snapshot on actual membership changes.",
+            ),
+            (
+                "chunk.schedule_generation",
+                scheduling.schedule_generation,
+                "steel-core/src/chunk/chunk_map/mod.rs (schedule_generation)",
+                "Avoid scanning already-full holders when scheduling generation.",
+            ),
+            (
+                "chunk.run_generation",
+                scheduling.run_generation,
+                "steel-core/src/chunk/chunk_map/mod.rs (run_generation)",
+                "Avoid mutex contention on generation task queue.",
+            ),
+        ];
+        for (name, dur, loc, hint) in rows {
+            if !dur.is_zero() {
+                prof.record_world_span(MsptCategory::Chunk, world_tag, name, dur, 1, loc, hint);
+            }
+        }
+    }
+
+    fn ensure_random_tick_rng_seeded(&self, world_seed: i64) {
+        if self.random_tick_lcg_seeded.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.random_tick_lcg
+            .store(world_seed as i32, Ordering::Relaxed);
+        let mixed = (world_seed as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let initial_weather = mixed ^ 0xA076_1D64_78BD_642F;
+        self.weather_rng.store(
+            if initial_weather == 0 {
+                0x9E37_79B9_7F4A_7C15
+            } else {
+                initial_weather
+            },
+            Ordering::Relaxed,
+        );
+    }
+
+    const fn next_weather_roll(state: &mut u64) -> bool {
+        *state ^= *state >> 12;
+        *state ^= *state << 25;
+        *state ^= *state >> 27;
+        let roll = state.wrapping_mul(0x2545_F491_4F6C_DD1D);
+        (roll >> 32).is_multiple_of(48)
     }
 
     /// Runs the chunk-source phase outside a live game tick.
@@ -1190,15 +1605,44 @@ impl ChunkMap {
         {
             let _span = tracing::trace_span!("schedule_generation").entered();
             let start = Instant::now();
-            timings.scheduled_count = holders_to_schedule
-                .iter()
-                .filter(|(holder, level)| {
+            if holders_to_schedule.len() >= 2 {
+                let mut holder_cache = FxHashMap::with_capacity_and_hasher(
+                    holders_to_schedule.len().saturating_mul(2),
+                    FxBuildHasher,
+                );
+                for (holder, _) in &holders_to_schedule {
+                    holder_cache.insert(holder.get_pos(), Arc::clone(holder));
+                }
+                let mut newly_scheduled = Vec::with_capacity(holders_to_schedule.len());
+                for (holder, level) in &holders_to_schedule {
                     let Some(status) = generation_status(Some(*level)) else {
-                        return false;
+                        continue;
                     };
-                    holder.schedule_chunk_generation_task_b(status, self)
-                })
-                .count();
+                    holder.schedule_chunk_generation_task_batched(
+                        status,
+                        self,
+                        &mut holder_cache,
+                        &mut newly_scheduled,
+                    );
+                }
+                timings.scheduled_count = newly_scheduled.len();
+                if !newly_scheduled.is_empty() {
+                    let mut pending = self.pending_generation_tasks.lock();
+                    pending.extend(newly_scheduled);
+                    self.has_pending_generation_tasks
+                        .store(true, Ordering::Release);
+                }
+            } else {
+                timings.scheduled_count = holders_to_schedule
+                    .iter()
+                    .filter(|(holder, level)| {
+                        let Some(status) = generation_status(Some(*level)) else {
+                            return false;
+                        };
+                        holder.schedule_chunk_generation_task_b(status, self)
+                    })
+                    .count();
+            }
             timings.schedule_generation = start.elapsed();
         }
 
@@ -1368,7 +1812,18 @@ impl ChunkMap {
     }
 
     fn finish_block_entity_unloads(&self) {
-        let finalized = mem::take(&mut *self.finalized_block_entity_unloads.lock());
+        if !self
+            .has_finalized_block_entity_unloads
+            .load(Ordering::Acquire)
+        {
+            return;
+        }
+        let finalized = {
+            let mut guard = self.finalized_block_entity_unloads.lock();
+            self.has_finalized_block_entity_unloads
+                .store(false, Ordering::Release);
+            mem::take(&mut *guard)
+        };
         if finalized.is_empty() {
             return;
         }

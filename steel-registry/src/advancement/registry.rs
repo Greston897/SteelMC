@@ -20,6 +20,8 @@ pub struct AdvancementNode {
 pub type AdvancementNodeRef = &'static AdvancementNode;
 
 impl WriteTo for AdvancementNodeRef {
+    /// Serializes this node using MC 26.3's `PositionedAdvancement.STREAM_CODEC`:
+    /// `AdvancementHolder` followed by `x: f32` and `y: f32`.
     fn write(&self, writer: &mut impl Write) -> std::io::Result<()> {
         self.value.write(writer)?;
         self.x.write(writer)?;
@@ -292,5 +294,161 @@ impl AdvancementRegistry {
     pub fn remove_unloaded_advancement(&mut self, advancement: &Identifier) {
         self.unloaded_advancement
             .retain(|adv| adv.key() != advancement);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+    use std::io::Cursor;
+
+    use steel_utils::Identifier;
+    use steel_utils::codec::VarInt;
+    use steel_utils::serial::{PrefixedRead, ReadFrom, WriteTo};
+    use text_components::TextComponent;
+
+    use crate::advancement::display::{AdvancementType, DisplayInfo};
+    use crate::advancement::{Advancement, AdvancementRequirement};
+    use crate::{ItemStackTemplate, REGISTRY, init_vanilla_registry, vanilla_items};
+
+    fn decode_vanilla_26_3_advancement_holder(
+        cursor: &mut Cursor<&[u8]>,
+    ) -> (Identifier, bool, bool) {
+        let id = Identifier::read(cursor).expect("advancement id decodes");
+        let _parent = Option::<Identifier>::read(cursor).expect("parent decodes");
+        let has_display = bool::read(cursor).expect("display presence flag decodes");
+        if has_display {
+            let _title = TextComponent::read(cursor).expect("title decodes");
+            let _description = TextComponent::read(cursor).expect("description decodes");
+            let _icon = ItemStackTemplate::read(cursor).expect("icon decodes");
+            let _frame = VarInt::read(cursor).expect("frame decodes");
+            let flags = i32::read(cursor).expect("flags decode");
+            if (flags & 1) != 0 {
+                let _bg = Identifier::read(cursor).expect("background decodes");
+            }
+        }
+        let req_groups = usize::try_from(VarInt::read(cursor).expect("req group len").0)
+            .expect("non-negative requirement groups");
+        for _ in 0..req_groups {
+            let req_len = usize::try_from(VarInt::read(cursor).expect("req len").0)
+                .expect("non-negative requirements");
+            for _ in 0..req_len {
+                let _criterion =
+                    String::read_prefixed::<VarInt>(cursor).expect("criterion string decodes");
+            }
+        }
+        let telemetry = bool::read(cursor).expect("telemetry bool decodes");
+        (id, has_display, telemetry)
+    }
+
+    fn decode_vanilla_26_3_positioned_advancement(
+        bytes: &[u8],
+    ) -> (Identifier, bool, bool, f32, f32) {
+        let mut cursor = Cursor::new(bytes);
+        let (id, has_display, telemetry) = decode_vanilla_26_3_advancement_holder(&mut cursor);
+        let x = f32::read(&mut cursor).expect("positioned x coordinate decodes after holder");
+        let y = f32::read(&mut cursor).expect("positioned y coordinate decodes after holder");
+        assert_eq!(
+            cursor.position(),
+            bytes.len() as u64,
+            "no trailing bytes after PositionedAdvancement for {id}"
+        );
+        (id, has_display, telemetry, x, y)
+    }
+
+    #[test]
+    fn advancement_holder_encodes_display_without_xy_in_26_3() {
+        init_vanilla_registry();
+
+        let adv = Advancement {
+            key: Identifier::vanilla_static("story/test_display"),
+            parent: Some(Identifier::vanilla_static("story/root")),
+            display: Some(DisplayInfo {
+                title: TextComponent::plain("Title"),
+                description: TextComponent::plain("Desc"),
+                icon: ItemStackTemplate::new(&vanilla_items::DIAMOND),
+                background: Some(Identifier::vanilla_static(
+                    "gui/advancements/backgrounds/stone",
+                )),
+                frame_type: AdvancementType::Challenge,
+                show_toast: true,
+                announce_chat: true,
+                hidden: false,
+            }),
+            requirements: AdvancementRequirement {
+                requirements: vec![vec![Cow::Borrowed("has_diamond")]],
+            },
+            send_telemetry_event: true,
+            ..Advancement::default()
+        };
+
+        let mut encoded = Vec::new();
+        adv.write(&mut encoded)
+            .expect("advancement with display encodes");
+
+        let mut cursor = Cursor::new(encoded.as_slice());
+        let (id, has_display, telemetry) = decode_vanilla_26_3_advancement_holder(&mut cursor);
+        assert_eq!(cursor.position(), encoded.len() as u64);
+        assert_eq!(id, adv.key);
+        assert!(has_display);
+        assert!(telemetry);
+    }
+
+    #[test]
+    fn advancement_holder_encodes_without_display_in_26_3() {
+        init_vanilla_registry();
+
+        let adv = Advancement {
+            key: Identifier::vanilla_static("recipes/test_hidden"),
+            parent: None,
+            display: None,
+            requirements: AdvancementRequirement {
+                requirements: vec![vec![Cow::Borrowed("has_item")]],
+            },
+            send_telemetry_event: false,
+            ..Advancement::default()
+        };
+
+        let mut encoded = Vec::new();
+        adv.write(&mut encoded)
+            .expect("displayless advancement encodes");
+
+        let mut cursor = Cursor::new(encoded.as_slice());
+        let (id, has_display, telemetry) = decode_vanilla_26_3_advancement_holder(&mut cursor);
+        assert_eq!(cursor.position(), encoded.len() as u64);
+        assert_eq!(id, adv.key);
+        assert!(!has_display);
+        assert!(!telemetry);
+    }
+
+    #[test]
+    fn all_vanilla_advancement_nodes_encode_as_26_3_positioned_advancements() {
+        init_vanilla_registry();
+
+        let mut checked_with_display = 0usize;
+        let mut checked_without_display = 0usize;
+        let mut checked_end_root = false;
+        for (_, node) in REGISTRY.advancements.iter() {
+            let mut encoded = Vec::new();
+            node.write(&mut encoded)
+                .expect("vanilla advancement node encodes");
+            let (id, has_display, _, x, y) = decode_vanilla_26_3_positioned_advancement(&encoded);
+            let (expected_x, expected_y) = node.get_location();
+            assert_eq!(&id, node.value().key());
+            assert_eq!(has_display, node.has_display());
+            assert_eq!(x.to_bits(), expected_x.to_bits());
+            assert_eq!(y.to_bits(), expected_y.to_bits());
+            if id == Identifier::vanilla_static("end/root") {
+                checked_end_root = true;
+            }
+            if node.has_display() {
+                checked_with_display += 1;
+            } else {
+                checked_without_display += 1;
+            }
+        }
+        assert!(checked_end_root, "end/root must decode cleanly in 26.3");
+        assert!(checked_with_display > 0);
+        assert!(checked_without_display > 0);
     }
 }

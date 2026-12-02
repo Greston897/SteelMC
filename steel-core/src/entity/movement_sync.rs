@@ -576,6 +576,23 @@ impl ServerEntityMovementSyncState {
         }
     }
 
+    /// Selects packets for a vanilla `ServerEntity.sendChanges` movement pass,
+    /// building the movement snapshot only when this tick needs to run sync logic.
+    #[must_use]
+    pub fn record_send_changes_lazy(
+        &mut self,
+        needs_velocity_sync: bool,
+        has_dirty_entity_data: bool,
+        build_update: impl FnOnce() -> ServerEntityMovementSyncUpdate,
+    ) -> ServerEntityMovementSyncResult {
+        if !self.should_process(needs_velocity_sync, has_dirty_entity_data) {
+            self.tick_count = self.tick_count.wrapping_add(1);
+            return ServerEntityMovementSyncResult::default();
+        }
+
+        self.record_send_changes(build_update())
+    }
+
     /// Selects packets for a vanilla `ServerEntity.sendChanges` movement pass.
     #[must_use]
     pub fn record_send_changes(

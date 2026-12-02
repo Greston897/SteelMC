@@ -173,6 +173,85 @@ enum DecodedPlayPacket {
 }
 
 impl ScheduledPlayPacket {
+    /// Returns the static profiler label for this inbound play packet.
+    pub(crate) const fn profiler_name(&self) -> &'static str {
+        match self.0 {
+            ScheduledPlayPacketKind::AcceptTeleportation(_) => "packet:accept_teleportation",
+            ScheduledPlayPacketKind::Attack(_) => "packet:attack",
+            ScheduledPlayPacketKind::Interact(_) => "packet:interact",
+            ScheduledPlayPacketKind::CustomPayload(_) => "packet:custom_payload",
+            ScheduledPlayPacketKind::Chat(_) => "packet:chat",
+            ScheduledPlayPacketKind::ChatAck(_) => "packet:chat_ack",
+            ScheduledPlayPacketKind::ChatSessionUpdate(_) => "packet:chat_session_update",
+            ScheduledPlayPacketKind::ClientInformation(_) => "packet:client_information",
+            ScheduledPlayPacketKind::ClientTickEnd => "packet:client_tick_end",
+            ScheduledPlayPacketKind::MovePlayer(_) => "packet:move_player",
+            ScheduledPlayPacketKind::MoveVehicle(_) => "packet:move_vehicle",
+            ScheduledPlayPacketKind::PlayerLoaded => "packet:player_loaded",
+            ScheduledPlayPacketKind::ChatCommand(_) => "packet:chat_command",
+            ScheduledPlayPacketKind::CommandSuggestion(_) => "packet:command_suggestion",
+            ScheduledPlayPacketKind::ContainerButtonClick(_) => "packet:container_button_click",
+            ScheduledPlayPacketKind::ContainerClick(_) => "packet:container_click",
+            ScheduledPlayPacketKind::ContainerClose(_) => "packet:container_close",
+            ScheduledPlayPacketKind::ContainerSlotStateChanged(_) => {
+                "packet:container_slot_state_changed"
+            }
+            ScheduledPlayPacketKind::EditBook(_) => "packet:edit_book",
+            ScheduledPlayPacketKind::SetCreativeModeSlot(_) => "packet:set_creative_mode_slot",
+            ScheduledPlayPacketKind::PlayerInput(_) => "packet:player_input",
+            ScheduledPlayPacketKind::PaddleBoat(_) => "packet:paddle_boat",
+            ScheduledPlayPacketKind::PlayerCommand(_) => "packet:player_command",
+            ScheduledPlayPacketKind::PlayerAbilities(_) => "packet:player_abilities",
+            ScheduledPlayPacketKind::RenameItem(_) => "packet:rename_item",
+            ScheduledPlayPacketKind::UseItemOn(_) => "packet:use_item_on",
+            ScheduledPlayPacketKind::UseItem(_) => "packet:use_item",
+            ScheduledPlayPacketKind::SetBeacon(_) => "packet:set_beacon",
+            ScheduledPlayPacketKind::SetCarriedItem(_) => "packet:set_carried_item",
+            ScheduledPlayPacketKind::Punch(_) => "packet:punch",
+            ScheduledPlayPacketKind::PlayerAction(_) => "packet:player_action",
+            ScheduledPlayPacketKind::PickItemFromBlock(_) => "packet:pick_item_from_block",
+            ScheduledPlayPacketKind::SignUpdate(_) => "packet:sign_update",
+            ScheduledPlayPacketKind::SpectatorAction(_) => "packet:spectator_action",
+            ScheduledPlayPacketKind::ClientCommand(_) => "packet:client_command",
+            ScheduledPlayPacketKind::ChangeGameMode(_) => "packet:change_game_mode",
+            ScheduledPlayPacketKind::ChangeDifficulty(_) => "packet:change_difficulty",
+            ScheduledPlayPacketKind::UpdateSelectedTab(_) => "packet:update_selected_tab",
+            ScheduledPlayPacketKind::BlockEntityTagQuery(_) => "packet:block_entity_tag_query",
+            ScheduledPlayPacketKind::BundleItemSelected(_) => "packet:bundle_item_selected",
+            ScheduledPlayPacketKind::ChatCommandSigned(_) => "packet:chat_command_signed",
+            ScheduledPlayPacketKind::ConfigurationAcknowledged(_) => {
+                "packet:configuration_acknowledged"
+            }
+            ScheduledPlayPacketKind::CookieResponse(_) => "packet:cookie_response",
+            ScheduledPlayPacketKind::DebugSubscriptionRequest(_) => {
+                "packet:debug_subscription_request"
+            }
+            ScheduledPlayPacketKind::EntityTagQuery(_) => "packet:entity_tag_query",
+            ScheduledPlayPacketKind::JigsawGenerate(_) => "packet:jigsaw_generate",
+            ScheduledPlayPacketKind::LockDifficulty(_) => "packet:lock_difficulty",
+            ScheduledPlayPacketKind::PickItemFromEntity(_) => "packet:pick_item_from_entity",
+            ScheduledPlayPacketKind::PlaceRecipe(_) => "packet:place_recipe",
+            ScheduledPlayPacketKind::Pong(_) => "packet:pong",
+            ScheduledPlayPacketKind::RecipeBookChangeSettings(_) => {
+                "packet:recipe_book_change_settings"
+            }
+            ScheduledPlayPacketKind::RecipeBookSeenRecipe(_) => "packet:recipe_book_seen_recipe",
+            ScheduledPlayPacketKind::ResourcePack(_) => "packet:resource_pack",
+            ScheduledPlayPacketKind::SelectTrade(_) => "packet:select_trade",
+            ScheduledPlayPacketKind::SetCommandBlock(_) => "packet:set_command_block",
+            ScheduledPlayPacketKind::SetCommandMinecart(_) => "packet:set_command_minecart",
+            ScheduledPlayPacketKind::SetGameRule(_) => "packet:set_game_rule",
+            ScheduledPlayPacketKind::SetJigsawBlock(_) => "packet:set_jigsaw_block",
+            ScheduledPlayPacketKind::SetStructureBlock(_) => "packet:set_structure_block",
+            ScheduledPlayPacketKind::SetTestBlock(_) => "packet:set_test_block",
+            ScheduledPlayPacketKind::TeleportToEntity(_) => "packet:teleport_to_entity",
+            ScheduledPlayPacketKind::TestInstanceBlockAction(_) => {
+                "packet:test_instance_block_action"
+            }
+            ScheduledPlayPacketKind::CustomClickAction(_) => "packet:custom_click_action",
+        }
+    }
+
     /// Returns whether this packet acknowledges target-world synchronization.
     pub(crate) const fn is_domain_handshake_packet(&self) -> bool {
         matches!(
@@ -626,12 +705,15 @@ impl JavaConnection {
         }
     }
 
-    async fn write_packet_now(&self, packet: &EncodedPacket) -> Result<(), PacketError> {
+    async fn write_packet_batch(&self, packets: &[EncodedPacket]) -> Result<(), PacketError> {
         let mut network_writer = self.network_writer.lock().await;
         let Some(network_writer) = network_writer.as_mut() else {
             return Err(PacketError::ConnectionClosed);
         };
-        network_writer.write_packet(packet).await
+        for packet in packets {
+            network_writer.write_packet_buffered(packet).await?;
+        }
+        network_writer.flush().await
     }
 
     async fn finish_disconnect(&self, disconnect_packet: Option<EncodedPacket>) {
@@ -1185,6 +1267,12 @@ impl JavaConnection {
     /// Sends packets to the client.
     ///
     pub async fn sender(&self, mut sender_recv: UnboundedReceiver<OutboundPacket>) {
+        // Coalesce immediately available outbound packets into a single buffered
+        // flush so bursty game ticks (entity sync, block deltas, chunk batches)
+        // avoid one socket syscall and writer lock per packet.
+        const MAX_OUTBOUND_BATCH: usize = 64;
+        let mut batch = Vec::with_capacity(MAX_OUTBOUND_BATCH);
+
         let disconnect_packet = loop {
             select! {
                 biased;
@@ -1192,38 +1280,52 @@ impl JavaConnection {
                     break Self::take_queued_disconnect(&mut sender_recv);
                 }
                 outbound = sender_recv.recv() => {
-                    if let Some(outbound) = outbound {
-                        let (packet, close_after_write) = match outbound {
-                            OutboundPacket::Packet(packet) => (packet, false),
-                            OutboundPacket::Disconnect(packet) => (packet, true),
-                        };
+                    let Some(outbound) = outbound else {
+                        self.close();
+                        break None;
+                    };
 
-                        if close_after_write {
+                    let first_packet = match outbound {
+                        OutboundPacket::Packet(packet) => packet,
+                        OutboundPacket::Disconnect(packet) => {
                             self.close();
                             break Some(packet);
                         }
+                    };
 
-                        let write_result = self.write_packet_now(&packet);
-                        select! {
-                            biased;
-                            () = self.wait_for_close() => {
-                                break Self::take_queued_disconnect(&mut sender_recv);
-                            },
-                            result = write_result => {
-                                if let Err(err) = result {
-                                    log::warn!("Failed to send packet to client {}: {err}", self.id);
-                                    self.close();
-                                    break None;
-                                }
+                    batch.clear();
+                    batch.push(first_packet);
+                    let mut pending_disconnect = None;
+                    while batch.len() < MAX_OUTBOUND_BATCH {
+                        match sender_recv.try_recv() {
+                            Ok(OutboundPacket::Packet(next)) => batch.push(next),
+                            Ok(OutboundPacket::Disconnect(disconnect)) => {
+                                pending_disconnect = Some(disconnect);
+                                break;
+                            }
+                            Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
+                        }
+                    }
+
+                    let write_result = self.write_packet_batch(&batch);
+                    select! {
+                        biased;
+                        () = self.wait_for_close() => {
+                            break Self::take_queued_disconnect(&mut sender_recv)
+                                .or(pending_disconnect);
+                        },
+                        result = write_result => {
+                            if let Err(err) = result {
+                                log::warn!("Failed to send packet to client {}: {err}", self.id);
+                                self.close();
+                                break None;
                             }
                         }
-                    } else {
-                        //log::warn!(
-                        //    "Internal packet_sender_recv channel closed for client {}",
-                        //    self.id
-                        //);
+                    }
+
+                    if let Some(disconnect) = pending_disconnect {
                         self.close();
-                        break None;
+                        break Some(disconnect);
                     }
                 }
             }

@@ -59,14 +59,20 @@ impl RegionManager {
     pub fn get(&self, id: &str) -> Option<Region> { self.regions.read().get(id).cloned() }
     pub fn all(&self) -> Vec<Region> { self.regions.read().values().cloned().collect() }
     pub fn at(&self, world: &str, pos: BlockPos) -> Vec<Region> {
-        let r=self.regions.read();
-        let mut out: Vec<Region> = r.values().filter(|reg| reg.world==world && reg.contains(pos)).cloned().collect();
-        out.sort_by_key(|x| -x.priority);
+        let r = self.regions.read();
+        let mut out: Vec<Region> = r
+            .values()
+            .filter(|reg| reg.world == world && reg.contains(pos))
+            .cloned()
+            .collect();
+        out.sort_by_key(|x| std::cmp::Reverse(x.priority));
         out
     }
     pub fn can(&self, world: &str, pos: BlockPos, player: uuid::Uuid, flag: Flag) -> bool {
-        let regions=self.at(world, pos);
-        if regions.is_empty() { return true; }
+        let regions = self.at(world, pos);
+        if regions.is_empty() {
+            return true;
+        }
         for reg in regions {
             match reg.get_flag(flag) {
                 FlagState::Allow => return true,
@@ -76,11 +82,70 @@ impl RegionManager {
         }
         true
     }
-    pub fn can_build(&self, world: &str, pos: BlockPos, player: uuid::Uuid) -> bool { self.can(world, pos, player, Flag::Build) }
-    pub fn can_break(&self, world: &str, pos: BlockPos, player: uuid::Uuid) -> bool { self.can(world, pos, player, Flag::Break) }
+    pub fn can_build(&self, world: &str, pos: BlockPos, player: uuid::Uuid) -> bool {
+        self.can(world, pos, player, Flag::Build)
+    }
+    pub fn can_break(&self, world: &str, pos: BlockPos, player: uuid::Uuid) -> bool {
+        self.can(world, pos, player, Flag::Break)
+    }
     pub fn can_pvp(&self, world: &str, pos: BlockPos) -> bool {
-        let regions=self.at(world, pos);
-        for r in regions { if r.get_flag(Flag::Pvp)==FlagState::Deny { return false; } }
+        let regions = self.at(world, pos);
+        for reg in regions {
+            match reg.get_flag(Flag::Pvp) {
+                FlagState::Allow => return true,
+                FlagState::Deny => return false,
+                FlagState::None => continue,
+            }
+        }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn high_priority_pvp_arena_overrides_lower_priority_spawn_deny() {
+        let mgr = RegionManager::new();
+
+        let mut spawn = Region::new(
+            "spawn",
+            "world",
+            BlockPos::new(-50, 0, -50),
+            BlockPos::new(50, 255, 50),
+        );
+        spawn.priority = 0;
+        spawn.set_flag(Flag::Pvp, FlagState::Deny);
+        spawn.set_flag(Flag::Build, FlagState::Deny);
+        assert!(mgr.add(spawn));
+
+        let mut arena = Region::new(
+            "arena",
+            "world",
+            BlockPos::new(-10, 60, -10),
+            BlockPos::new(10, 80, 10),
+        );
+        arena.priority = 10;
+        arena.set_flag(Flag::Pvp, FlagState::Allow);
+        assert!(mgr.add(arena));
+
+        // Outside arena (still in spawn): PvP denied
+        assert!(!mgr.can_pvp("world", BlockPos::new(25, 64, 25)));
+        // Inside arena: higher priority Allow wins over spawn's Deny
+        assert!(mgr.can_pvp("world", BlockPos::new(0, 64, 0)));
+        // Build flag falls through arena (None) to spawn (Deny) for non-members
+        let stranger = uuid::Uuid::from_u128(1);
+        assert!(!mgr.can_build("world", BlockPos::new(0, 64, 0), stranger));
+        // Extreme priority values do not overflow during sorting
+        let mut extreme = Region::new(
+            "deep",
+            "world",
+            BlockPos::new(-100, 0, -100),
+            BlockPos::new(100, 255, 100),
+        );
+        extreme.priority = i32::MIN;
+        assert!(mgr.add(extreme));
+        assert_eq!(mgr.at("world", BlockPos::new(0, 64, 0)).len(), 3);
     }
 }

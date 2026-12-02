@@ -7,7 +7,7 @@
 
 use std::sync::atomic::Ordering;
 
-use steel_protocol::packets::game::{BossBarColor, BossBarOverlay, CBossEvent};
+use steel_protocol::packets::game::{BossBarColor, BossBarOverlay, BossEventAction, CBossEvent};
 use steel_utils::TICKS_PER_SECOND;
 use text_components::format::Color;
 use text_components::{Modifier, TextComponent};
@@ -143,6 +143,13 @@ impl Server {
             if already_shown {
                 player.send_packet(CBossEvent::update_progress(TPS_BAR_UUID, progress));
                 player.send_packet(CBossEvent::update_name(TPS_BAR_UUID, text.clone()));
+                player.send_packet(CBossEvent {
+                    uuid: TPS_BAR_UUID,
+                    action: BossEventAction::UpdateStyle {
+                        color,
+                        overlay: BossBarOverlay::Progress,
+                    },
+                });
             } else {
                 player.send_packet(CBossEvent::add(
                     TPS_BAR_UUID,

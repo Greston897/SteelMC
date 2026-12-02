@@ -150,6 +150,8 @@ impl Ord for Advancement {
 }
 
 impl WriteTo for Advancement {
+    /// Serializes this advancement holder using MC 26.3's
+    /// `AdvancementHolder.STREAM_CODEC` wire layout.
     fn write(&self, writer: &mut impl Write) -> std::io::Result<()> {
         self.key.write(writer)?;
         self.parent.write(writer)?;

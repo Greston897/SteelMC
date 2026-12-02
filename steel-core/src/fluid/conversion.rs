@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use crate::behavior::FLUID_BEHAVIORS;
+use crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache;
 use crate::fluid::can_pass_through_wall;
 use crate::fluid::collision::{
     can_hold_fluid, can_hold_specific_fluid, can_pass_horizontally_internal,
@@ -25,6 +26,20 @@ pub fn get_new_liquid(
     fluid_id: FluidRef,
     drop_off: u8,
 ) -> FluidState {
+    let mut chunk_cache = LocalFullChunkHolderCache::new();
+    get_new_liquid_cached(world, pos, state, fluid_id, drop_off, &mut chunk_cache)
+}
+
+/// Calculates the new fluid state at a position using a caller-owned chunk holder cache.
+#[must_use]
+pub(crate) fn get_new_liquid_cached(
+    world: &Arc<World>,
+    pos: BlockPos,
+    state: BlockStateId,
+    fluid_id: FluidRef,
+    drop_off: u8,
+    chunk_cache: &mut LocalFullChunkHolderCache,
+) -> FluidState {
     let behavior = FLUID_BEHAVIORS.get_behavior(fluid_id);
     let mut max_incoming_amount = 0u8;
     let mut source_count = 0u8;
@@ -36,7 +51,8 @@ pub fn get_new_liquid(
         Direction::West,
     ] {
         let neighbor_pos = direction.relative(pos);
-        let neighbor_state = world.get_block_state(neighbor_pos);
+        let neighbor_state =
+            world.get_block_state_with_local_holder_cache(neighbor_pos, chunk_cache);
         let neighbor_fluid = neighbor_state.get_fluid_state();
 
         if !behavior.is_same(neighbor_fluid.fluid_id) {
@@ -60,7 +76,7 @@ pub fn get_new_liquid(
     // encapsulates the game rule check (WATER/LAVA_SOURCE_CONVERSION).
     if source_count >= 2 && behavior.can_convert_to_source(world) {
         let below_pos = pos.below();
-        let below_state = world.get_block_state(below_pos);
+        let below_state = world.get_block_state_with_local_holder_cache(below_pos, chunk_cache);
         let below_fluid = below_state.get_fluid_state();
         if below_state.is_solid()
             || (behavior.is_same(below_fluid.fluid_id) && below_fluid.is_source())
@@ -71,7 +87,7 @@ pub fn get_new_liquid(
 
     // Check above for falling fluid
     let above_pos = pos.above();
-    let above_state = world.get_block_state(above_pos);
+    let above_state = world.get_block_state_with_local_holder_cache(above_pos, chunk_cache);
     let above_fluid = above_state.get_fluid_state();
     if behavior.is_same(above_fluid.fluid_id)
         && can_pass_through_wall(world, pos, state, above_pos, above_state, Direction::Up)
@@ -81,6 +97,82 @@ pub fn get_new_liquid(
 
     if max_incoming_amount > 0 {
         FluidState::flowing(fluid_id.flowing_variant(), max_incoming_amount, false)
+    } else {
+        FluidState::EMPTY
+    }
+}
+
+/// Calculates the new fluid state at a horizontal neighbor inside a `SpreadContext`,
+/// reusing both the horizontal state grid and the local chunk holder cache.
+#[must_use]
+fn get_new_liquid_in_context(
+    ctx: &mut SpreadContext<'_>,
+    pos: BlockPos,
+    state: BlockStateId,
+    drop_off: u8,
+) -> FluidState {
+    let fluid_id = ctx.fluid_id();
+    let flowing_fluid = ctx.flowing_fluid();
+    let behavior = FLUID_BEHAVIORS.get_behavior(fluid_id);
+    let mut max_incoming_amount = 0u8;
+    let mut source_count = 0u8;
+
+    for direction in [
+        Direction::North,
+        Direction::South,
+        Direction::East,
+        Direction::West,
+    ] {
+        let neighbor_pos = direction.relative(pos);
+        let neighbor_state = ctx.get_block_state(neighbor_pos);
+        let neighbor_fluid = neighbor_state.get_fluid_state();
+
+        if !behavior.is_same(neighbor_fluid.fluid_id) {
+            continue;
+        }
+
+        if !ctx.can_pass_through_wall(pos, state, neighbor_pos, neighbor_state, direction) {
+            continue;
+        }
+
+        if neighbor_fluid.is_source() {
+            source_count += 1;
+            max_incoming_amount = max_incoming_amount.max(8u8.saturating_sub(drop_off));
+        } else {
+            max_incoming_amount =
+                max_incoming_amount.max(neighbor_fluid.amount.saturating_sub(drop_off));
+        }
+    }
+
+    if source_count >= 2 && behavior.can_convert_to_source(ctx.world()) {
+        let below_pos = pos.below();
+        let below_state = ctx.get_block_state_vertical(below_pos);
+        let below_fluid = below_state.get_fluid_state();
+        if below_state.is_solid()
+            || (behavior.is_same(below_fluid.fluid_id) && below_fluid.is_source())
+        {
+            return FluidState::source(fluid_id.source_variant());
+        }
+    }
+
+    let above_pos = pos.above();
+    let above_state = ctx.get_block_state_vertical(above_pos);
+    let above_fluid = above_state.get_fluid_state();
+    if behavior.is_same(above_fluid.fluid_id)
+        && can_pass_through_wall(
+            ctx.world(),
+            pos,
+            state,
+            above_pos,
+            above_state,
+            Direction::Up,
+        )
+    {
+        return FluidState::flowing(flowing_fluid, 8, true);
+    }
+
+    if max_incoming_amount > 0 {
+        FluidState::flowing(flowing_fluid, max_incoming_amount, false)
     } else {
         FluidState::EMPTY
     }
@@ -99,6 +191,27 @@ pub fn is_hole(
     bottom_state: BlockStateId,
     fluid_id: FluidRef,
 ) -> bool {
+    is_hole_with_flowing(
+        world,
+        top_pos,
+        top_state,
+        bottom_pos,
+        bottom_state,
+        fluid_id,
+        fluid_id.flowing_variant(),
+    )
+}
+
+#[must_use]
+pub(super) fn is_hole_with_flowing(
+    world: &Arc<World>,
+    top_pos: BlockPos,
+    top_state: BlockStateId,
+    bottom_pos: BlockPos,
+    bottom_state: BlockStateId,
+    fluid_id: FluidRef,
+    flowing_fluid: FluidRef,
+) -> bool {
     if !world.is_in_valid_bounds(bottom_pos) {
         return false;
     }
@@ -114,13 +227,19 @@ pub fn is_hole(
         return false;
     }
 
-    can_flow_down_into(bottom_state, bottom_state.get_fluid_state(), fluid_id)
+    can_flow_down_into(
+        bottom_state,
+        bottom_state.get_fluid_state(),
+        fluid_id,
+        flowing_fluid,
+    )
 }
 
 fn can_flow_down_into(
-    below_state: steel_utils::BlockStateId,
+    below_state: BlockStateId,
     below_fluid: FluidState,
     fluid_id: FluidRef,
+    flowing_fluid: FluidRef,
 ) -> bool {
     // Vanilla: bottomState.getFluidState().getType().isSame(this)
     //     ? true
@@ -132,24 +251,26 @@ fn can_flow_down_into(
         return true;
     }
 
-    can_hold_fluid(below_state, fluid_id.flowing_variant())
+    can_hold_fluid(below_state, flowing_fluid)
 }
 
-/// Computes slope distance using DFS search.
+/// Computes slope distance using branch-and-bound DFS search.
 ///
 /// Vanilla equivalent: `FlowingFluid.getSlopeDistance()`.
 /// Uses `canPassThrough` = `canMaybePassThrough` + `canHoldSpecificFluid`.
 #[must_use]
 fn get_slope_distance(
-    ctx: &mut SpreadContext,
+    ctx: &mut SpreadContext<'_>,
     pos: BlockPos,
     state: BlockStateId,
     depth: u8,
     from_direction: Option<Direction>,
-    fluid_id: FluidRef,
     max_depth: u8,
 ) -> u16 {
+    let fluid_id = ctx.fluid_id();
+    let flowing_fluid = ctx.flowing_fluid();
     let mut min_distance: u16 = 1000;
+    let mut search_limit = max_depth;
 
     // Check all horizontal directions except the one we came from
     for direction in [
@@ -173,33 +294,37 @@ fn get_slope_distance(
             continue;
         }
 
-        if !can_pass_through_wall(ctx.world(), pos, state, neighbor, neighbor_state, direction) {
+        if !ctx.can_pass_through_wall(pos, state, neighbor, neighbor_state, direction) {
             continue;
         }
 
         // canHoldSpecificFluid check (part of vanilla's canPassThrough).
         // getSlopeDistance passes getFlowing() to canPassThrough.
-        if !can_hold_specific_fluid(neighbor_state, fluid_id.flowing_variant()) {
+        if !can_hold_specific_fluid(neighbor_state, flowing_fluid) {
             continue;
         }
 
-        if ctx.is_hole(neighbor, fluid_id) {
+        if ctx.is_hole(neighbor) {
             return u16::from(depth); // Found a hole at this depth
         }
 
-        // If we haven't reached max depth, continue searching
-        if depth < max_depth {
+        // If we haven't reached the pruned depth limit, continue searching.
+        if depth < search_limit {
             let distance = get_slope_distance(
                 ctx,
                 neighbor,
                 neighbor_state,
                 depth + 1,
                 Some(direction),
-                fluid_id,
-                max_depth,
+                search_limit,
             );
             if distance < min_distance {
                 min_distance = distance;
+                // Only strictly smaller distances can beat `min_distance` on sibling branches.
+                let tightened = distance.saturating_sub(1).min(u16::from(u8::MAX)) as u8;
+                if tightened < search_limit {
+                    search_limit = tightened;
+                }
             }
         }
     }
@@ -224,11 +349,30 @@ pub fn get_spread(
     drop_off: u8,
     slope_find_distance: u8,
 ) -> Vec<(Direction, FluidState)> {
-    let mut candidates: Vec<(Direction, FluidState, FluidState, u16)> = Vec::new();
-    // Lazily initialized on first use, matching vanilla's SpreadContext init.
-    // Shared across all directions so cached block states and hole checks are
-    // reused, matching vanilla's single-context-per-getSpread() behavior.
-    let mut ctx: Option<SpreadContext<'_>> = None;
+    let (spreads, spread_count) =
+        get_spread_inline(world, pos, state, fluid_id, drop_off, slope_find_distance);
+    spreads.into_iter().take(spread_count).flatten().collect()
+}
+
+/// Computes fluid spread targets into a fixed-size stack buffer for the scheduled-tick hot path.
+/// There can be at most one target per horizontal direction, so this avoids a heap allocation
+/// for every flowing fluid tick while preserving the public `Vec`-based API above.
+#[must_use]
+pub(crate) fn get_spread_inline(
+    world: &Arc<World>,
+    pos: BlockPos,
+    state: BlockStateId,
+    fluid_id: FluidRef,
+    drop_off: u8,
+    slope_find_distance: u8,
+) -> ([Option<(Direction, FluidState)>; 4], usize) {
+    let flowing_fluid = fluid_id.flowing_variant();
+    let mut ctx = SpreadContext::new(world, pos, fluid_id, flowing_fluid);
+    ctx.cache_block_state(pos, state);
+
+    let mut candidates: [Option<(Direction, FluidState, FluidState, u16)>; 4] = [None; 4];
+    let mut candidate_count = 0usize;
+    let mut min_distance: u16 = 1000;
 
     for direction in [
         Direction::North,
@@ -237,22 +381,19 @@ pub fn get_spread(
         Direction::West,
     ] {
         let neighbor = direction.relative(pos);
-        let neighbor_state = match &mut ctx {
-            Some(ctx) => ctx.get_block_state(neighbor),
-            None => world.get_block_state(neighbor),
-        };
+        let neighbor_state = ctx.get_block_state(neighbor);
         let neighbor_fluid = neighbor_state.get_fluid_state();
 
         // Vanilla: canMaybePassThrough (source check + canHoldAnyFluid + wall check)
         if !can_pass_horizontally_internal(neighbor_state, fluid_id) {
             continue;
         }
-        if !can_pass_through_wall(world, pos, state, neighbor, neighbor_state, direction) {
+        if !ctx.can_pass_through_wall(pos, state, neighbor, neighbor_state, direction) {
             continue;
         }
 
         // Calculate what fluid should exist at the neighbor position.
-        let new_fluid = get_new_liquid(world, neighbor, neighbor_state, fluid_id, drop_off);
+        let new_fluid = get_new_liquid_in_context(&mut ctx, neighbor, neighbor_state, drop_off);
 
         // Vanilla: canHoldSpecificFluid check after getNewLiquid.
         if !can_hold_specific_fluid(neighbor_state, new_fluid.fluid_id) {
@@ -275,61 +416,64 @@ pub fn get_spread(
             continue;
         }
 
-        // Calculate slope distance.
-        let ctx = ctx.get_or_insert_with(|| SpreadContext::new(world, pos));
-        ctx.cache_block_state(neighbor, neighbor_state);
-        let distance = if ctx.is_hole(neighbor, fluid_id) {
+        // Calculate slope distance, bounded by the shortest distance found so far
+        // (ties remain eligible, strictly larger distances cannot win).
+        let distance = if ctx.is_hole(neighbor) {
             0
-        } else if slope_find_distance > 0 {
-            get_slope_distance(
-                ctx,
-                neighbor,
-                neighbor_state,
-                1,
-                Some(direction),
-                fluid_id,
-                slope_find_distance,
-            )
         } else {
-            1000
+            let search_limit = slope_find_distance.min(min_distance.min(u16::from(u8::MAX)) as u8);
+            if search_limit > 0 {
+                get_slope_distance(
+                    &mut ctx,
+                    neighbor,
+                    neighbor_state,
+                    1,
+                    Some(direction),
+                    search_limit,
+                )
+            } else {
+                1000
+            }
         };
 
-        // Vanilla inline: if (distance < lowest) result.clear(); if (distance <= lowest) ...
-        candidates.push((direction, new_fluid, neighbor_fluid, distance));
+        if distance < min_distance {
+            min_distance = distance;
+        }
+        if distance <= min_distance {
+            candidates[candidate_count] = Some((direction, new_fluid, neighbor_fluid, distance));
+            candidate_count += 1;
+        }
     }
 
-    if candidates.is_empty() {
-        return Vec::new();
+    if candidate_count == 0 {
+        return ([None; 4], 0);
     }
-
-    // Find the minimum slope distance
-    let min_distance = candidates
-        .iter()
-        .map(|(_, _, _, distance)| *distance)
-        .min()
-        .unwrap_or(1000);
 
     // Return only directions with the minimum distance AND where the existing
-    // fluid at the target allows replacement.
-    candidates
-        .into_iter()
-        .filter(|(direction, new_fluid, existing_fluid, distance)| {
-            if *distance != min_distance {
-                return false;
-            }
-            let neighbor = direction.relative(pos);
-
-            let existing_behavior = FLUID_BEHAVIORS.get_behavior(existing_fluid.fluid_id);
-            existing_behavior.can_be_replaced_with(
-                *existing_fluid,
-                world,
-                neighbor,
-                new_fluid.fluid_id,
-                *direction,
-            )
-        })
-        .map(|(direction, fluid, _, _)| (direction, fluid))
-        .collect()
+    // fluid at the target allows replacement. The stack buffer is bounded by the
+    // four horizontal directions, avoiding a Vec allocation in scheduled ticks.
+    let mut result = [None; 4];
+    let mut result_count = 0;
+    for (direction, new_fluid, existing_fluid, distance) in
+        candidates[..candidate_count].iter().flatten()
+    {
+        if *distance != min_distance {
+            continue;
+        }
+        let neighbor = direction.relative(pos);
+        let existing_behavior = FLUID_BEHAVIORS.get_behavior(existing_fluid.fluid_id);
+        if existing_behavior.can_be_replaced_with(
+            *existing_fluid,
+            world,
+            neighbor,
+            new_fluid.fluid_id,
+            *direction,
+        ) {
+            result[result_count] = Some((*direction, *new_fluid));
+            result_count += 1;
+        }
+    }
+    (result, result_count)
 }
 
 #[cfg(test)]
@@ -355,7 +499,8 @@ mod tests {
         assert!(!can_flow_down_into(
             dry_waterloggable,
             FluidState::EMPTY,
-            &vanilla_fluids::WATER
+            &vanilla_fluids::WATER,
+            &vanilla_fluids::FLOWING_WATER,
         ));
     }
 
@@ -371,7 +516,8 @@ mod tests {
         assert!(can_flow_down_into(
             flowing_water,
             flowing_water.get_fluid_state(),
-            &vanilla_fluids::WATER
+            &vanilla_fluids::WATER,
+            &vanilla_fluids::FLOWING_WATER,
         ));
     }
 

@@ -6,6 +6,7 @@ use std::{
     hash::Hash,
     mem,
     sync::Arc,
+    time::Instant,
 };
 
 use crate::{
@@ -23,6 +24,7 @@ use tokio::sync::Notify;
 use tokio::task::yield_now;
 
 use super::Server;
+use super::mspt_profiler::MsptCategory;
 
 // Per-session count limits bound tick-drain work; byte limits bound retained decoded payloads.
 //
@@ -136,7 +138,22 @@ impl PacketProcessor {
                 continue;
             }
 
-            pending.packet.handle(player, server);
+            if server.mspt_profiler.is_enabled() {
+                let packet_name = pending.packet.profiler_name();
+                let start = Instant::now();
+                pending.packet.handle(player, server);
+                server.mspt_profiler.record_span(
+                    MsptCategory::Packet,
+                    "server",
+                    packet_name,
+                    start.elapsed(),
+                    1,
+                    "steel-core/src/player/connection/java.rs (ScheduledPlayPacket::handle)",
+                    "Optimize hot inbound packet handler or reduce lock contention during packet drain.",
+                );
+            } else {
+                pending.packet.handle(player, server);
+            }
         }
     }
 
@@ -454,14 +471,16 @@ where
     fn begin_tick_drain(&self) -> Option<(u64, bool)> {
         let mut state = self.state.lock();
         let before_sequence = match state.phase {
-            PacketPhase::Stopped => None,
-            PacketPhase::Draining(before_sequence) => Some(before_sequence),
-            PacketPhase::Closed | PacketPhase::Open => {
-                let before_sequence = state.next_sequence;
-                state.phase = PacketPhase::Draining(before_sequence);
-                Some(before_sequence)
-            }
-        }?;
+            PacketPhase::Stopped => return None,
+            PacketPhase::Draining(before_sequence) => before_sequence,
+            PacketPhase::Closed | PacketPhase::Open => state.next_sequence,
+        };
+        let next_ready = Self::next_ready_sequence(&state);
+        if state.active == 0 && next_ready.is_none_or(|sequence| sequence >= before_sequence) {
+            state.phase = PacketPhase::Closed;
+            return None;
+        }
+        state.phase = PacketPhase::Draining(before_sequence);
         let should_wake = Self::select_next(&state, Some(before_sequence)).is_some();
         Some((before_sequence, should_wake))
     }

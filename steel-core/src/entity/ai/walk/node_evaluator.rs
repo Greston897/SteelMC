@@ -4,6 +4,8 @@ use super::*;
 pub struct WalkNodeEvaluator {
     settings: MobPathSettings,
     nodes: NodeStore,
+    mob_path_type_cache: FxHashMap<i64, PathType>,
+    floor_level_cache: FxHashMap<i64, f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -69,7 +71,18 @@ impl WalkNodeEvaluator {
         Self {
             settings,
             nodes: NodeStore::new(),
+            mob_path_type_cache: FxHashMap::default(),
+            floor_level_cache: FxHashMap::default(),
         }
+    }
+
+    /// Replaces the active mob settings and clears per-search caches while keeping
+    /// allocated node and cache buffers reusable across path searches.
+    pub fn reset_for_settings(&mut self, settings: MobPathSettings) {
+        self.settings = settings;
+        self.nodes.clear();
+        self.mob_path_type_cache.clear();
+        self.floor_level_cache.clear();
     }
 
     #[must_use]
@@ -79,6 +92,8 @@ impl WalkNodeEvaluator {
 
     pub fn clear_nodes(&mut self) {
         self.nodes.clear();
+        self.mob_path_type_cache.clear();
+        self.floor_level_cache.clear();
     }
 
     #[must_use]
@@ -96,6 +111,8 @@ impl WalkNodeEvaluator {
 
     pub(crate) fn reset_search_state(&mut self) {
         self.nodes.reset_search_state();
+        self.mob_path_type_cache.clear();
+        self.floor_level_cache.clear();
     }
 
     #[must_use]
@@ -169,8 +186,8 @@ impl WalkNodeEvaluator {
         let pos_cost_malus = pos.cost_malus;
         let pos_block = BlockPos::new(pos_x, pos_y, pos_z);
 
-        let path_type_above = self.get_path_type_of_mob(context, pos_x, pos_y + 1, pos_z);
-        let current_path_type = self.get_path_type_of_mob(context, pos_x, pos_y, pos_z);
+        let path_type_above = self.get_cached_path_type_of_mob(context, pos_x, pos_y + 1, pos_z);
+        let current_path_type = self.get_cached_path_type_of_mob(context, pos_x, pos_y, pos_z);
         let jump_size = if self.settings.pathfinding_malus(path_type_above) >= 0.0
             && current_path_type != PathType::StickyHoney
         {
@@ -178,7 +195,7 @@ impl WalkNodeEvaluator {
         } else {
             0
         };
-        let pos_height = self.get_floor_level(context, pos_block);
+        let pos_height = self.get_cached_floor_level(context, pos_block);
 
         let mut neighbors = WalkNeighbors::new();
         let mut reusable_neighbors = [None; 4];
@@ -250,10 +267,39 @@ impl WalkNodeEvaluator {
         Self::floor_level(context.level(), pos)
     }
 
+    fn get_cached_floor_level(&mut self, context: &PathfindingContext<'_>, pos: BlockPos) -> f64 {
+        let key = PackedBlockPos::from(pos).as_raw();
+        if let Some(&cached) = self.floor_level_cache.get(&key) {
+            return cached;
+        }
+        let computed = self.get_floor_level(context, pos);
+        self.floor_level_cache.insert(key, computed);
+        computed
+    }
+
+    fn get_cached_path_type_of_mob(
+        &mut self,
+        context: &mut PathfindingContext<'_>,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> PathType {
+        let key = PackedBlockPos::from(BlockPos::new(x, y, z)).as_raw();
+        if let Some(&cached) = self.mob_path_type_cache.get(&key) {
+            return cached;
+        }
+        let computed = self.get_path_type_of_mob(context, x, y, z);
+        self.mob_path_type_cache.insert(key, computed);
+        computed
+    }
+
     #[must_use]
     pub fn floor_level(level: &dyn LevelReader, pos: BlockPos) -> f64 {
         let target = pos.offset(0, -1, 0);
         let state = level.get_block_state(target);
+        if let Some(offset) = WalkPathEvaluator::floor_height_offset_for_state(state) {
+            return f64::from(target.y()) + offset;
+        }
         let behavior = BLOCK_BEHAVIORS.get_behavior(state.get_block());
         let shape =
             behavior.get_collision_shape(state, level, target, BlockCollisionContext::empty());
@@ -332,12 +378,12 @@ impl WalkNodeEvaluator {
         let x = request.pos.x();
         let y = request.pos.y();
         let z = request.pos.z();
-        let max_y_target = self.get_floor_level(context, request.pos);
+        let max_y_target = self.get_cached_floor_level(context, request.pos);
         if max_y_target - request.node_height > self.mob_jump_height() {
             return None;
         }
 
-        let path_type = self.get_path_type_of_mob(context, x, y, z);
+        let path_type = self.get_cached_path_type_of_mob(context, x, y, z);
         let path_cost = self.settings.pathfinding_malus(path_type);
         let mut best = if path_cost >= 0.0 {
             Some(self.get_node_and_update_cost_to_max(x, y, z, path_type, path_cost))
@@ -462,7 +508,7 @@ impl WalkNodeEvaluator {
     }
 
     fn first_startable_corner(
-        &self,
+        &mut self,
         context: &mut PathfindingContext<'_>,
         start_y: i32,
     ) -> Option<BlockPos> {
@@ -494,7 +540,7 @@ impl WalkNodeEvaluator {
     }
 
     fn get_start_node(&mut self, context: &mut PathfindingContext<'_>, pos: BlockPos) -> i32 {
-        let path_type = self.get_path_type_of_mob(context, pos.x(), pos.y(), pos.z());
+        let path_type = self.get_cached_path_type_of_mob(context, pos.x(), pos.y(), pos.z());
         let cost_malus = self.settings.pathfinding_malus(path_type);
         let node = self.nodes.get_node(pos.x(), pos.y(), pos.z());
         node.path_type = path_type;
@@ -502,8 +548,8 @@ impl WalkNodeEvaluator {
         node.hash()
     }
 
-    fn can_start_at(&self, context: &mut PathfindingContext<'_>, pos: BlockPos) -> bool {
-        let path_type = self.get_path_type_of_mob(context, pos.x(), pos.y(), pos.z());
+    fn can_start_at(&mut self, context: &mut PathfindingContext<'_>, pos: BlockPos) -> bool {
+        let path_type = self.get_cached_path_type_of_mob(context, pos.x(), pos.y(), pos.z());
         path_type != PathType::Open && self.settings.pathfinding_malus(path_type) >= 0.0
     }
 
@@ -582,16 +628,17 @@ impl WalkNodeEvaluator {
         if node.path_type != PathType::Open && node.path_type != PathType::Walkable {
             return Some(node_above);
         }
+        let (node_x, node_y, node_z) = (node.x, node.y, node.z);
 
         let (step_x, _, step_z) = request.travel_direction.offset();
         let center_x = f64::from(x - step_x) + 0.5;
         let center_z = f64::from(z - step_z) + 0.5;
         let half_width = self.settings.bounding_box().width() / 2.0;
-        let min_y = self.get_floor_level(
+        let min_y = self.get_cached_floor_level(
             context,
             BlockPos::new(fast_floor(center_x), y + 1, fast_floor(center_z)),
         ) + 0.001;
-        let max_y = self.get_floor_level(context, BlockPos::new(node.x, node.y, node.z))
+        let max_y = self.get_cached_floor_level(context, BlockPos::new(node_x, node_y, node_z))
             + self.settings.bounding_box().height()
             - 0.002;
         let collision_box = WorldAabb::new(
@@ -621,7 +668,7 @@ impl WalkNodeEvaluator {
         y -= 1;
 
         while y > context.level().min_y() {
-            let path_type = self.get_path_type_of_mob(context, x, y, z);
+            let path_type = self.get_cached_path_type_of_mob(context, x, y, z);
             if path_type != PathType::Water {
                 return best;
             }
@@ -646,7 +693,7 @@ impl WalkNodeEvaluator {
                 return self.get_blocked_node(x, current_y, z);
             }
 
-            let path_type = self.get_path_type_of_mob(context, x, current_y, z);
+            let path_type = self.get_cached_path_type_of_mob(context, x, current_y, z);
             let path_cost = self.settings.pathfinding_malus(path_type);
             if path_type != PathType::Open {
                 if path_cost >= 0.0 {

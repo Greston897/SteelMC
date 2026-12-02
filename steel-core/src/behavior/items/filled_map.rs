@@ -8,6 +8,7 @@
 //! Not ported yet (see `STATE-26.3-RU.md`): crafting copies/zoom
 //! (`MapPostProcessingComponent`), banner markers and item-frame markers.
 
+use smallvec::SmallVec;
 use steel_macros::item_behavior;
 use steel_registry::blocks::block_state_ext::BlockStateExt;
 use steel_registry::data_components::components::{MapId, MapPostProcessing};
@@ -358,24 +359,26 @@ fn sample_pixel_in_chunk(
 /// Vanilla does this in `ServerPlayerEntity.playerTick` for every non-empty
 /// inventory slot, independently of the per-item color update.
 pub fn send_map_packets(player: &Player) {
-    let world = player.get_world();
-    let uuid = player.uuid();
-    let map_ids = {
+    let mut map_ids: SmallVec<[i32; 4]> = SmallVec::new();
+    {
         let inventory = player.inventory.lock();
-        let mut ids = Vec::new();
         for stack in inventory.get_items() {
+            if stack.is_empty() {
+                continue;
+            }
             if let Some(id) = FilledMapItem::map_id(stack)
-                && !ids.contains(&id)
+                && !map_ids.contains(&id)
             {
-                ids.push(id);
+                map_ids.push(id);
             }
         }
-        ids
-    };
+    }
     if map_ids.is_empty() {
         return;
     }
 
+    let world = player.get_world();
+    let uuid = player.uuid();
     let mut packets = Vec::new();
     {
         let mut maps = world.map_states.lock();

@@ -51,11 +51,12 @@ impl ItemBehavior for KnowledgeBookItem {
             }
         }
 
+        let has_infinite_materials = context.player.has_infinite_materials();
         context.inv.with_item(|item| {
             context
                 .player
                 .award_stat(&vanilla_stat_types::ITEM_USED, item.item());
-            item.shrink(1);
+            item.consume_one(has_infinite_materials);
         });
         InteractionResult::Success
     }

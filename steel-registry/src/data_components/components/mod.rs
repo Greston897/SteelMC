@@ -104,3 +104,5 @@ pub use typed_entity_data::{BlockEntityData, EntityData};
 pub use use_cooldown::UseCooldown;
 pub use use_effects::UseEffects;
 pub use villager_food::VillagerFood;
+
+pub use crate::context_provider::{ResolvableFloat, ResolvableInt};

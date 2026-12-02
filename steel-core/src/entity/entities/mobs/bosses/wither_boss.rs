@@ -36,11 +36,12 @@ use steel_utils::types::Difficulty::Normal;
 use steel_utils::types::Difficulty::Peaceful;
 use steel_utils::{DowncastType, DowncastTypeKey};
 
+use crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache;
 use crate::enchantment_helper::is_immune_to_damage;
 use crate::entity::MobEffectInstance;
 use crate::entity::RemovalReason::Discarded;
 use crate::entity::ai::goal::{
-    FloatGoal, HurtByTargetGoal, LookAtPlayerGoal, MeleeAttackGoal, NearestAttackableTargetGoal,
+    FloatGoal, HurtByTargetGoal, LookAtPlayerGoal, NearestAttackableTargetGoal,
     RandomLookAroundGoal, RangedAttackGoal, WaterAvoidingRandomStrollGoal,
 };
 use crate::entity::damage::DamageSource;
@@ -113,7 +114,6 @@ impl WitherBossEntity {
             let mut goal_selector = mob_base.goal_selector().lock();
             goal_selector.add_goal(0, FloatGoal::new(&mob_base));
             goal_selector.add_goal(2, RangedAttackGoal::new(1.0, 40, 20.0));
-            goal_selector.add_goal(4, MeleeAttackGoal::new(1.0, true));
             goal_selector.add_goal(7, WaterAvoidingRandomStrollGoal::new(1.0));
             goal_selector.add_goal(8, LookAtPlayerGoal::new(8.0));
             goal_selector.add_goal(9, RandomLookAroundGoal::new());
@@ -287,10 +287,9 @@ impl WitherBossEntity {
                 if target_id > 0 {
                     continue;
                 }
-                let targets: Vec<_> = world
-                    .get_entities_in_aabb(&self.bounding_box().inflate_xyz(20.0, 8.0, 20.0))
-                    .into_iter()
-                    .filter(|target| {
+                let targets = world.get_entities_in_aabb_matching(
+                    &self.bounding_box().inflate_xyz(20.0, 8.0, 20.0),
+                    |target| {
                         target.id() != self.id()
                             && target
                                 .as_living_entity()
@@ -298,9 +297,9 @@ impl WitherBossEntity {
                             && !steel_registry::REGISTRY
                                 .entity_types
                                 .is_in_tag(target.entity_type(), &EntityTypeTag::WITHER_FRIENDS)
-                            && self.has_line_of_sight(target.as_ref())
-                    })
-                    .collect();
+                            && self.has_line_of_sight(target)
+                    },
+                );
                 if !targets.is_empty() {
                     self.set_head_target(
                         side + 1,
@@ -322,12 +321,12 @@ impl WitherBossEntity {
             }
         };
         if destroy && world.get_game_rule(&MOB_GRIEFING) {
-            use crate::world::LevelReader as _;
             use steel_registry::blocks::block_state_ext::BlockStateExt as _;
             let center = self.block_position();
             let width = (self.bounding_box().width() * 0.5 + 1.0).floor() as i32;
             let height = self.bounding_box().height().floor() as i32;
             let mut destroyed = false;
+            let mut chunk_cache = LocalFullChunkHolderCache::new();
             for x in -width..=width {
                 for z in -width..=width {
                     for y in 0..=height {
@@ -336,7 +335,8 @@ impl WitherBossEntity {
                             center.y() + y,
                             center.z() + z,
                         );
-                        let state = world.get_block_state(pos);
+                        let state =
+                            world.get_block_state_with_local_holder_cache(pos, &mut chunk_cache);
                         if !state.is_air()
                             && !steel_registry::REGISTRY
                                 .blocks
@@ -622,8 +622,12 @@ impl LivingEntity for WitherBossEntity {
     }
 
     fn ai_step(&self, entity: &SharedEntity) -> Option<MoveResult> {
+        // Vanilla `WitherBoss.aiStep`: during the spawn charge (`DATA_ID_INV > 0`),
+        // hold velocity at zero but STILL run `super.aiStep()` so `server_ai_step`
+        // drives `tick_spawn_phase` (healing, countdown, blast, and boss bar).
         if self.invulnerable_ticks() > 0 {
-            return None;
+            self.set_velocity(DVec3::ZERO);
+            return Monster::monster_ai_step(self, entity);
         }
         let mut velocity = self.velocity() * DVec3::new(1.0, 0.6, 1.0);
         if let Some(target) = self.target() {
@@ -728,5 +732,28 @@ mod tests {
         // branch would never fire and the boss would die to its own blast.
         assert_eq!(wither.get_health(), wither.get_max_health() / 3.0);
         assert_eq!(wither.get_health(), 100.0);
+    }
+
+    #[test]
+    fn ai_step_ticks_spawn_phase_while_holding_velocity_zero() {
+        use crate::test_support::fresh_test_world;
+
+        init_vanilla_registry();
+        let fixture = fresh_test_world("wither_ai_step_spawn_phase");
+        let wither = Arc::new(WitherBossEntity::new(
+            &vanilla_entities::WITHER,
+            1,
+            DVec3::new(0.5, 65.55, 0.5),
+            Arc::downgrade(&fixture.world),
+        ));
+        wither.begin_spawn_phase();
+        wither.set_velocity(DVec3::new(1.0, 2.0, -1.0));
+        let shared: SharedEntity = Arc::clone(&wither) as SharedEntity;
+
+        let _ = LivingEntity::ai_step(wither.as_ref(), &shared);
+
+        assert_eq!(wither.velocity(), DVec3::ZERO);
+        assert_eq!(wither.invulnerable_ticks(), SPAWN_INVULNERABLE_TICKS - 1);
+        assert!(wither.get_health() >= 100.0);
     }
 }

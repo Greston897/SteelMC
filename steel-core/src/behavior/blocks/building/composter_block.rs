@@ -17,7 +17,7 @@ use steel_registry::context_provider::ProviderEvalContext;
 use steel_registry::data_components::vanilla_components::COMPOSTABLE;
 use steel_registry::item_stack::ItemStack;
 use steel_registry::stat::vanilla_stat_types;
-use steel_registry::{REGISTRY, sound_events, vanilla_blocks, vanilla_game_events, vanilla_items};
+use steel_registry::{sound_events, vanilla_blocks, vanilla_game_events, vanilla_items};
 use steel_utils::random::{Random, legacy_random::LegacyRandom};
 use steel_utils::types::{InteractionHand, UpdateFlags};
 use steel_utils::{BlockPos, BlockStateId};
@@ -66,10 +66,7 @@ impl ComposterBlock {
         let level_text = level.to_string();
         let properties = [("level", level_text.as_str())];
         let context = ProviderEvalContext::for_block_state(&state.get_block().key, &properties);
-        let layers = REGISTRY
-            .context_int_providers
-            .sample(&component.layers, &context, random)
-            .unwrap_or(0);
+        let layers = component.layers.sample(&context, random).unwrap_or(0);
         if layers > 0 {
             let next_level = (i32::from(level).saturating_add(layers)).clamp(0, 7) as u8;
             let next = state.set_value(LEVEL_COMPOSTER, next_level);

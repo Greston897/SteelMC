@@ -8,7 +8,6 @@ use crate::behavior::context::{InteractionResult, UseOnContext};
 use crate::behavior::item::ItemBehavior;
 use crate::entity::Entity as _;
 use steel_macros::item_behavior;
-use steel_registry::item_stack::ItemStack;
 use steel_registry::sound_event::SoundEventRef;
 use steel_registry::vanilla_block_tags::BlockTag;
 use steel_registry::{
@@ -101,7 +100,10 @@ impl ItemBehavior for FireChargeItem {
             fire_charge_pitch(),
             UpdateFlags::UPDATE_ALL,
         ) {
-            context.inv.with_item(ItemStack::shrink_one);
+            let has_infinite_materials = context.player.has_infinite_materials();
+            context
+                .inv
+                .with_item(|stack| stack.consume_one(has_infinite_materials));
             return InteractionResult::Success;
         }
 
@@ -131,7 +133,10 @@ impl ItemBehavior for FireChargeItem {
             &GameEventContext::new(Some(context.player.as_ref()), None),
         );
 
-        context.inv.with_item(ItemStack::shrink_one);
+        let has_infinite_materials = context.player.has_infinite_materials();
+        context
+            .inv
+            .with_item(|stack| stack.consume_one(has_infinite_materials));
 
         InteractionResult::Success
     }

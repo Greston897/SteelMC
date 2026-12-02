@@ -79,6 +79,7 @@ use sleep_state::PlayerSleepState;
 use std::io::Cursor;
 use std::ptr;
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU8;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock, Weak};
 use std::time::{Duration, Instant};
@@ -126,7 +127,7 @@ use steel_registry::vanilla_entity_data::PlayerEntityData;
 use steel_registry::vanilla_game_rules::COMMAND_BLOCKS_WORK;
 use steel_registry::vanilla_game_rules::{
     DROWNING_DAMAGE, FALL_DAMAGE, FIRE_DAMAGE, FREEZE_DAMAGE, IMMEDIATE_RESPAWN, KEEP_INVENTORY,
-    SHOW_DEATH_MESSAGES,
+    PVP, SHOW_DEATH_MESSAGES,
 };
 use steel_registry::{
     REGISTRY, level_events, sound_events, vanilla_attributes, vanilla_blocks, vanilla_custom_stats,
@@ -341,6 +342,9 @@ pub struct Player {
     /// Delta-tracking state for `CSetHealth` deduplication.
     health_sync: SyncMutex<HealthSyncState>,
 
+    /// Cached creative range modifier state (`0` = unset, `1` = non-creative, `2` = creative).
+    creative_range_state: AtomicU8,
+
     /// The Player's Experience
     pub experience: SyncMutex<Experience>,
 
@@ -350,6 +354,8 @@ pub struct Player {
     /// Vanilla `ServerPlayer.requestedDebugSubscriptions`: the raw set the client
     /// asked for. [`Self::debug_subscriptions`] filters it by permission.
     requested_debug_subscriptions: SyncMutex<Vec<i32>>,
+    /// Lock-free mirror indicating whether `requested_debug_subscriptions` is non-empty.
+    has_requested_debug_subscriptions: AtomicBool,
 
     /// Cookie keys requested by the server (`CCookieRequest`) awaiting a single
     /// client `SCookieResponse`, plus the latest verified cookie values received.
@@ -1004,9 +1010,11 @@ impl Player {
             living_base,
             food_data: SyncMutex::new(FoodData::new()),
             health_sync: SyncMutex::new(HealthSyncState::new()),
+            creative_range_state: AtomicU8::new(0),
             experience: SyncMutex::new(Experience::default()),
             permissions: SyncMutex::new(PlayerPermissionState::default()),
             requested_debug_subscriptions: SyncMutex::new(Vec::new()),
+            has_requested_debug_subscriptions: AtomicBool::new(false),
             cookie_state: SyncMutex::new((
                 rustc_hash::FxHashSet::default(),
                 rustc_hash::FxHashMap::default(),
@@ -1784,14 +1792,21 @@ impl Player {
     /// The set is stored verbatim; [`Self::debug_subscriptions`] applies the
     /// permission filter, exactly like vanilla's `ServerPlayer`.
     pub fn handle_debug_subscription_request(&self, packet: SDebugSubscriptionRequest) {
+        let has_any = !packet.subscriptions.is_empty();
         *self.requested_debug_subscriptions.lock() = packet.subscriptions;
+        self.has_requested_debug_subscriptions
+            .store(has_any, Ordering::Release);
     }
 
     /// Vanilla `ServerPlayer.debugSubscriptions`: an operator sees the set it
     /// asked for, everyone else sees nothing.
     #[must_use]
     pub fn debug_subscriptions(&self) -> Vec<i32> {
-        if !self.is_operator() {
+        if !self
+            .has_requested_debug_subscriptions
+            .load(Ordering::Acquire)
+            || !self.is_operator()
+        {
             return Vec::new();
         }
         self.requested_debug_subscriptions.lock().clone()
@@ -1800,7 +1815,9 @@ impl Player {
     /// Fast allocation-free check for whether this operator subscribed to `subscription_id`.
     #[must_use]
     pub fn has_debug_subscription(&self, subscription_id: i32) -> bool {
-        self.is_operator()
+        self.has_requested_debug_subscriptions
+            .load(Ordering::Acquire)
+            && self.is_operator()
             && self
                 .requested_debug_subscriptions
                 .lock()
@@ -2115,6 +2132,29 @@ impl Player {
         self.movement.lock().finish_client_tick();
     }
 
+    /// Vanilla `ServerPlayer.canHarmPlayer(Player)`: returns whether `self` may be
+    /// damaged by `attacker` (always true for self-damage; blocked when `pvp` is off
+    /// or when both players share a scoreboard team with `friendlyFire` disabled).
+    #[must_use]
+    pub fn can_be_harmed_by_player(&self, world: &World, attacker: &Self) -> bool {
+        if attacker.gameprofile.id() == self.gameprofile.id() {
+            return true;
+        }
+        if !world.get_game_rule(&PVP) {
+            return false;
+        }
+        if let (Some(self_team), Some(attacker_team)) =
+            (Entity::team_name(self), Entity::team_name(attacker))
+            && self_team == attacker_team
+        {
+            return world
+                .with_scoreboard(|scoreboard| scoreboard.team_state(&self_team))
+                .flatten()
+                .is_none_or(|state| state.allow_friendly_fire);
+        }
+        true
+    }
+
     /// Main entry point for dealing damage. Returns `true` if damage was applied.
     ///
     /// `world` is vanilla's explicit `ServerLevel` argument and controls
@@ -2129,6 +2169,15 @@ impl Player {
             if abilities.invulnerable && !source.bypasses_invulnerability() {
                 return false;
             }
+        }
+
+        // Vanilla `ServerPlayer.hurtServer`: enforce `pvp` and team friendly-fire for
+        // player-attributed damage (including arrows, tridents, potions, and TNT).
+        if let Some(attacker) = source.causing_entity()
+            && let Some(attacker_player) = attacker.as_player()
+            && !self.can_be_harmed_by_player(world, attacker_player)
+        {
+            return false;
         }
 
         // Vanilla `Player.hurtServer` clears the idle timer so mobs stop
@@ -3283,18 +3332,21 @@ impl LivingEntity for Player {
         }
 
         // Vanilla snaps the player back to firstGood after ServerPlayer.doTick().
-        if let Err(error) = self.try_set_position(tick_position) {
-            panic!(
-                "failed to restore player {} tick position after ai_step: {error}",
-                self.id()
-            );
+        if self.position() != tick_position {
+            if let Err(error) = self.try_set_position(tick_position) {
+                panic!(
+                    "failed to restore player {} tick position after ai_step: {error}",
+                    self.id()
+                );
+            }
+            self.refresh_fluid_contact();
         }
-        self.refresh_fluid_contact();
 
         self.tick_ack_block_changes();
 
         self.living_base.decrement_invulnerable_time();
         self.tick_mob_effects();
+        self.refresh_dirty_attributes();
         self.tick_active_item_use(entity);
         // Vanilla `ServerPlayer.tick` ticks the warden spawn tracker every tick:
         // the warning level decays after twelve thousand quiet ticks.
@@ -3312,16 +3364,15 @@ impl LivingEntity for Player {
             self.update_player_attributes();
             // Vanilla `Player.tick` calls `advancements.tick()`, which re-runs the
             // registered `location` predicates against the player's new position.
-            let location_context = {
-                let position = self.position();
-                let mut context = TriggerContext::at(&world, position);
-                context.player_sneaking = Some(self.is_discrete());
-                context
-            };
             {
                 let mut advancements = self.advancements.lock();
-                advancements.trigger_location(self, &location_context);
-                advancements.trigger_tick(self, &location_context);
+                if advancements.has_location_or_tick_listeners() {
+                    let position = self.position();
+                    let mut context = TriggerContext::at(&world, position);
+                    context.player_sneaking = Some(self.is_discrete());
+                    advancements.trigger_location(self, &context);
+                    advancements.trigger_tick(self, &context);
+                }
                 advancements.flush_dirty(self, true);
             }
             // Vanilla `ServerPlayer.tick`: the post-effect push follows the
@@ -3417,11 +3468,15 @@ impl LivingEntity for Player {
             return true;
         }
 
-        if let Some(rule) = Self::disabled_damage_game_rule(source) {
-            return !world.get_game_rule(rule);
+        if let Some(rule) = Self::disabled_damage_game_rule(source)
+            && !world.get_game_rule(rule)
+        {
+            return true;
         }
 
-        !self.has_client_loaded()
+        // Vanilla `ServerPlayer.isInvulnerableTo`: exempts ender-pearl teleport
+        // damage while the client is transitioning dimensions / loading.
+        !self.has_client_loaded() && source.damage_type != &vanilla_damage_types::ENDER_PEARL
     }
 
     fn actually_hurt(&self, world: &World, source: &DamageSource, amount: f32) {
@@ -3603,10 +3658,11 @@ impl LivingEntity for Player {
 
     fn ai_step(&self, entity: &SharedEntity) -> Option<MoveResult> {
         self.tick_regeneration();
-        InventoryTickContext::tick_player_inventory(&self.get_world(), self);
-        // Vanilla `ServerPlayerEntity.playerTick` sends map updates for every
-        // carried map, independently of the per-item color update.
-        filled_map::send_map_packets(self);
+        if InventoryTickContext::tick_player_inventory(&self.get_world(), self) {
+            // Vanilla `ServerPlayerEntity.playerTick` sends map updates for every
+            // carried map, independently of the per-item color update.
+            filled_map::send_map_packets(self);
+        }
         if self.is_flying() && !self.is_passenger() {
             self.reset_fall_distance();
         }

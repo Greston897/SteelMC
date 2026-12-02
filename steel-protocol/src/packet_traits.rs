@@ -2,12 +2,13 @@
 //!
 //! This module contains the traits for the packets.
 use std::{
+    cell::RefCell,
     io::{Cursor, Write},
     num::NonZeroU32,
     sync::Arc,
 };
 
-use flate2::{Compression, write::ZlibEncoder};
+use flate2::{Compress, Compression, FlushCompress, Status};
 use serde::Deserialize;
 use steel_utils::{
     FrontVec,
@@ -52,7 +53,7 @@ pub trait ClientPacket: WriteTo {
 }
 
 /// Information about compression.
-#[derive(Copy, Clone, Debug, Deserialize)]
+#[derive(Copy, Clone, Debug, Deserialize, PartialEq, Eq, Hash)]
 pub struct CompressionInfo {
     /// The compression threshold used when compression is enabled.
     /// Its an `NonZeroU32` to allow for nullptr optimization in `Option<Self>` cases
@@ -125,6 +126,63 @@ pub struct EncodedPacket {
     pub encoded_data: Arc<FrontVec>,
 }
 
+/// Default tail capacity for packet serialization buffers.
+/// Fits the vast majority of small play packets (entity motion, head rotation,
+/// block updates, keep-alives) in a single allocation without growth copies.
+const DEFAULT_PACKET_BUFFER_CAPACITY: usize = 64;
+
+thread_local! {
+    /// Reusable per-thread zlib compressor state.
+    ///
+    /// Reusing a warm `flate2::Compress` via `reset()` eliminates the ~260 KB
+    /// deflate hash-table allocation and zeroing that `ZlibEncoder::new` incurs
+    /// on every single compressed packet.
+    static ZLIB_COMPRESSOR: RefCell<Option<(u32, Compress)>> = const { RefCell::new(None) };
+}
+
+fn compress_zlib_into(input: &[u8], level: u32, out: &mut FrontVec) -> Result<(), PacketError> {
+    ZLIB_COMPRESSOR.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let compressor = match slot.as_mut() {
+            Some((cached_level, compressor)) if *cached_level == level => {
+                compressor.reset();
+                compressor
+            }
+            _ => {
+                let (_, compressor) =
+                    slot.insert((level, Compress::new(Compression::new(level), true)));
+                compressor
+            }
+        };
+
+        let out_vec = out.inner_vec_mut();
+        let mut consumed = 0usize;
+        loop {
+            let remaining = input.len().saturating_sub(consumed);
+            if out_vec.len() == out_vec.capacity() {
+                out_vec.reserve(remaining.max(256));
+            }
+            let status = compressor
+                .compress_vec(&input[consumed..], out_vec, FlushCompress::Finish)
+                .map_err(|err| PacketError::CompressionFailed(err.to_string()))?;
+            consumed = compressor.total_in() as usize;
+            match status {
+                Status::StreamEnd => break,
+                Status::Ok => {
+                    if out_vec.len() == out_vec.capacity() {
+                        out_vec.reserve(remaining.max(256));
+                    }
+                }
+                Status::BufError => {
+                    let spare = out_vec.capacity().saturating_sub(out_vec.len());
+                    out_vec.reserve(spare.max(remaining).max(256) + 256);
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
 impl EncodedPacket {
     fn from_data_uncompressed(mut packet_data: FrontVec) -> Result<Self, PacketError> {
         let data_len = packet_data.len();
@@ -153,16 +211,16 @@ impl EncodedPacket {
         }
 
         if data_len >= compression.threshold.get() as _ {
-            let mut buf = FrontVec::new(10);
-            let mut compressor =
-                ZlibEncoder::new(&mut buf, Compression::new(compression.level as u32));
-
-            compressor
-                .write_all(&packet_data)
-                .map_err(|e| PacketError::CompressionFailed(e.to_string()))?;
-            compressor
-                .finish()
-                .map_err(|e| PacketError::CompressionFailed(e.to_string()))?;
+            // Pre-size output buffer for typical Minecraft packet compression (~40-60%)
+            // while bounding initial reservation for huge payloads.
+            let estimated_compressed = if compression.level <= 0 {
+                data_len.saturating_add(64)
+            } else {
+                (data_len / 2).clamp(256, 65_536)
+            };
+            let mut buf = FrontVec::capacity(10, estimated_compressed);
+            let level = compression.level.clamp(0, 9).cast_unsigned();
+            compress_zlib_into(&packet_data, level, &mut buf)?;
 
             // compressed data cant be larger so we dont need to check the size again
             let varint_size = VarInt::written_size(data_len as i32);
@@ -205,7 +263,28 @@ impl EncodedPacket {
         compression: Option<CompressionInfo>,
         protocol: ConnectionProtocol,
     ) -> Result<Self, PacketError> {
-        let buf = Self::write_vec(packet, protocol)?;
+        Self::from_bare_with_capacity(
+            packet,
+            DEFAULT_PACKET_BUFFER_CAPACITY,
+            compression,
+            protocol,
+        )
+    }
+
+    /// Creates a new `EncodedPacket` from a bare packet, pre-reserving
+    /// `payload_capacity_hint` bytes in the serialization buffer to avoid
+    /// repeated reallocations on large packets such as chunks and light updates.
+    ///
+    /// # Errors
+    /// - If the packet fails to write.
+    /// - If the packet fails to compress.
+    pub fn from_bare_with_capacity<P: ClientPacket>(
+        packet: P,
+        payload_capacity_hint: usize,
+        compression: Option<CompressionInfo>,
+        protocol: ConnectionProtocol,
+    ) -> Result<Self, PacketError> {
+        let buf = Self::write_vec_with_capacity(packet, payload_capacity_hint, protocol)?;
         Self::from_data(buf, compression)
     }
 
@@ -221,11 +300,12 @@ impl EncodedPacket {
         Self::from_data_uncompressed(buf).expect("test payload fits in one packet")
     }
 
-    fn write_vec<P: ClientPacket>(
+    fn write_vec_with_capacity<P: ClientPacket>(
         packet: P,
+        payload_capacity_hint: usize,
         protocol: ConnectionProtocol,
     ) -> Result<FrontVec, PacketError> {
-        let mut buf = FrontVec::new(6);
+        let mut buf = FrontVec::capacity(6, payload_capacity_hint);
         packet.write_packet(&mut buf, protocol)?;
         Ok(buf)
     }
@@ -235,6 +315,66 @@ impl EncodedPacket {
             Self::from_packet_data(buf, compression)
         } else {
             Self::from_data_uncompressed(buf)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Cursor, Read};
+
+    use flate2::read::ZlibDecoder;
+    use steel_utils::{FrontVec, codec::VarInt, serial::ReadFrom};
+
+    use super::{CompressionInfo, EncodedPacket};
+
+    fn decode_compressed_frame(encoded: &EncodedPacket) -> Vec<u8> {
+        let mut cursor = Cursor::new(encoded.encoded_data.as_slice());
+        let frame_len = VarInt::read(&mut cursor).expect("frame length varint").0 as usize;
+        let remaining_start = cursor.position() as usize;
+        assert_eq!(
+            encoded.encoded_data.len() - remaining_start,
+            frame_len,
+            "outer packet length prefix should match remaining payload bytes"
+        );
+        let data_len = VarInt::read(&mut cursor).expect("data length varint").0 as usize;
+        let body = &encoded.encoded_data.as_slice()[cursor.position() as usize..];
+        if data_len == 0 {
+            return body.to_vec();
+        }
+        let mut decoder = ZlibDecoder::new(body);
+        let mut out = Vec::with_capacity(data_len);
+        decoder
+            .read_to_end(&mut out)
+            .expect("valid zlib stream from reusable compressor");
+        assert_eq!(out.len(), data_len);
+        out
+    }
+
+    #[test]
+    fn thread_local_compressor_round_trips_across_levels_and_payload_shapes() {
+        let repeatable = vec![0x5A_u8; 4096];
+        let pseudo_random: Vec<u8> = (0_u32..2048)
+            .map(|i| {
+                let mixed = i.wrapping_mul(2_654_435_761) ^ (i >> 7);
+                (mixed & 0xFF) as u8
+            })
+            .collect();
+        let small = b"short".to_vec();
+
+        for level in [0, 1, 4, 6, 9] {
+            let compression = CompressionInfo {
+                level,
+                ..CompressionInfo::default()
+            };
+            for payload in [&small, &repeatable, &pseudo_random] {
+                let mut front = FrontVec::capacity(6, payload.len());
+                front.extend_from_slice(payload);
+                let encoded =
+                    EncodedPacket::from_data(front, Some(compression)).expect("encode succeeds");
+                let decoded = decode_compressed_frame(&encoded);
+                assert_eq!(&decoded, payload);
+            }
         }
     }
 }

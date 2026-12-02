@@ -27,6 +27,7 @@ use glam::DVec3;
 use steel_math::trig::atan2;
 use steel_math::trig::cos;
 use steel_math::trig::sin;
+use steel_registry::vanilla_damage_types;
 use steel_registry::vanilla_entities::WIND_CHARGE;
 use steel_utils::BlockPos;
 
@@ -47,6 +48,25 @@ use crate::world::World;
 
 /// Vanilla `DragonStrafePlayerPhase.FIREBALL_CHARGE_AMOUNT`.
 pub const FIREBALL_CHARGE_AMOUNT: i32 = 5;
+
+/// Maximum horizontal distance from the exit podium within which the Ender
+/// Dragon actively pursues or charges players (keeps the dragon over the main
+/// End island and safely inside the `-8..=8` loaded dragon arena chunks).
+pub const ARENA_MAX_HORIZONTAL_RADIUS: f64 = 96.0;
+
+/// Returns whether `point` lies inside the Ender Dragon's main-island arena
+/// bounds around `podium` (within 96 blocks horizontally and combat altitude).
+#[must_use]
+pub fn is_within_arena_bounds(podium: BlockPos, point: DVec3) -> bool {
+    let dx = point.x - (f64::from(podium.x()) + 0.5);
+    let dz = point.z - (f64::from(podium.z()) + 0.5);
+    let horizontal_sqr = dx * dx + dz * dz;
+    let min_y = f64::from(podium.y()) - 24.0;
+    let max_y = f64::from(podium.y()) + 52.0;
+    horizontal_sqr <= ARENA_MAX_HORIZONTAL_RADIUS * ARENA_MAX_HORIZONTAL_RADIUS
+        && point.y >= min_y
+        && point.y <= max_y
+}
 /// Vanilla `DragonSittingFlamingPhase.FLAME_DURATION`.
 pub const FLAME_DURATION: i32 = 200;
 /// Vanilla `DragonSittingFlamingPhase.SITTING_FLAME_ATTACKS_COUNT`.
@@ -122,10 +142,13 @@ pub struct PhaseContext<'a> {
 }
 
 /// Vanilla `DragonHoldingPatternPhase.NEW_TARGET_TARGETING`: combat targeting
-/// with line of sight ignored, so the dragon notices players through terrain.
+/// within 64 blocks with line of sight ignored, so the dragon notices players
+/// through terrain without chasing players far away from the main island.
 #[must_use]
 const fn new_target_targeting() -> TargetingConditions {
-    TargetingConditions::for_combat().ignore_line_of_sight()
+    TargetingConditions::for_combat()
+        .range(64.0)
+        .ignore_line_of_sight()
 }
 
 /// Vanilla `Level.getNearestPlayer(TargetingConditions, LivingEntity, x, y, z)`.
@@ -196,15 +219,19 @@ pub fn scanning_player(
     nearest_player_to(dragon, world, &conditions, position)
 }
 
-/// Vanilla `DragonSittingScanningPhase.CHARGE_TARGETING`: combat targeting within
-/// 150 blocks, no vertical restriction.
+/// Vanilla `DragonSittingScanningPhase.CHARGE_TARGETING`: combat targeting
+/// restricted to players inside the main End island arena so the dragon never
+/// launches off into the void or unloaded chunks.
 #[must_use]
 pub fn charging_player(
     dragon: &EnderDragonEntity,
     world: &World,
     position: DVec3,
+    podium: BlockPos,
 ) -> Option<Arc<Player>> {
-    let conditions = TargetingConditions::for_combat().range(SITTING_CHARGE_VIEW_RANGE);
+    let conditions = TargetingConditions::for_combat()
+        .range(SITTING_CHARGE_VIEW_RANGE)
+        .selector(move |target, _world| is_within_arena_bounds(podium, target.position()));
     nearest_player_to(dragon, world, &conditions, position)
 }
 
@@ -478,6 +505,24 @@ fn tick_strafe_player(
         manager.set_phase(DragonPhase::HoldingPattern);
         return;
     };
+
+    let target_valid = !target.is_removed()
+        && target
+            .as_living_entity()
+            .is_some_and(LivingEntity::is_alive)
+        && target
+            .level()
+            .is_some_and(|world| Arc::ptr_eq(&world, ctx.world))
+        && !target.is_spectator()
+        && target
+            .as_player()
+            .is_none_or(|player| !player.abilities.lock().invulnerable)
+        && is_within_arena_bounds(ctx.podium_location, Entity::position(target.as_ref()));
+    if !target_valid {
+        manager.current_state_mut().attack_target = None;
+        manager.set_phase(DragonPhase::HoldingPattern);
+        return;
+    }
 
     if manager.current_state().path_done() {
         // Vanilla `DragonStrafePlayerPhase.doServerTick`: while the path is spent,
@@ -937,6 +982,10 @@ fn tick_charging_player(manager: &mut DragonPhaseManager, ctx: &PhaseContext<'_>
         manager.set_phase(DragonPhase::HoldingPattern);
         return;
     };
+    if !is_within_arena_bounds(ctx.podium_location, target) {
+        manager.set_phase(DragonPhase::HoldingPattern);
+        return;
+    }
 
     let time_since_charge = manager.current_state().time_since_charge;
     if time_since_charge > 0 {
@@ -1027,27 +1076,72 @@ fn random_below(ctx: &PhaseContext<'_>, bound: i32) -> i32 {
 
 /// Vanilla `EnderDragon.onCrystalDestroyed`.
 ///
-/// Runs when an end crystal in the arena is destroyed outside of a respawn: the
-/// dragon turns to strafe whoever broke it. Vanilla only reacts while the dragon
-/// is alive and holds off during the death animation, so the dying phase is left
-/// untouched.
-pub fn on_crystal_destroyed(dragon: &EnderDragonEntity, player: Option<&SharedEntity>) {
+/// Runs when an end crystal in the arena is destroyed outside of a respawn:
+/// deals 10.0 explosion damage to the head if this crystal was actively healing
+/// the dragon, and turns a holding-pattern dragon to strafe the non-creative
+/// player who broke it (or nearest survival player within 64 blocks).
+pub fn on_crystal_destroyed(
+    dragon: &EnderDragonEntity,
+    world: &Arc<World>,
+    crystal_id: Option<i32>,
+    pos: BlockPos,
+    source: Option<&DamageSource>,
+) {
     // Vanilla `if (this.isDeadOrDying()) return;` -- a dying dragon ignores the
     // crystal, its phase is already `Dying` and must not be replaced.
-    if dragon.phase() == DragonPhase::Dying {
+    if dragon.phase() == DragonPhase::Dying || !LivingEntity::is_alive(dragon) {
         return;
     }
-    let Some(player) = player else {
-        // Vanilla falls back to `HoldingPattern` when nobody can be blamed.
-        dragon.set_phase(DragonPhase::HoldingPattern);
+
+    let attacker_player: Option<SharedEntity> = source
+        .and_then(DamageSource::causing_entity)
+        .filter(|entity| entity.as_player().is_some())
+        .map(Arc::clone)
+        .or_else(|| {
+            let conditions = TargetingConditions::for_combat().range(64.0);
+            nearest_player_to(
+                dragon,
+                world,
+                &conditions,
+                DVec3::new(f64::from(pos.x()), f64::from(pos.y()), f64::from(pos.z())),
+            )
+            .map(|player| player as SharedEntity)
+        });
+
+    if crystal_id.is_some_and(|id| dragon.clear_nearest_crystal_if_matches(id)) {
+        let mut explosion_source = DamageSource::environment(&vanilla_damage_types::EXPLOSION)
+            .with_source_position(DVec3::new(
+                f64::from(pos.x()) + 0.5,
+                f64::from(pos.y()) + 0.5,
+                f64::from(pos.z()) + 0.5,
+            ));
+        if let Some(player) = &attacker_player {
+            explosion_source = explosion_source.with_causing_entity(Arc::clone(player));
+        }
+        dragon.hurt_part_server(world, &explosion_source, 10.0, DRAGON_PART_HEAD);
+    }
+
+    // Vanilla only overrides `onCrystalDestroyed` on `DragonHoldingPatternPhase`.
+    if dragon.phase() != DragonPhase::HoldingPattern {
+        return;
+    }
+    let Some(player) = attacker_player else {
         return;
     };
-    // Vanilla `setPhase(StrafePlayer)` then `setTarget(player)`. The manager is
-    // already under its own lock inside the phase tick, so the switch is made
-    // here exactly like `EnderDragonEntity::set_phase` does.
+    if player.is_spectator()
+        || player
+            .as_player()
+            .is_some_and(|p| p.abilities.lock().invulnerable)
+        || !is_within_arena_bounds(
+            dragon.podium_location(world),
+            Entity::position(player.as_ref()),
+        )
+    {
+        return;
+    }
     let mut manager = dragon.phases.lock();
     manager.set_phase(DragonPhase::StrafePlayer);
-    manager.state_for(DragonPhase::StrafePlayer).attack_target = Some(Arc::downgrade(player));
+    manager.state_for(DragonPhase::StrafePlayer).attack_target = Some(Arc::downgrade(&player));
     drop(manager);
     dragon.sync_phase_data();
 }
@@ -1115,5 +1209,22 @@ mod tests {
                 assert!((vector.length() - 1.0).abs() < 1.0e-6, "{phase:?} {yaw}");
             }
         }
+    }
+
+    #[test]
+    fn arena_bounds_keep_dragon_targets_over_the_main_island() {
+        let podium = BlockPos::new(0, 64, 0);
+        // Inside main island & combat altitude (pillars up to Y = 103).
+        assert!(is_within_arena_bounds(podium, DVec3::new(0.5, 64.0, 0.5)));
+        assert!(is_within_arena_bounds(podium, DVec3::new(60.0, 108.0, 0.0)));
+        assert!(is_within_arena_bounds(podium, DVec3::new(90.0, 80.0, 0.0)));
+        // Outside horizontal leash (e.g. obsidian spawn platform at x = 100 or void).
+        let spawn_platform = DVec3::new(100.5, 64.0, 0.5);
+        let distant_void = DVec3::new(140.0, 70.0, 0.0);
+        assert!(!is_within_arena_bounds(podium, spawn_platform));
+        assert!(!is_within_arena_bounds(podium, distant_void));
+        // Outside vertical combat envelope (far sky or deep void).
+        assert!(!is_within_arena_bounds(podium, DVec3::new(0.5, 130.0, 0.5)));
+        assert!(!is_within_arena_bounds(podium, DVec3::new(0.5, 30.0, 0.5)));
     }
 }

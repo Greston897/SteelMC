@@ -71,6 +71,7 @@ use self::phase_ticks::{
     FLAME_DURATION, PhaseAction, SITTING_FLAME_RADIUS, phase_fly_target, tick_phase,
 };
 use self::phases::{DragonPhase, DragonPhaseManager, turn_speed};
+use crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache;
 use crate::chunk::heightmap::HeightmapType::MotionBlockingNoLeaves;
 use crate::entity::damage::DamageSource;
 use crate::entity::entities::ExperienceOrbEntity;
@@ -255,17 +256,36 @@ impl EnderDragonEntity {
         world.dragon_fight.alive_crystals()
     }
 
-    /// Vanilla `EnderDragonFight.getPodiumLocation(fightOrigin)`, resolved through
-    /// the `MOTION_BLOCKING_NO_LEAVES` heightmap and cached like vanilla does.
+    /// Vanilla `EnderDragonFight.getPodiumLocation(fightOrigin)`, resolved fresh
+    /// through the `MOTION_BLOCKING_NO_LEAVES` heightmap of chunk `(0, 0)` so
+    /// the dragon never locks onto a stale pre-pillar Y before the bedrock podium
+    /// is built (falling back to `64` if chunk `(0, 0)` is not yet loaded).
     #[must_use]
+    #[expect(
+        clippy::unused_self,
+        reason = "public API mirrors the vanilla signature"
+    )]
     pub fn podium_location(&self, world: &World) -> BlockPos {
-        let cached = self.phases.lock().podium_location;
-        if let Some(podium) = cached {
-            return podium;
+        let origin = DragonFight::podium_pos();
+        let height = world
+            .height_at(MotionBlockingNoLeaves, origin.x(), origin.z())
+            .unwrap_or(64);
+        BlockPos::new(origin.x(), height, origin.z())
+    }
+
+    /// Clears `nearest_crystal` and returns `true` when `crystal_id` matches the
+    /// crystal currently healing this dragon.
+    pub(crate) fn clear_nearest_crystal_if_matches(&self, crystal_id: i32) -> bool {
+        let mut guard = self.phases.lock();
+        let matches = guard
+            .nearest_crystal
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .is_some_and(|crystal| crystal.id() == crystal_id);
+        if matches {
+            guard.nearest_crystal = None;
         }
-        let podium = world.heightmap_pos(MotionBlockingNoLeaves, DragonFight::podium_pos());
-        self.phases.lock().podium_location = Some(podium);
-        podium
+        matches
     }
 
     /// Vanilla `RandomSource.nextInt(bound)` for a non-negative bound.
@@ -395,7 +415,9 @@ impl EnderDragonEntity {
         }
 
         let phase = self.phase();
-        self.apply_flight(phase);
+        self.enforce_arena_bounds(phase, podium);
+        let phase = self.phase();
+        self.apply_flight(phase, podium);
         Entity::apply_effects_from_blocks(self);
         self.update_parts();
         self.sweep_wings(&world, shared);
@@ -423,7 +445,7 @@ impl EnderDragonEntity {
             None
         };
         let charge_player = if phase == DragonPhase::SittingScanning {
-            self::phase_ticks::charging_player(self, world, position)
+            self::phase_ticks::charging_player(self, world, position, podium)
         } else {
             None
         };
@@ -587,6 +609,7 @@ impl EnderDragonEntity {
     /// Vanilla `EnderDragon.checkCrystals`: the nearest crystal within 32 blocks
     /// heals one health every ten ticks, and it is rescanned one time in ten.
     fn check_crystals(&self, world: &Arc<World>) {
+        let search_box = self.bounding_box().inflate(32.0);
         let healed = {
             let mut guard = self.phases.lock();
             match guard.nearest_crystal.as_ref().and_then(Weak::upgrade) {
@@ -594,7 +617,10 @@ impl EnderDragonEntity {
                     guard.nearest_crystal = None;
                     false
                 }
-                Some(crystal) if crystal.is_removed() => {
+                Some(crystal)
+                    if crystal.is_removed()
+                        || !search_box.intersects(Entity::bounding_box(crystal.as_ref())) =>
+                {
                     guard.nearest_crystal = None;
                     false
                 }
@@ -606,11 +632,10 @@ impl EnderDragonEntity {
         }
 
         if self.random_below(10) == 0 {
-            let search = self.bounding_box().inflate(32.0);
             let dragon_position = self.position();
             let nearest = world
-                .get_entities_in_aabb_matching(&search, |entity| {
-                    entity.entity_type() == &vanilla_entities::END_CRYSTAL
+                .get_entities_in_aabb_matching(&search_box, |entity| {
+                    entity.entity_type() == &vanilla_entities::END_CRYSTAL && !entity.is_removed()
                 })
                 .into_iter()
                 .min_by(|left, right| {
@@ -640,17 +665,76 @@ impl EnderDragonEntity {
         }
     }
 
-    /// Vanilla `aiStep`'s flight block: steer toward the phase's fly target.
-    fn apply_flight(&self, phase: DragonPhase) {
-        let target = {
+    /// Keeps an active End dragon inside the main-island arena (`<= 96` blocks
+    /// soft return, `<= 112` blocks hard safety rail) so it never escapes into
+    /// unloaded chunks beyond the `-8..=8` dragon chunk ticket or vanishes out of
+    /// client tracking range.
+    fn enforce_arena_bounds(&self, phase: DragonPhase, podium: BlockPos) {
+        const HARD_RADIUS: f64 = 112.0;
+        if matches!(phase, DragonPhase::Dying | DragonPhase::Hovering) || phase.is_sitting() {
+            return;
+        }
+        let center_x = f64::from(podium.x()) + 0.5;
+        let center_z = f64::from(podium.z()) + 0.5;
+        let position = Entity::position(self);
+        let dx = position.x - center_x;
+        let dz = position.z - center_z;
+        let horizontal_sqr = dx * dx + dz * dz;
+        let soft_radius = self::phase_ticks::ARENA_MAX_HORIZONTAL_RADIUS;
+        if horizontal_sqr <= soft_radius * soft_radius {
+            return;
+        }
+        let return_target = DVec3::new(center_x, f64::from(podium.y()) + 24.0, center_z);
+        if phase != DragonPhase::HoldingPattern {
+            self.set_phase(DragonPhase::HoldingPattern);
+        }
+        self.phases
+            .lock()
+            .state_for(DragonPhase::HoldingPattern)
+            .target_location = Some(return_target);
+
+        if horizontal_sqr > HARD_RADIUS * HARD_RADIUS {
+            let inward = (return_target - position).normalize_or_zero();
+            Entity::set_velocity(self, inward * 1.2);
+        }
+    }
+
+    /// Resolves and clamps the flight target and max vertical acceleration for
+    /// `apply_flight`, keeping non-dying, non-hovering flight within End-island
+    /// combat altitudes and letting high-spawning dragons descend promptly.
+    fn resolve_flight_target(
+        &self,
+        phase: DragonPhase,
+        podium: BlockPos,
+        position: DVec3,
+    ) -> Option<(DVec3, f64)> {
+        let mut target = {
             let guard = self.phases.lock();
-            phase_fly_target(phase, &guard)
+            phase_fly_target(phase, &guard)?
         };
-        let Some(target) = target else {
+        let mut max_vertical = f64::from(phase.fly_speed());
+        if !matches!(phase, DragonPhase::Dying | DragonPhase::Hovering) {
+            let min_y = f64::from(podium.y()) - 12.0;
+            let max_y = f64::from(podium.y()) + 48.0;
+            target.y = target.y.clamp(min_y, max_y);
+            if position.y > max_y && target.y < position.y {
+                max_vertical = max_vertical.max(1.5);
+            }
+        }
+        Some((target, max_vertical))
+    }
+
+    /// Vanilla `aiStep`'s flight block: steer toward the phase's fly target.
+    fn apply_flight(&self, phase: DragonPhase, podium: BlockPos) {
+        if phase.is_sitting() {
+            Entity::set_velocity(self, DVec3::ZERO);
+            return;
+        }
+        let position = Entity::position(self);
+        let Some((target, max)) = self.resolve_flight_target(phase, podium, position) else {
             return;
         };
 
-        let position = Entity::position(self);
         let xdd = target.x - position.x;
         let ydd = target.y - position.y;
         let zdd = target.z - position.z;
@@ -658,7 +742,6 @@ impl EnderDragonEntity {
 
         // Vanilla clamps the vertical component to the phase's fly speed, then
         // turns the clamped value into an acceleration of `* 0.01`.
-        let max = f64::from(phase.fly_speed());
         let horizontal_dist = (xdd * xdd + zdd * zdd).sqrt();
         let mut delta_y = ydd;
         if horizontal_dist > 0.0 {
@@ -842,8 +925,11 @@ impl EnderDragonEntity {
             )
         };
 
-        let selector =
-            |entity: &dyn Entity| !entity.is_spectator() && entity.as_living_entity().is_some();
+        let self_id = self.id();
+        let selector = |entity: &dyn Entity| {
+            let is_living = entity.as_living_entity().is_some();
+            entity.id() != self_id && !entity.is_spectator() && is_living
+        };
 
         for wing in wing_boxes.into_iter().flatten() {
             let entities = world.get_entities_in_aabb_matching(&wing, selector);
@@ -884,6 +970,15 @@ impl EnderDragonEntity {
         };
 
         for entity in entities {
+            if entity.id() == self.id() {
+                continue;
+            }
+            if entity
+                .as_player()
+                .is_some_and(|player| player.abilities.lock().invulnerable)
+            {
+                continue;
+            }
             let Some(living) = entity.as_living_entity() else {
                 continue;
             };
@@ -899,7 +994,7 @@ impl EnderDragonEntity {
             );
 
             let sitting = self.phase().is_sitting();
-            let recently_hurt = LivingEntity::last_hurt_mob_timestamp(living)
+            let recently_hurt = LivingEntity::last_hurt_by_mob_timestamp(living)
                 >= Entity::tick_count(entity.as_ref()) - 2;
             if sitting || recently_hurt || !Entity::team_allows_friendly_fire(entity.as_ref()) {
                 continue;
@@ -999,12 +1094,14 @@ impl EnderDragonEntity {
         let mob_griefing = world.get_game_rule(&vanilla_game_rules::MOB_GRIEFING);
         let mut hit_wall = false;
         let mut destroyed_block = false;
+        let mut chunk_cache = LocalFullChunkHolderCache::new();
 
         for x in x0..=x1 {
             for y in y0..=y1 {
                 for z in z0..=z1 {
                     let pos = BlockPos::new(x, y, z);
-                    let state = world.get_block_state(pos);
+                    let state =
+                        world.get_block_state_with_local_holder_cache(pos, &mut chunk_cache);
                     let block = state.get_block();
                     if state.is_air() || DRAGON_TRANSPARENT_BLOCKS.contains(&block) {
                         continue;
@@ -1075,10 +1172,6 @@ impl EnderDragonEntity {
         if world.dragon_fight.dragon_target() != Some(position.0) {
             world.dragon_fight.set_dragon(Some(position.0));
         }
-
-        // Vanilla recounts crystals from `EnderDragonFight.tick`; the fight has no
-        // world handle, so the dragon drives it while it is alive.
-        world.update_dragon_fight_crystals();
     }
 
     /// The part a damage source is striking, resolved by ray.

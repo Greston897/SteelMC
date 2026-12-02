@@ -67,6 +67,7 @@ impl ItemBehavior for FireworkRocketItem {
         let owner: SharedEntity = Arc::<Player>::clone(context.player);
         rocket.set_owner_entity(Some(&owner));
         let rocket = Self::add_rocket(context.world, rocket);
+        let has_infinite_materials = context.player.has_infinite_materials();
         context.inv.with_item(|item| {
             enchantment_helper::on_projectile_spawned(
                 context.world,
@@ -74,7 +75,7 @@ impl ItemBehavior for FireworkRocketItem {
                 rocket.as_ref(),
                 Some(&owner),
             );
-            item.shrink_one();
+            item.consume_one(has_infinite_materials);
         });
 
         InteractionResult::Success

@@ -574,6 +574,43 @@ mod tests {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
+    /// Tests carrot planting through the normal player interaction path.
+    #[test]
+    fn carrot_planting_consumes_item() {
+        crate::init();
+        let mut world = SteelTestWorld::new();
+        world
+            .set_block([0, 0, 0], &FlintBlock::new("minecraft:farmland"))
+            .expect("farmland placement");
+
+        let mut player = world.create_player();
+        player
+            .set_slot(
+                FlintPlayerSlot::Hotbar1,
+                Some(&flint_core::Item::new("minecraft:carrot")),
+            )
+            .expect("carrot slot");
+        player.select_hotbar(1).expect("hotbar selection");
+        player
+            .set_game_mode(FlintGameMode::Survival)
+            .expect("game mode");
+        player
+            .teleport([0.5, 2.0, 0.5], Some([0.0, 90.0]))
+            .expect("teleport above farmland");
+        player.select_hotbar(1).expect("sync hotbar after teleport");
+        player.interact().expect("interact with farmland");
+
+        let placed = world.get_block([0, 1, 0], &[]).expect("crop position");
+        let slot = player
+            .get_slot(FlintPlayerSlot::Hotbar1, Vec::new())
+            .expect("carrot slot after interaction");
+        assert_eq!(
+            placed.id, "minecraft:carrots",
+            "carrot crop was not planted"
+        );
+        assert!(slot.is_none(), "planted carrot was not consumed: {slot:?}");
+    }
+
     #[test]
     fn stack_conversion_reports_requested_plain_components() {
         crate::init();

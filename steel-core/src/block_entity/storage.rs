@@ -69,6 +69,12 @@ impl BlockEntityStorage {
         }
     }
 
+    /// Returns whether this chunk currently stores no block entities.
+    #[must_use]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.read().entities.is_empty()
+    }
+
     /// Gets a block entity at the given position.
     #[must_use]
     pub(crate) fn get(&self, pos: BlockPos) -> Option<SharedBlockEntity> {

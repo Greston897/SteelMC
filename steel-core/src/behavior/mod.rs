@@ -116,6 +116,14 @@ use crate::fluid::{FluidBehavior, LavaFluid, WaterFluid};
 /// Wrapper for the global block behavior registry that implements `Deref`.
 pub struct BlockBehaviorLock(OnceLock<BlockBehaviorRegistry>);
 
+impl BlockBehaviorLock {
+    /// Returns whether global block behaviors have been initialized.
+    #[must_use]
+    pub fn is_initialized(&self) -> bool {
+        self.0.get().is_some()
+    }
+}
+
 impl Deref for BlockBehaviorLock {
     type Target = BlockBehaviorRegistry;
 

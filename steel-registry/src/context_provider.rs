@@ -6,9 +6,16 @@
 //! `minecraft:compostable`, and loot/tool predicates (`block/fast_cooking`,
 //! `tool/can_shear`, `tool/can_silk_touch`).
 
+use std::io::{Cursor, Result, Write};
+
 use rustc_hash::FxHashMap;
+use simdnbt::owned::NbtTag;
+use simdnbt::{FromNbtTag, ToNbtTag};
 use steel_utils::Identifier;
+use steel_utils::hash::{ComponentHasher, HashComponent};
+use steel_utils::nbt::NbtNumeric as _;
 use steel_utils::random::Random;
+use steel_utils::serial::{ReadFrom, WriteTo};
 
 use crate::{REGISTRY, RegistryExt, TaggedRegistryExt};
 
@@ -578,3 +585,201 @@ crate::impl_registry!(
     providers_by_key,
     context_float_providers
 );
+
+/// Vanilla MC 26.3 `ResolvableInt`: either an inline constant integer or a
+/// `ResourceKey<ContextIntProvider>` reference.
+///
+/// Network wire format (`ByteBufCodecs.either(ByteBufCodecs.INT, Identifier.STREAM_CODEC)`):
+/// - `Constant(v)` → `bool(true)` followed by big-endian `i32`
+/// - `Reference(k)` → `bool(false)` followed by `Identifier`
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolvableInt {
+    /// Inline constant integer (`Either.left`).
+    Constant(i32),
+    /// Reference to a `minecraft:context_int_provider` entry (`Either.right`).
+    Reference(Identifier),
+}
+
+impl ResolvableInt {
+    /// Creates an inline constant `ResolvableInt`.
+    #[must_use]
+    pub const fn constant(value: i32) -> Self {
+        Self::Constant(value)
+    }
+
+    /// Creates a registry-key `ResolvableInt`.
+    #[must_use]
+    pub const fn reference(key: Identifier) -> Self {
+        Self::Reference(key)
+    }
+
+    /// Resolves this value against `ctx` and `rng`.
+    #[must_use]
+    pub fn sample<R: Random + ?Sized>(
+        &self,
+        ctx: &ProviderEvalContext<'_>,
+        rng: &mut R,
+    ) -> Option<i32> {
+        match self {
+            Self::Constant(value) => Some(*value),
+            Self::Reference(key) => REGISTRY.context_int_providers.sample(key, ctx, rng),
+        }
+    }
+}
+
+impl WriteTo for ResolvableInt {
+    fn write(&self, writer: &mut impl Write) -> Result<()> {
+        match self {
+            Self::Constant(value) => {
+                true.write(writer)?;
+                value.write(writer)
+            }
+            Self::Reference(key) => {
+                false.write(writer)?;
+                key.write(writer)
+            }
+        }
+    }
+}
+
+impl ReadFrom for ResolvableInt {
+    fn read(data: &mut Cursor<&[u8]>) -> Result<Self> {
+        if bool::read(data)? {
+            Ok(Self::Constant(i32::read(data)?))
+        } else {
+            Ok(Self::Reference(Identifier::read(data)?))
+        }
+    }
+}
+
+impl ToNbtTag for ResolvableInt {
+    fn to_nbt_tag(self) -> NbtTag {
+        match self {
+            Self::Constant(value) => NbtTag::Int(value),
+            Self::Reference(key) => key.to_nbt_tag(),
+        }
+    }
+}
+
+impl FromNbtTag for ResolvableInt {
+    fn from_nbt_tag(tag: simdnbt::borrow::NbtTag) -> Option<Self> {
+        tag.codec_i32()
+            .map(Self::Constant)
+            .or_else(|| Identifier::from_nbt_tag(tag).map(Self::Reference))
+    }
+}
+
+impl HashComponent for ResolvableInt {
+    fn hash_component(&self, hasher: &mut ComponentHasher) {
+        match self {
+            Self::Constant(value) => value.hash_component(hasher),
+            Self::Reference(key) => key.hash_component(hasher),
+        }
+    }
+}
+
+/// Vanilla MC 26.3 `ResolvableFloat`: either an inline constant float or a
+/// `ResourceKey<ContextFloatProvider>` reference.
+///
+/// Network wire format (`ByteBufCodecs.either(ByteBufCodecs.FLOAT, Identifier.STREAM_CODEC)`):
+/// - `Constant(v)` → `bool(true)` followed by big-endian `f32`
+/// - `Reference(k)` → `bool(false)` followed by `Identifier`
+#[derive(Debug, Clone)]
+pub enum ResolvableFloat {
+    /// Inline constant float (`Either.left`).
+    Constant(f32),
+    /// Reference to a `minecraft:context_float_provider` entry (`Either.right`).
+    Reference(Identifier),
+}
+
+impl PartialEq for ResolvableFloat {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Constant(left), Self::Constant(right)) => {
+                (left.is_nan() && right.is_nan()) || left.to_bits() == right.to_bits()
+            }
+            (Self::Reference(left), Self::Reference(right)) => left == right,
+            (Self::Constant(_), Self::Reference(_)) | (Self::Reference(_), Self::Constant(_)) => {
+                false
+            }
+        }
+    }
+}
+
+impl ResolvableFloat {
+    /// Creates an inline constant `ResolvableFloat`.
+    #[must_use]
+    pub const fn constant(value: f32) -> Self {
+        Self::Constant(value)
+    }
+
+    /// Creates a registry-key `ResolvableFloat`.
+    #[must_use]
+    pub const fn reference(key: Identifier) -> Self {
+        Self::Reference(key)
+    }
+
+    /// Resolves this value against `ctx` and `rng`.
+    #[must_use]
+    pub fn sample<R: Random + ?Sized>(
+        &self,
+        ctx: &ProviderEvalContext<'_>,
+        rng: &mut R,
+    ) -> Option<f32> {
+        match self {
+            Self::Constant(value) => Some(*value),
+            Self::Reference(key) => REGISTRY.context_float_providers.sample(key, ctx, rng),
+        }
+    }
+}
+
+impl WriteTo for ResolvableFloat {
+    fn write(&self, writer: &mut impl Write) -> Result<()> {
+        match self {
+            Self::Constant(value) => {
+                true.write(writer)?;
+                value.write(writer)
+            }
+            Self::Reference(key) => {
+                false.write(writer)?;
+                key.write(writer)
+            }
+        }
+    }
+}
+
+impl ReadFrom for ResolvableFloat {
+    fn read(data: &mut Cursor<&[u8]>) -> Result<Self> {
+        if bool::read(data)? {
+            Ok(Self::Constant(f32::read(data)?))
+        } else {
+            Ok(Self::Reference(Identifier::read(data)?))
+        }
+    }
+}
+
+impl ToNbtTag for ResolvableFloat {
+    fn to_nbt_tag(self) -> NbtTag {
+        match self {
+            Self::Constant(value) => NbtTag::Float(value),
+            Self::Reference(key) => key.to_nbt_tag(),
+        }
+    }
+}
+
+impl FromNbtTag for ResolvableFloat {
+    fn from_nbt_tag(tag: simdnbt::borrow::NbtTag) -> Option<Self> {
+        tag.codec_f32()
+            .map(Self::Constant)
+            .or_else(|| Identifier::from_nbt_tag(tag).map(Self::Reference))
+    }
+}
+
+impl HashComponent for ResolvableFloat {
+    fn hash_component(&self, hasher: &mut ComponentHasher) {
+        match self {
+            Self::Constant(value) => value.hash_component(hasher),
+            Self::Reference(key) => key.hash_component(hasher),
+        }
+    }
+}

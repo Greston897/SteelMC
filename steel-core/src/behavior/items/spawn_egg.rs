@@ -103,6 +103,9 @@ impl SpawnEggItem {
         }
 
         let world = parent.level()?;
+        if world.difficulty() == Difficulty::Peaceful && !entity_type.allowed_in_peaceful {
+            return None;
+        }
         let offspring = if let Some(ageable) = parent.as_ageable_mob() {
             ageable.get_breed_offspring(&world, ageable)?
         } else {
@@ -171,7 +174,10 @@ impl ItemBehavior for SpawnEggItem {
             } else {
                 spawner.set_entity_id(entity_type);
             }
-            context.inv.with_item(|item| item.shrink(1));
+            let has_infinite_materials = context.player.has_infinite_materials();
+            context
+                .inv
+                .with_item(|item| item.consume_one(has_infinite_materials));
             context.world.game_event(
                 &vanilla_game_events::BLOCK_CHANGE,
                 clicked_pos,
@@ -214,7 +220,10 @@ impl ItemBehavior for SpawnEggItem {
         }
 
         let stack = context.inv.with_item(|item| item.clone());
-        if Self::entity_type(&stack).is_none() {
+        let Some(entity_type) = Self::entity_type(&stack) else {
+            return InteractionResult::Fail;
+        };
+        if context.world.difficulty() == Difficulty::Peaceful && !entity_type.allowed_in_peaceful {
             return InteractionResult::Fail;
         }
 
@@ -246,5 +255,148 @@ impl ItemBehavior for SpawnEggItem {
                 .award_stat(&vanilla_stat_types::ITEM_USED, stack.item());
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use glam::DVec3;
+    use steel_registry::{vanilla_blocks, vanilla_entities, vanilla_items};
+    use steel_utils::types::{GameType, InteractionHand, UpdateFlags};
+    use steel_utils::{BlockPos, ChunkPos};
+
+    use super::*;
+    use crate::behavior::init_behaviors;
+    use crate::bootstrap::init_globals;
+    use crate::entity::Entity;
+    use crate::player::game_mode::use_item;
+    use crate::test_support::{TestPlayerBuilder, fresh_test_world, insert_ready_full_chunk};
+
+    #[test]
+    fn water_spawn_egg_enforces_peaceful_difficulty() {
+        init_globals();
+        init_behaviors();
+        let fixture = fresh_test_world("spawn_egg_water_peaceful");
+        insert_ready_full_chunk(&fixture.world, ChunkPos::new(0, 0));
+
+        let water_pos = BlockPos::new(8, 65, 10);
+        assert!(fixture.world.set_block(
+            water_pos,
+            vanilla_blocks::WATER.default_state(),
+            UpdateFlags::UPDATE_ALL,
+        ));
+
+        let player = TestPlayerBuilder::new(Arc::clone(&fixture.world), "Spawner", 45).build();
+        player.base().set_position_local(DVec3::new(8.5, 64.0, 8.5));
+        player.set_rotation((0.0, 0.0));
+        player.restore_game_modes(GameType::Survival, None);
+        player
+            .abilities
+            .lock()
+            .update_for_game_mode(GameType::Survival);
+        let search = player.bounding_box().inflate(6.0);
+
+        // Peaceful blocks hostile water spawn eggs (Guardian) and does not consume the item.
+        fixture.world.set_difficulty(Difficulty::Peaceful);
+        player
+            .inventory
+            .lock()
+            .set_selected_item(ItemStack::new(&vanilla_items::GUARDIAN_SPAWN_EGG));
+        assert_eq!(
+            use_item(&player, &fixture.world, InteractionHand::MainHand),
+            InteractionResult::Fail
+        );
+        assert!(
+            player
+                .inventory
+                .lock()
+                .get_selected_item()
+                .is(&vanilla_items::GUARDIAN_SPAWN_EGG)
+        );
+        assert_eq!(
+            fixture
+                .world
+                .get_entities_in_aabb_matching(&search, |e| {
+                    e.entity_type() == &vanilla_entities::GUARDIAN
+                })
+                .len(),
+            0
+        );
+
+        // Peaceful still allows passive water spawn eggs (Cod).
+        player
+            .inventory
+            .lock()
+            .set_selected_item(ItemStack::new(&vanilla_items::COD_SPAWN_EGG));
+        assert_eq!(
+            use_item(&player, &fixture.world, InteractionHand::MainHand),
+            InteractionResult::Success
+        );
+        assert_eq!(
+            fixture
+                .world
+                .get_entities_in_aabb_matching(&search, |e| {
+                    e.entity_type() == &vanilla_entities::COD
+                })
+                .len(),
+            1
+        );
+
+        // Switching to Normal allows hostile water spawn eggs.
+        fixture.world.set_difficulty(Difficulty::Normal);
+        player
+            .inventory
+            .lock()
+            .set_selected_item(ItemStack::new(&vanilla_items::GUARDIAN_SPAWN_EGG));
+        assert_eq!(
+            use_item(&player, &fixture.world, InteractionHand::MainHand),
+            InteractionResult::Success
+        );
+        assert_eq!(
+            fixture
+                .world
+                .get_entities_in_aabb_matching(&search, |e| {
+                    e.entity_type() == &vanilla_entities::GUARDIAN
+                })
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn mob_offspring_spawn_egg_enforces_peaceful_difficulty() {
+        init_globals();
+        init_behaviors();
+        let fixture = fresh_test_world("spawn_egg_offspring_peaceful");
+        insert_ready_full_chunk(&fixture.world, ChunkPos::new(0, 0));
+
+        let player = TestPlayerBuilder::new(Arc::clone(&fixture.world), "Spawner", 46).build();
+        fixture.world.set_difficulty(Difficulty::Normal);
+        let zombie = spawn_entity(
+            &fixture.world,
+            EntitySpawnRequest {
+                entity_type: &vanilla_entities::ZOMBIE,
+                placement: EntitySpawnPlacement::Block {
+                    pos: BlockPos::new(8, 64, 9),
+                    try_move_down: false,
+                    moved_up: false,
+                },
+                reason: EntitySpawnReason::Command,
+                finalize_spawn: false,
+                play_ambient_sound: false,
+                item_stack: None,
+                user_is_operator: false,
+            },
+        )
+        .expect("zombie spawns in Normal");
+        let zombie_mob = zombie.as_mob().expect("zombie is Mob");
+
+        fixture.world.set_difficulty(Difficulty::Peaceful);
+        let mut zombie_egg = ItemStack::new(&vanilla_items::ZOMBIE_SPAWN_EGG);
+        assert_eq!(
+            SpawnEggItem::interact_with_mob(&mut zombie_egg, &player, zombie_mob),
+            InteractionResult::Pass
+        );
+        assert_eq!(zombie_egg.count(), 1);
     }
 }

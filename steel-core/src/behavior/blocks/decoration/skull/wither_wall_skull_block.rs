@@ -75,6 +75,20 @@ impl BlockBehavior for WitherWallSkullBlock {
     ) -> Option<Vec<ItemStack>> {
         self.base.get_drops(state, context)
     }
+    fn on_place(
+        &self,
+        _state: BlockStateId,
+        world: &Arc<World>,
+        pos: BlockPos,
+        _old_state: BlockStateId,
+        moved_by_piston: bool,
+    ) {
+        if moved_by_piston {
+            return;
+        }
+        WitherSkullBlock::check_spawn(world, pos);
+    }
+
     fn set_placed_by(
         &self,
         _state: BlockStateId,

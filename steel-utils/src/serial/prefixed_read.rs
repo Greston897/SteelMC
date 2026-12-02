@@ -232,6 +232,11 @@ const fn malformed_four_byte_length(first: u8, second: u8, third: u8) -> usize {
     }
 }
 
+/// Cap on the initial pre-allocation for prefixed `Vec<T>` reads so a
+/// truncated packet claiming `i32::MAX` elements fails fast instead of
+/// triggering an OOM allocation.
+const MAX_INITIAL_VEC_CAPACITY: usize = 1024;
+
 impl PrefixedRead for String {
     fn read_prefixed_bound<P: TryInto<usize> + ReadFrom>(
         data: &mut Cursor<&[u8]>,
@@ -239,10 +244,21 @@ impl PrefixedRead for String {
     ) -> Result<Self> {
         let len: usize = P::read(data)?
             .try_into()
-            .map_err(|_| Error::other("Invalid Prefix"))?;
+            .map_err(|_| Error::new(ErrorKind::InvalidData, "Invalid Prefix"))?;
 
         if len > bound {
-            return Err(Error::other("To long"));
+            return Err(Error::new(ErrorKind::InvalidData, "Too long"));
+        }
+
+        let remaining = data
+            .get_ref()
+            .len()
+            .saturating_sub(usize::try_from(data.position()).unwrap_or(usize::MAX));
+        if len > remaining {
+            return Err(Error::new(
+                ErrorKind::UnexpectedEof,
+                "prefixed string exceeds remaining input bytes",
+            ));
         }
 
         let mut buf = vec![0; len];
@@ -258,12 +274,17 @@ impl<T: ReadFrom> PrefixedRead for Vec<T> {
     ) -> Result<Self> {
         let len: usize = P::read(data)?
             .try_into()
-            .map_err(|_| Error::other("Invalid Prefix"))?;
+            .map_err(|_| Error::new(ErrorKind::InvalidData, "Invalid Prefix"))?;
 
         if len > bound {
-            return Err(Error::other("To long"));
+            return Err(Error::new(ErrorKind::InvalidData, "Too long"));
         }
-        let mut items = Vec::with_capacity(len);
+
+        let remaining = data
+            .get_ref()
+            .len()
+            .saturating_sub(usize::try_from(data.position()).unwrap_or(usize::MAX));
+        let mut items = Vec::with_capacity(len.min(remaining).min(MAX_INITIAL_VEC_CAPACITY));
         for _ in 0..len {
             items.push(T::read(data)?);
         }
@@ -375,5 +396,67 @@ mod tests {
 
         assert_eq!(error.kind(), ErrorKind::InvalidInput);
         assert_eq!(cursor.position(), 1);
+    }
+
+    #[test]
+    fn prefixed_string_rejects_huge_declared_length_without_oom() {
+        use crate::serial::PrefixedRead as _;
+
+        let mut encoded = Vec::new();
+        VarInt(i32::MAX)
+            .write(&mut encoded)
+            .expect("VarInt::MAX should encode");
+
+        // Unbounded read must fail with UnexpectedEof instead of allocating 2 GiB.
+        let unbounded_err =
+            String::read_prefixed_bound::<VarInt>(&mut Cursor::new(encoded.as_slice()), usize::MAX)
+                .expect_err("truncated prefixed string must fail before allocating");
+        assert_eq!(unbounded_err.kind(), ErrorKind::UnexpectedEof);
+
+        // Default-bounded read rejects lengths above the default bound with InvalidData.
+        let bounded_err = String::read_prefixed::<VarInt>(&mut Cursor::new(encoded.as_slice()))
+            .expect_err("over-bound prefixed string must fail");
+        assert_eq!(bounded_err.kind(), ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn prefixed_vec_rejects_huge_declared_length_without_oom() {
+        use crate::serial::PrefixedRead as _;
+
+        let mut encoded = Vec::new();
+        VarInt(i32::MAX)
+            .write(&mut encoded)
+            .expect("VarInt::MAX should encode");
+
+        // Unbounded read must cap initial Vec capacity and fail with UnexpectedEof without OOM.
+        let unbounded_err = Vec::<u32>::read_prefixed_bound::<VarInt>(
+            &mut Cursor::new(encoded.as_slice()),
+            usize::MAX,
+        )
+        .expect_err("truncated prefixed vec must fail before allocating");
+        assert_eq!(unbounded_err.kind(), ErrorKind::UnexpectedEof);
+
+        // Default-bounded read rejects lengths above the default bound with InvalidData.
+        let bounded_err = Vec::<u32>::read_prefixed::<VarInt>(&mut Cursor::new(encoded.as_slice()))
+            .expect_err("over-bound prefixed vec must fail");
+        assert_eq!(bounded_err.kind(), ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn prefixed_string_and_vec_reject_negative_varint_lengths() {
+        use crate::serial::PrefixedRead as _;
+
+        let mut encoded = Vec::new();
+        VarInt(-5)
+            .write(&mut encoded)
+            .expect("negative VarInt should encode");
+
+        let str_err = String::read_prefixed::<VarInt>(&mut Cursor::new(encoded.as_slice()))
+            .expect_err("negative string length must fail");
+        assert_eq!(str_err.kind(), ErrorKind::InvalidData);
+
+        let vec_err = Vec::<u8>::read_prefixed::<VarInt>(&mut Cursor::new(encoded.as_slice()))
+            .expect_err("negative vec length must fail");
+        assert_eq!(vec_err.kind(), ErrorKind::InvalidData);
     }
 }

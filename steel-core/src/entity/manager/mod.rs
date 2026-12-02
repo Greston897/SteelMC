@@ -5,14 +5,25 @@
 //! of chunk load state; chunks are still the persistence boundary, and only
 //! full simulated chunks tick entities.
 
-use std::{collections::BTreeMap, error::Error, fmt, iter::FusedIterator, mem, slice, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    error::Error,
+    fmt,
+    iter::FusedIterator,
+    mem, slice,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Instant,
+};
 
 use glam::DVec3;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 use steel_registry::entity_type::MobCategory;
 use steel_registry::vanilla_entities;
-use steel_utils::locks::SyncRwLock;
+use steel_utils::locks::{SyncMutex, SyncRwLock};
 use steel_utils::{BlockPos, ChunkPos, PackedSectionPos, SectionPos, WorldAabb};
 use uuid::Uuid;
 
@@ -23,6 +34,8 @@ use super::{
     Entity, NullEntityCallback, RemovalReason, SharedEntity, snapshot_old_pos_and_rot_for_tick,
     tick_vehicle_passengers_if,
 };
+use crate::server::mspt_profiler::{BatchAccum, MsptCategory, MsptProfiler};
+use crate::world::activation::{DabAiSkipGuard, EntityTickDecision, WorldActivationSnapshot};
 
 // Vanilla treats four blocks as the largest ordinary entity search extent.
 const ENTITY_SPATIAL_CELL_SIZE: f64 = 4.0;
@@ -748,30 +761,42 @@ impl EntityTickList {
         self.active.contains_key(&entity_id)
     }
 
-    fn snapshot(&self) -> Vec<SharedEntity> {
-        let mut snapshot = Vec::with_capacity(self.order.len());
-        for entity_id in self.order.iter() {
-            if let Some(entity) = self.active.get(entity_id) {
-                snapshot.push(Arc::clone(entity));
-            }
-        }
-        snapshot
+    fn is_empty(&self) -> bool {
+        self.order.len() == 0
+    }
+
+    fn len(&self) -> usize {
+        self.order.len()
     }
 }
+
+type EntityTickCandidate = (SharedEntity, Option<ChunkPos>, EntityTickDecision);
 
 /// Central world entity manager.
 pub struct WorldEntityManager {
     state: SyncRwLock<ManagerState>,
+    /// Reusable per-tick candidate storage; its lock is held only while taking/returning the Vec.
+    tick_candidate_scratch: SyncMutex<Vec<EntityTickCandidate>>,
+    /// Lock-free mirror of `state.by_hard_collision_cell.len()` so movement collision
+    /// queries skip acquiring `state.read()` when no hard-colliding entities exist.
+    hard_collision_cell_count: AtomicUsize,
+    /// Lock-free mirror of `state.tick_list.len()` so idle-world checks and
+    /// empty `tick_entities` passes skip locking `state`.
+    ticking_entity_count: AtomicUsize,
 }
 
 impl fmt::Debug for WorldEntityManager {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let state = self.state.read();
+        let hard_collision_cells = self.hard_collision_cell_count.load(Ordering::Relaxed);
+        let ticking_entities = self.ticking_entity_count.load(Ordering::Relaxed);
         f.debug_struct("WorldEntityManager")
             .field("chunk_visibility", &state.chunk_visibility.len())
             .field("live_entities", &state.live_by_id.len())
             .field("unloading_chunks", &state.unloading_by_chunk.len())
-            .finish()
+            .field("hard_collision_cells", &hard_collision_cells)
+            .field("ticking_entities", &ticking_entities)
+            .finish_non_exhaustive()
     }
 }
 
@@ -781,7 +806,31 @@ impl WorldEntityManager {
     pub fn new() -> Self {
         Self {
             state: SyncRwLock::new(ManagerState::default()),
+            tick_candidate_scratch: SyncMutex::new(Vec::new()),
+            hard_collision_cell_count: AtomicUsize::new(0),
+            ticking_entity_count: AtomicUsize::new(0),
         }
+    }
+
+    #[inline]
+    fn sync_hard_collision_count(&self, state: &ManagerState) {
+        self.hard_collision_cell_count
+            .store(state.by_hard_collision_cell.len(), Ordering::Release);
+        self.ticking_entity_count
+            .store(state.tick_list.len(), Ordering::Release);
+    }
+
+    #[inline]
+    fn sync_ticking_entity_count(&self, state: &ManagerState) {
+        self.ticking_entity_count
+            .store(state.tick_list.len(), Ordering::Release);
+    }
+
+    /// Returns whether at least one entity is currently in the world's ticking set.
+    #[must_use]
+    #[inline]
+    pub fn has_ticking_entities(&self) -> bool {
+        self.ticking_entity_count.load(Ordering::Acquire) > 0
     }
 
     /// Returns whether runtime entity ownership for this chunk is loaded.
@@ -824,6 +873,7 @@ impl WorldEntityManager {
                 result.ticking_started.extend(lifecycle.ticking_started);
                 result.restored.push(entity);
             }
+            self.sync_hard_collision_count(&state);
         }
 
         result
@@ -845,7 +895,9 @@ impl WorldEntityManager {
             return EntityLifecycleChanges::default();
         }
 
-        Self::apply_chunk_visibility_change(&mut state, pos, previous, visibility)
+        let lifecycle = Self::apply_chunk_visibility_change(&mut state, pos, previous, visibility);
+        self.sync_ticking_entity_count(&state);
+        lifecycle
     }
 
     fn push_unique_entity(
@@ -926,6 +978,7 @@ impl WorldEntityManager {
                 .extend(retained);
         }
 
+        self.sync_hard_collision_count(&state);
         result
     }
 
@@ -1019,9 +1072,9 @@ impl WorldEntityManager {
         );
         Self::validate_live_entries(&state, slice::from_ref(&entry), ownership, true)?;
         Self::insert_live_entry(&mut state, entry);
-        Ok(Self::apply_entity_lifecycle_after_insert(
-            &mut state, entity_id,
-        ))
+        let lifecycle = Self::apply_entity_lifecycle_after_insert(&mut state, entity_id);
+        self.sync_hard_collision_count(&state);
+        Ok(lifecycle)
     }
 
     /// Adds a related group of live entities atomically.
@@ -1070,6 +1123,7 @@ impl WorldEntityManager {
                 &mut state, entity_id,
             ));
         }
+        self.sync_hard_collision_count(&state);
         Ok(lifecycle)
     }
 
@@ -1124,6 +1178,7 @@ impl WorldEntityManager {
     ) -> Option<SharedEntity> {
         let mut state = self.state.write();
         let entry = Self::remove_live_entry(&mut state, entity_id)?;
+        self.sync_hard_collision_count(&state);
         let entity = Arc::clone(&entry.entity);
 
         if reason.should_save() && entry.should_save() {
@@ -1314,6 +1369,9 @@ impl WorldEntityManager {
                 hard_collision_relevant,
                 retained.previous,
             );
+            if hard_collision_relevant {
+                self.sync_hard_collision_count(&state);
+            }
         }
 
         if section_changed {
@@ -1337,6 +1395,7 @@ impl WorldEntityManager {
 
         if old_ticking && !new_ticking {
             state.tick_list.remove(entity_id);
+            self.sync_ticking_entity_count(&state);
         } else if !old_ticking && new_ticking {
             let ManagerState {
                 live_by_id,
@@ -1347,6 +1406,7 @@ impl WorldEntityManager {
             if let Some(entry) = live_by_id.get(entity_id) {
                 tick_list.add(&entry.entity);
             }
+            self.sync_ticking_entity_count(&state);
         }
 
         Ok(EntityMoveUpdate {
@@ -1416,6 +1476,9 @@ impl WorldEntityManager {
             hard_collision_relevant,
             retained.previous,
         );
+        if hard_collision_relevant {
+            self.sync_hard_collision_count(&state);
+        }
     }
 
     fn can_move_manager_owned_to_chunk(
@@ -1516,10 +1579,16 @@ impl WorldEntityManager {
         aabb: &WorldAabb,
         mut predicate: impl FnMut(&dyn Entity) -> bool,
     ) -> Vec<SharedEntity> {
-        self.get_entities_in_aabb(aabb)
-            .into_iter()
-            .filter(|entity| predicate(entity.as_ref()))
-            .collect()
+        let state = self.state.read();
+        let mut result = Vec::new();
+
+        for entry in Self::entity_query_entries(&state, aabb) {
+            if entry.accessible && predicate(entry.entity.as_ref()) {
+                result.push(Arc::clone(&entry.entity));
+            }
+        }
+
+        result
     }
 
     /// Returns whether any live entity intersects `aabb` and matches `predicate`.
@@ -1570,6 +1639,12 @@ impl WorldEntityManager {
         candidates: EntityCollisionCandidates,
         mut predicate: impl FnMut(&dyn Entity) -> bool,
     ) -> Vec<WorldAabb> {
+        if candidates == EntityCollisionCandidates::HardCollisionRelevant
+            && self.hard_collision_cell_count.load(Ordering::Acquire) == 0
+        {
+            return Vec::new();
+        }
+
         let colliding_entities = self
             .movement_collision_candidate_snapshot(aabb, candidates)
             .into_iter()
@@ -1593,6 +1668,12 @@ impl WorldEntityManager {
         candidates: EntityCollisionCandidates,
         mut predicate: impl FnMut(&dyn Entity) -> bool,
     ) -> bool {
+        if candidates == EntityCollisionCandidates::HardCollisionRelevant
+            && self.hard_collision_cell_count.load(Ordering::Acquire) == 0
+        {
+            return false;
+        }
+
         self.movement_collision_candidate_snapshot(aabb, candidates)
             .into_iter()
             .any(|entity| entity.bounding_box().intersects(*aabb) && predicate(entity.as_ref()))
@@ -1603,6 +1684,12 @@ impl WorldEntityManager {
         aabb: &WorldAabb,
         candidates: EntityCollisionCandidates,
     ) -> SmallVec<[SharedEntity; 8]> {
+        if candidates == EntityCollisionCandidates::HardCollisionRelevant
+            && self.hard_collision_cell_count.load(Ordering::Acquire) == 0
+        {
+            return SmallVec::new();
+        }
+
         let state = self.state.read();
         let mut snapshot = SmallVec::new();
 
@@ -1866,12 +1953,17 @@ impl WorldEntityManager {
         self.state.read().live_by_id.len()
     }
 
+    #[must_use]
+    /// Returns the lock-free cached count of entities currently in the ticking set.
+    pub fn ticking_entity_count(&self) -> usize {
+        self.ticking_entity_count.load(Ordering::Acquire)
+    }
+
     /// Ticks live entities currently in the ticking visibility set.
     ///
     /// When `is_overloaded` is true the tick prioritizes lightest + critical
     /// first (players, combat) and round-robin defers idle AI to keep MSPT
     /// low without desync – every entity still ticks at least every 2 ticks.
-    #[expect(clippy::cast_lossless, reason = "u64 to i64")]
     pub fn tick_entities(
         &self,
         tick_count: i32,
@@ -1879,47 +1971,127 @@ impl WorldEntityManager {
         is_overloaded: bool,
         overload_ticks: u32,
     ) -> FxHashSet<ChunkPos> {
-        let mut dirty_chunks = FxHashSet::with_capacity_and_hasher(8, FxBuildHasher);
-        let tick_candidates = self.ticking_entities_snapshot();
+        self.tick_entities_profiled(
+            tick_count,
+            runs_normally,
+            is_overloaded,
+            overload_ticks,
+            None,
+            None,
+        )
+    }
 
-        // Single state read for all entity context lookups during this tick.
-        // Avoids N separate read-lock acquisitions (one per entity) on the hot path.
-        let state = self.state.read();
-        let mut entity_ctx: FxHashMap<i32, (Option<ChunkPos>, bool, EntityOwnership)> =
-            FxHashMap::with_capacity_and_hasher(tick_candidates.len(), FxBuildHasher);
-        for entity in &tick_candidates {
-            if let Some(entry) = state.live_by_id.get(entity.id()) {
-                if Self::has_pending_world_change_in_vehicle_chain(&entry.entity) {
+    /// Ticks live entities while optionally recording per-entity-type MSPT samples.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "entity ticking loop keeps vanilla despawn, proximity activation, overload deferral, and per-type profiling together"
+    )]
+    pub(crate) fn tick_entities_profiled(
+        &self,
+        tick_count: i32,
+        runs_normally: bool,
+        is_overloaded: bool,
+        overload_ticks: u32,
+        activation: Option<&WorldActivationSnapshot>,
+        profiler: Option<(&MsptProfiler, &Arc<str>)>,
+    ) -> FxHashSet<ChunkPos> {
+        if !self.has_ticking_entities() {
+            return FxHashSet::default();
+        }
+        let snapshot_start = profiler.map(|_| Instant::now());
+        let activation_active = activation.filter(|snap| snap.is_active());
+        let tick_count_u64 = u64::from(tick_count.cast_unsigned());
+
+        // Reuse the high-water candidate allocation across ticks. The state lock is still
+        // released before callbacks run, preserving entity lifecycle/reentrancy behavior.
+        let mut tick_candidates = mem::take(&mut *self.tick_candidate_scratch.lock());
+        tick_candidates.clear();
+        {
+            let state = self.state.read();
+            if state.tick_list.is_empty() {
+                drop(state);
+                *self.tick_candidate_scratch.lock() = tick_candidates;
+                return FxHashSet::default();
+            }
+            let cap = if activation_active.is_some() {
+                // Sleeping filters usually reduce this set, but dense active crowds
+                // often retain most entities. Reserve the existing bounded maximum
+                // up front so the candidate buffer does not grow and copy mid-scan.
+                state.tick_list.len().clamp(8, 256)
+            } else {
+                state.tick_list.len()
+            };
+            if tick_candidates.capacity() < cap {
+                tick_candidates.reserve(cap);
+            }
+            for entity_id in state.tick_list.order.iter() {
+                let Some(entry) = state.live_by_id.get(*entity_id) else {
+                    continue;
+                };
+                if entry.entity.is_removed()
+                    || Self::is_entity_frozen_by_tick_rate(entry.entity.as_ref(), runs_normally)
+                    || Self::has_pending_world_change_in_vehicle_chain(&entry.entity)
+                {
                     continue;
                 }
-                entity_ctx.insert(
-                    entity.id(),
-                    (
-                        (entry.ownership == EntityOwnership::ManagerOwned).then_some(entry.chunk),
-                        state.tick_list.contains(entity.id()),
-                        entry.ownership,
-                    ),
-                );
+                if let Some(snap) = activation_active
+                    && entry.entity.base().is_ear_sleeping()
+                    && !entry.entity.has_passengers()
+                    && !entry.entity.is_passenger()
+                    && snap.can_skip_sleeping_entity_chunk(entry.chunk, *entity_id, tick_count_u64)
+                {
+                    continue;
+                }
+                let decision = match activation_active {
+                    Some(snap) => snap.entity_tick_decision(entry.entity.as_ref(), tick_count_u64),
+                    None => EntityTickDecision::Full,
+                };
+                if decision == EntityTickDecision::InactiveSkip {
+                    entry.entity.base().set_ear_sleeping(true);
+                    continue;
+                }
+                entry.entity.base().set_ear_sleeping(false);
+                tick_candidates.push((
+                    Arc::clone(&entry.entity),
+                    (entry.ownership == EntityOwnership::ManagerOwned).then_some(entry.chunk),
+                    decision,
+                ));
             }
         }
-        drop(state);
+        if let (Some((prof, world_tag)), Some(start)) = (profiler, snapshot_start) {
+            prof.record_world_span(
+                MsptCategory::Entity,
+                world_tag,
+                "entity_mgr.snapshot_candidates",
+                start.elapsed(),
+                tick_candidates.len() as u64,
+                "steel-core/src/entity/manager/mod.rs (WorldEntityManager::tick_entities_profiled)",
+                "Reuse candidate buffer or avoid Arc::clone per ticking entity if snapshot dominates.",
+            );
+        }
 
-        for entity in tick_candidates {
-            let Some((entity_chunk, _in_tick_list, _ownership)) = entity_ctx.get(&entity.id())
-            else {
-                continue;
-            };
+        let mut dirty_chunks = FxHashSet::default();
+        let mut tick_batch: Option<FxHashMap<&'static str, BatchAccum>> =
+            profiler.map(|_| FxHashMap::with_capacity_and_hasher(32, FxBuildHasher));
+        let mut despawn_batch: Option<FxHashMap<&'static str, BatchAccum>> =
+            profiler.map(|_| FxHashMap::with_capacity_and_hasher(32, FxBuildHasher));
 
+        // Keep the candidate vector's allocation for the next tick instead of consuming it.
+        #[expect(
+            clippy::iter_with_drain,
+            reason = "reuse the candidate allocation on the next tick"
+        )]
+        for (entity, entity_chunk, decision) in tick_candidates.drain(..) {
             if entity.is_removed() {
                 continue;
             }
 
-            if Self::is_entity_frozen_by_tick_rate(entity.as_ref(), runs_normally) {
-                continue;
-            }
-
-            let entity_chunk = *entity_chunk;
+            let despawn_start = despawn_batch.as_ref().map(|_| Instant::now());
             entity.check_despawn();
+            if let (Some(map), Some(start)) = (despawn_batch.as_mut(), despawn_start) {
+                let type_name: &'static str = &entity.entity_type().key.path;
+                map.entry(type_name).or_default().add(start.elapsed());
+            }
             if entity.is_removed() {
                 if let Some(chunk) = entity_chunk {
                     dirty_chunks.insert(chunk);
@@ -1931,58 +2103,101 @@ impl WorldEntityManager {
                 continue;
             }
 
-            // Overload handling: lightest + most important first — честная tier-логика.
-            // Critical (players, vehicle with player) — всегда тикает (десинк сохранения).
-            // Deferred (item/xp/cloud + passive) — деферится сразу при любом overload.
-            // Important (hostile/villager) — только после 3 тиков подряд.
-            // Подключено к ядру через overload_ticks (hysteresis), бюджет — без десинка,
-            // каждый тикает хотя бы каждый 2-й тик.
-            if is_overloaded {
-                let is_player = entity.entity_type() == &vanilla_entities::PLAYER;
-                if !is_player {
-                    // Оптимизация без хуйни: прямые указательные сравнения вместо 3× path.contains (аллокации/сравнение строк на каждом тике).
-                    // Подключено к ядру идеал: ITEM / EXPERIENCE_ORB / AREA_EFFECT_CLOUD — самые лёгкие Deferred, деферятся сразу.
-                    let entity_type = entity.entity_type();
-                    let is_heavy_idle = entity_type == &vanilla_entities::ITEM
-                        || entity_type == &vanilla_entities::EXPERIENCE_ORB
-                        || entity_type == &vanilla_entities::AREA_EFFECT_CLOUD;
-                    let mob_cat = entity.entity_type().mob_category;
-                    // Tier mapping: MISC with heavy_idle or CREATURE/AMBIENT => Deferred (сразу), MONSTER => Important (после 3)
-                    let is_deferred_tier = is_heavy_idle
-                        || matches!(
-                            mob_cat,
-                            MobCategory::Creature
-                                | MobCategory::Ambient
-                                | MobCategory::WaterAmbient
-                                | MobCategory::WaterCreature
-                                | MobCategory::Axolotls
-                                | MobCategory::UndergroundWaterCreature
-                                | MobCategory::Misc
-                        );
-                    let should_defer = if is_deferred_tier {
-                        true
-                    } else {
-                        // Important — только после 3 подряд
-                        overload_ticks > 3
-                    };
-                    if should_defer {
-                        let defer_bit = i64::from(is_heavy_idle);
-                        if (i64::from(entity.id()) + tick_count as i64 + defer_bit) % 2 == 0 {
-                            continue;
-                        }
-                    }
-                }
+            if is_overloaded
+                && Self::should_defer_entity_under_overload(
+                    entity.as_ref(),
+                    tick_count,
+                    overload_ticks,
+                )
+            {
+                continue;
             }
 
             // Vanilla deliberately has no same-tick de-duplication here. A relationship change
             // may make an entity tick once as a passenger and once from its later root-list slot.
-            self.tick_non_passenger(&entity, &mut dirty_chunks);
+            let entity_start = tick_batch.as_ref().map(|_| Instant::now());
+            if decision == EntityTickDecision::DabAiSkipped {
+                let _dab_guard = DabAiSkipGuard::enter();
+                self.tick_non_passenger(&entity, entity_chunk, &mut dirty_chunks);
+            } else {
+                self.tick_non_passenger(&entity, entity_chunk, &mut dirty_chunks);
+            }
+            if let (Some(map), Some(start)) = (tick_batch.as_mut(), entity_start) {
+                let type_name: &'static str = &entity.entity_type().key.path;
+                map.entry(type_name).or_default().add(start.elapsed());
+            }
         }
+
+        if let Some((prof, world_tag)) = profiler {
+            if let Some(map) = tick_batch.as_ref() {
+                prof.record_batch(
+                    MsptCategory::Entity,
+                    world_tag,
+                    "entity:",
+                    "steel-core/src/entity/ (Entity::tick / Mob::ai_step / LivingEntity::tick)",
+                    "Inspect this entity type's AI goals, pathfinding, collision queries, and block lookups.",
+                    map,
+                );
+            }
+            if let Some(map) = despawn_batch.as_ref() {
+                prof.record_batch(
+                    MsptCategory::Entity,
+                    world_tag,
+                    "entity_despawn:",
+                    "steel-core/src/entity/mob/ (Mob::check_despawn)",
+                    "Optimize nearest-player distance lookup during mob despawn checks.",
+                    map,
+                );
+            }
+        }
+        *self.tick_candidate_scratch.lock() = tick_candidates;
         dirty_chunks
     }
 
-    fn ticking_entities_snapshot(&self) -> Vec<SharedEntity> {
-        self.state.read().tick_list.snapshot()
+    fn should_defer_entity_under_overload(
+        entity: &dyn Entity,
+        tick_count: i32,
+        overload_ticks: u32,
+    ) -> bool {
+        // Overload handling: lightest + most important first — честная tier-логика.
+        // Critical (players, vehicle with player) — всегда тикает (десинк сохранения).
+        // Deferred (item/xp/cloud + passive) — деферится сразу при любом overload.
+        // Important (hostile/villager) — только после 3 тиков подряд.
+        // Подключено к ядру через overload_ticks (hysteresis), бюджет — без десинка,
+        // каждый тикает хотя бы каждый 2-й тик.
+        let entity_type = entity.entity_type();
+        if entity_type == &vanilla_entities::PLAYER {
+            return false;
+        }
+        // Оптимизация без хуйни: прямые указательные сравнения вместо 3× path.contains (аллокации/сравнение строк на каждом тике).
+        // Подключено к ядру идеал: ITEM / EXPERIENCE_ORB / AREA_EFFECT_CLOUD — самые лёгкие Deferred, деферятся сразу.
+        let is_heavy_idle = entity_type == &vanilla_entities::ITEM
+            || entity_type == &vanilla_entities::EXPERIENCE_ORB
+            || entity_type == &vanilla_entities::AREA_EFFECT_CLOUD;
+        let mob_cat = entity_type.mob_category;
+        // Tier mapping: MISC with heavy_idle or CREATURE/AMBIENT => Deferred (сразу), MONSTER => Important (после 3)
+        let is_deferred_tier = is_heavy_idle
+            || matches!(
+                mob_cat,
+                MobCategory::Creature
+                    | MobCategory::Ambient
+                    | MobCategory::WaterAmbient
+                    | MobCategory::WaterCreature
+                    | MobCategory::Axolotls
+                    | MobCategory::UndergroundWaterCreature
+                    | MobCategory::Misc
+            );
+        let should_defer = if is_deferred_tier {
+            true
+        } else {
+            // Important — только после 3 подряд
+            overload_ticks > 3
+        };
+        if !should_defer {
+            return false;
+        }
+        let defer_bit = i64::from(is_heavy_idle);
+        (i64::from(entity.id()) + i64::from(tick_count) + defer_bit) % 2 == 0
     }
 
     fn live_manager_owned_entity_chunk(&self, entity_id: i32) -> Option<ChunkPos> {
@@ -2170,12 +2385,25 @@ impl WorldEntityManager {
         }
     }
 
-    fn tick_non_passenger(&self, entity: &SharedEntity, dirty_chunks: &mut FxHashSet<ChunkPos>) {
+    fn tick_non_passenger(
+        &self,
+        entity: &SharedEntity,
+        entity_chunk: Option<ChunkPos>,
+        dirty_chunks: &mut FxHashSet<ChunkPos>,
+    ) {
         snapshot_old_pos_and_rot_for_tick(entity.as_ref());
         entity.advance_tick_count();
         Arc::clone(entity).tick();
-        self.mark_dirty_after_tick(entity, dirty_chunks);
-        self.tick_vehicle_passengers(entity.as_ref(), dirty_chunks);
+        if entity_chunk.is_some() {
+            if entity.is_removed() || entity.is_world_change_pending() {
+                self.mark_dirty_after_tick(entity, dirty_chunks);
+            } else {
+                dirty_chunks.insert(ChunkPos::from_entity_pos(entity.position()));
+            }
+        }
+        if entity.has_passengers() {
+            self.tick_vehicle_passengers(entity.as_ref(), dirty_chunks);
+        }
     }
 
     fn tick_vehicle_passengers(
@@ -2341,8 +2569,37 @@ impl WorldEntityManager {
         );
 
         Self::remove_from_chunk(state, entry.chunk, entity_id);
+        Self::compact_sparse_tables(state);
 
         Some(entry)
+    }
+
+    fn compact_sparse_tables(state: &mut ManagerState) {
+        if state.by_spatial_cell.capacity() > 1024
+            && state.by_spatial_cell.len().saturating_mul(8) < state.by_spatial_cell.capacity()
+        {
+            let target = state.by_spatial_cell.len().saturating_mul(2).max(256);
+            state.by_spatial_cell.shrink_to(target);
+        }
+        if state.by_hard_collision_cell.capacity() > 256
+            && state.by_hard_collision_cell.len().saturating_mul(8)
+                < state.by_hard_collision_cell.capacity()
+        {
+            let target = state.by_hard_collision_cell.len().saturating_mul(2).max(64);
+            state.by_hard_collision_cell.shrink_to(target);
+        }
+        if state.live_by_uuid.capacity() > 1024
+            && state.live_by_uuid.len().saturating_mul(8) < state.live_by_uuid.capacity()
+        {
+            let target = state.live_by_uuid.len().saturating_mul(2).max(256);
+            state.live_by_uuid.shrink_to(target);
+        }
+        if state.tick_list.active.capacity() > 1024
+            && state.tick_list.active.len().saturating_mul(8) < state.tick_list.active.capacity()
+        {
+            let target = state.tick_list.active.len().saturating_mul(2).max(256);
+            state.tick_list.active.shrink_to(target);
+        }
     }
 
     fn next_section_order(state: &mut ManagerState) -> u64 {

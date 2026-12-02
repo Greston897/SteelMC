@@ -1,0 +1,963 @@
+//! Continuous low-overhead MSPT profiler ("прослушка") and report generator.
+//!
+//! Captures tick phase timings across the server loop, worlds, chunk map,
+//! entity ticking (per entity type), block entity ticking (per block entity
+//! type), scheduled block/fluid ticks, block events, spawners, entity tracker,
+//! chunk sending, and inbound packet handlers.
+//!
+//! Hot loops accumulate per-type timings on the stack via [`BatchAccum`] and
+//! flush once per tick under a single lock, keeping overhead negligible while
+//! exposing the real TOP-100 MSPT contributors via `/msptcheck` and CI probes.
+
+use std::cmp::Ordering as CmpOrdering;
+use std::collections::VecDeque;
+use std::fmt::Write as _;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use rustc_hash::{FxBuildHasher, FxHashMap};
+use steel_utils::locks::SyncMutex;
+
+#[cfg(test)]
+mod tests;
+
+/// Maximum number of top processes returned in `/msptcheck` and reports.
+pub const MAX_TOP_ENTRIES: usize = 100;
+/// Number of rows shown per `/msptcheck` chat page (10 pages = TOP-100).
+pub const ENTRIES_PER_PAGE: usize = 10;
+/// Maximum byte length for the clipboard report so it safely fits inside a
+/// Minecraft chat `ClickEvent::CopyToClipboard` NBT string (`<= 32_767` bytes).
+pub const MAX_CLIPBOARD_REPORT_BYTES: usize = 26_000;
+/// Rolling tick window size used for recent averages and p95/p99 percentiles.
+const ROLLING_WINDOW_TICKS: usize = 120;
+/// Target tick budget in milliseconds at 20 TPS.
+const TARGET_TICK_MS: f64 = 50.0;
+/// Nanoseconds in one millisecond.
+const NANOS_PER_MS: f64 = 1_000_000.0;
+/// Hard cap on distinct tracked keys to guard against unbounded RAM growth.
+const MAX_TRACKED_KEYS: usize = 1024;
+
+/// High-level subsystem category for a profiled MSPT process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum MsptCategory {
+    /// Server-wide tick loop phase (commands, joins, jobs, saves).
+    Server,
+    /// World-level tick orchestration phase.
+    World,
+    /// Chunk map scheduling, generation handoff, tickets, random ticks, unloads.
+    Chunk,
+    /// Entity ticking grouped by entity type.
+    Entity,
+    /// Block-entity ticking grouped by block entity type.
+    BlockEntity,
+    /// Scheduled block tick callbacks grouped by block type.
+    ScheduledBlock,
+    /// Scheduled fluid tick callbacks grouped by fluid type.
+    ScheduledFluid,
+    /// Server block events (pistons, note blocks, chests, etc.).
+    BlockEvent,
+    /// Natural and custom mob spawners.
+    Spawner,
+    /// Entity visibility tracking and delta synchronization.
+    Tracker,
+    /// Inbound play packet handlers grouped by packet kind.
+    Packet,
+    /// Chunk preparation, encoding, and network commit.
+    ChunkSend,
+}
+
+impl MsptCategory {
+    /// Compact bracket tag displayed in `/msptcheck` and reports.
+    #[must_use]
+    pub const fn tag(self) -> &'static str {
+        match self {
+            Self::Server => "server",
+            Self::World => "world",
+            Self::Chunk => "chunk",
+            Self::Entity => "entity",
+            Self::BlockEntity => "block_entity",
+            Self::ScheduledBlock => "sched_block",
+            Self::ScheduledFluid => "sched_fluid",
+            Self::BlockEvent => "block_event",
+            Self::Spawner => "spawner",
+            Self::Tracker => "tracker",
+            Self::Packet => "packet",
+            Self::ChunkSend => "chunk_send",
+        }
+    }
+}
+
+/// Sort metric for `/msptcheck` rankings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MsptSortBy {
+    /// Average milliseconds per server tick (default).
+    #[default]
+    Avg,
+    /// Single-tick peak spike in milliseconds.
+    Max,
+    /// 95th percentile per active tick in the rolling window.
+    P95,
+    /// Cumulative milliseconds spent since the last reset.
+    Total,
+    /// Average calls per tick.
+    Calls,
+}
+
+impl MsptSortBy {
+    /// Canonical lowercase CLI identifier.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Avg => "avg",
+            Self::Max => "max",
+            Self::P95 => "p95",
+            Self::Total => "total",
+            Self::Calls => "calls",
+        }
+    }
+
+    /// Parses a CLI sort key.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "avg" | "mspt" => Some(Self::Avg),
+            "max" | "spike" | "peak" => Some(Self::Max),
+            "p95" => Some(Self::P95),
+            "total" | "sum" => Some(Self::Total),
+            "calls" | "count" => Some(Self::Calls),
+            _ => None,
+        }
+    }
+
+    /// Cycles to the next sort mode for interactive chat buttons.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Avg => Self::P95,
+            Self::P95 => Self::Max,
+            Self::Max => Self::Total,
+            Self::Total => Self::Calls,
+            Self::Calls => Self::Avg,
+        }
+    }
+}
+
+/// Stack-local accumulator used by hot per-type loops (entities, block
+/// entities, scheduled ticks) to avoid taking the profiler lock per item.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BatchAccum {
+    /// Accumulated nanoseconds across all calls in the current tick.
+    pub total_nanos: u64,
+    /// Number of calls recorded in the current tick.
+    pub calls: u64,
+    /// Slowest single call in nanoseconds during the current tick.
+    pub max_call_nanos: u64,
+}
+
+impl BatchAccum {
+    /// Adds one measured call duration to this batch accumulator.
+    pub fn add(&mut self, elapsed: Duration) {
+        let nanos = duration_to_u64_nanos(elapsed);
+        self.total_nanos = self.total_nanos.saturating_add(nanos);
+        self.calls = self.calls.saturating_add(1);
+        if nanos > self.max_call_nanos {
+            self.max_call_nanos = nanos;
+        }
+    }
+}
+
+/// Optional server-wide runtime context attached to exported diagnostic reports.
+#[derive(Clone, Debug, Default)]
+pub struct MsptServerContext {
+    /// Current number of online players.
+    pub online_players: usize,
+    /// Whether the overload guard currently considers the server overloaded.
+    pub is_overloaded: bool,
+    /// Consecutive ticks spent overloaded.
+    pub overload_ticks: u32,
+    /// Per-world live counts `(world_key, loaded_chunks, ticking_entities, players)`.
+    pub worlds: Vec<(String, usize, usize, usize)>,
+}
+
+/// Snapshot of one profiled process row for `/msptcheck` and reports.
+#[derive(Clone, Debug)]
+pub struct MsptProcessStats {
+    /// 1-based rank in the sorted report.
+    pub rank: usize,
+    /// Subsystem category.
+    pub category: MsptCategory,
+    /// Scope such as `"server"` or `"minecraft:overworld"`.
+    pub scope: String,
+    /// Specific process identifier (e.g. `"entity:zombie"`, `"chunk.random_ticks"`).
+    pub name: String,
+    /// Average milliseconds per sampled server tick since reset.
+    pub avg_ms_per_tick: f64,
+    /// Average milliseconds per active tick in the recent rolling window.
+    pub rolling_avg_ms: f64,
+    /// 95th percentile milliseconds per active tick in the rolling window.
+    pub p95_ms: f64,
+    /// Peak single-tick duration in milliseconds.
+    pub max_tick_ms: f64,
+    /// Peak single-call duration in milliseconds.
+    pub max_call_ms: f64,
+    /// Percentage of the server's average tick duration.
+    pub share_percent: f64,
+    /// Average calls per sampled tick.
+    pub avg_calls_per_tick: f64,
+    /// Total calls since reset.
+    pub total_calls: u64,
+    /// Total milliseconds spent since reset.
+    pub total_ms: f64,
+    /// Number of ticks in which this process executed.
+    pub active_ticks: u64,
+    /// Source file / subsystem location for fixing the bottleneck.
+    pub code_location: &'static str,
+    /// Concise optimization hint for this process.
+    pub fix_hint: &'static str,
+}
+
+/// Complete profiler snapshot used to render `/msptcheck` pages and reports.
+#[derive(Clone, Debug)]
+pub struct MsptReportSnapshot {
+    /// Whether profiling is currently enabled.
+    pub enabled: bool,
+    /// Sort mode used to rank `entries`.
+    pub sort_by: MsptSortBy,
+    /// Total game ticks recorded since the last reset.
+    pub sampled_ticks: u64,
+    /// Number of recorded ticks exceeding 50 ms.
+    pub overloaded_ticks: u64,
+    /// Seconds elapsed since the last reset.
+    pub uptime_secs: f64,
+    /// Average full-tick duration in milliseconds (rolling window).
+    pub avg_tick_ms: f64,
+    /// Median (p50) full-tick duration in milliseconds (rolling window).
+    pub median_tick_ms: f64,
+    /// 95th percentile full-tick duration in milliseconds (rolling window).
+    pub p95_tick_ms: f64,
+    /// 99th percentile full-tick duration in milliseconds (rolling window).
+    pub p99_tick_ms: f64,
+    /// Peak full-tick duration in milliseconds since reset.
+    pub max_tick_ms: f64,
+    /// Estimated TPS derived from `avg_tick_ms`.
+    pub estimated_tps: f64,
+    /// Total distinct tracked processes across all categories.
+    pub total_tracked_processes: usize,
+    /// Top ranked entries (up to `MAX_TOP_ENTRIES`).
+    pub entries: Vec<MsptProcessStats>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ProcessKey {
+    category: MsptCategory,
+    scope: Arc<str>,
+    name: Arc<str>,
+}
+
+#[derive(Debug)]
+struct ProcessEntry {
+    total_nanos: u64,
+    total_calls: u64,
+    active_ticks: u64,
+    max_tick_nanos: u64,
+    max_call_nanos: u64,
+    recent_tick_nanos: VecDeque<u64>,
+    code_location: &'static str,
+    fix_hint: &'static str,
+}
+
+impl ProcessEntry {
+    fn new(code_location: &'static str, fix_hint: &'static str) -> Self {
+        Self {
+            total_nanos: 0,
+            total_calls: 0,
+            active_ticks: 0,
+            max_tick_nanos: 0,
+            max_call_nanos: 0,
+            recent_tick_nanos: VecDeque::with_capacity(ROLLING_WINDOW_TICKS),
+            code_location,
+            fix_hint,
+        }
+    }
+
+    fn record(&mut self, tick_nanos: u64, calls: u64, max_call_nanos: u64) {
+        self.total_nanos = self.total_nanos.saturating_add(tick_nanos);
+        self.total_calls = self.total_calls.saturating_add(calls);
+        self.active_ticks = self.active_ticks.saturating_add(1);
+        if tick_nanos > self.max_tick_nanos {
+            self.max_tick_nanos = tick_nanos;
+        }
+        if max_call_nanos > self.max_call_nanos {
+            self.max_call_nanos = max_call_nanos;
+        }
+        if self.recent_tick_nanos.len() == ROLLING_WINDOW_TICKS {
+            self.recent_tick_nanos.pop_front();
+        }
+        self.recent_tick_nanos.push_back(tick_nanos);
+    }
+}
+
+#[derive(Debug)]
+struct ProfilerState {
+    started_at: Instant,
+    sampled_ticks: u64,
+    overloaded_ticks: u64,
+    total_tick_nanos: u64,
+    max_tick_nanos: u64,
+    recent_tick_nanos: VecDeque<u64>,
+    entries: FxHashMap<ProcessKey, ProcessEntry>,
+    /// Reusable intern table for common scopes (`"server"`, world keys) to avoid
+    /// allocating `Arc<str>` on every span write.
+    interned_scopes: FxHashMap<String, Arc<str>>,
+    /// Reusable intern table for static process names to avoid reallocating
+    /// `Arc<str>` on hot paths.
+    interned_names: FxHashMap<&'static str, Arc<str>>,
+    /// Reusable intern table for `(prefix, static_name)` pairs (entities, block
+    /// entities, scheduled ticks) so batch flushes allocate zero bytes after warmup.
+    interned_prefixed_names: FxHashMap<(&'static str, &'static str), Arc<str>>,
+}
+
+impl ProfilerState {
+    fn new() -> Self {
+        Self {
+            started_at: Instant::now(),
+            sampled_ticks: 0,
+            overloaded_ticks: 0,
+            total_tick_nanos: 0,
+            max_tick_nanos: 0,
+            recent_tick_nanos: VecDeque::with_capacity(ROLLING_WINDOW_TICKS),
+            entries: FxHashMap::with_capacity_and_hasher(128, FxBuildHasher),
+            interned_scopes: FxHashMap::with_capacity_and_hasher(8, FxBuildHasher),
+            interned_names: FxHashMap::with_capacity_and_hasher(128, FxBuildHasher),
+            interned_prefixed_names: FxHashMap::with_capacity_and_hasher(128, FxBuildHasher),
+        }
+    }
+
+    fn reset(&mut self) {
+        self.started_at = Instant::now();
+        self.sampled_ticks = 0;
+        self.overloaded_ticks = 0;
+        self.total_tick_nanos = 0;
+        self.max_tick_nanos = 0;
+        self.recent_tick_nanos.clear();
+        self.entries.clear();
+    }
+
+    fn intern_scope(&mut self, scope: &str) -> Arc<str> {
+        if let Some(existing) = self.interned_scopes.get(scope) {
+            return Arc::clone(existing);
+        }
+        let arc: Arc<str> = Arc::from(scope);
+        self.interned_scopes
+            .insert(scope.to_owned(), Arc::clone(&arc));
+        arc
+    }
+
+    fn intern_static_name(&mut self, name: &'static str) -> Arc<str> {
+        if let Some(existing) = self.interned_names.get(name) {
+            return Arc::clone(existing);
+        }
+        let arc: Arc<str> = Arc::from(name);
+        self.interned_names.insert(name, Arc::clone(&arc));
+        arc
+    }
+
+    fn intern_prefixed_name(&mut self, prefix: &'static str, name: &'static str) -> Arc<str> {
+        if prefix.is_empty() {
+            return self.intern_static_name(name);
+        }
+        if let Some(existing) = self.interned_prefixed_names.get(&(prefix, name)) {
+            return Arc::clone(existing);
+        }
+        let mut combined = String::with_capacity(prefix.len() + name.len());
+        combined.push_str(prefix);
+        combined.push_str(name);
+        let arc: Arc<str> = Arc::from(combined);
+        self.interned_prefixed_names
+            .insert((prefix, name), Arc::clone(&arc));
+        arc
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "profiler insertion receives all static metadata and sample fields directly without intermediate heap structs"
+    )]
+    fn record_internal(
+        &mut self,
+        category: MsptCategory,
+        scope: Arc<str>,
+        name: Arc<str>,
+        tick_nanos: u64,
+        calls: u64,
+        max_call_nanos: u64,
+        code_location: &'static str,
+        fix_hint: &'static str,
+    ) {
+        let key = ProcessKey {
+            category,
+            scope,
+            name,
+        };
+        if let Some(entry) = self.entries.get_mut(&key) {
+            entry.record(tick_nanos, calls, max_call_nanos);
+            return;
+        }
+        if self.entries.len() >= MAX_TRACKED_KEYS {
+            return;
+        }
+        let mut entry = ProcessEntry::new(code_location, fix_hint);
+        entry.record(tick_nanos, calls, max_call_nanos);
+        self.entries.insert(key, entry);
+    }
+}
+
+/// Thread-safe server-wide MSPT profiler attached to [`crate::server::Server`]
+/// and shared with every [`crate::world::World`].
+#[derive(Debug)]
+pub struct MsptProfiler {
+    enabled: AtomicBool,
+    state: SyncMutex<ProfilerState>,
+}
+
+impl Default for MsptProfiler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MsptProfiler {
+    /// Creates a new profiler enabled by default so `/msptcheck` always has
+    /// live data immediately.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            enabled: AtomicBool::new(true),
+            state: SyncMutex::new(ProfilerState::new()),
+        }
+    }
+
+    /// Returns whether profiling is currently active.
+    #[must_use]
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.load(Ordering::Relaxed)
+    }
+
+    /// Enables or disables profiling and returns the previous state.
+    pub fn set_enabled(&self, enabled: bool) -> bool {
+        self.enabled.swap(enabled, Ordering::Relaxed)
+    }
+
+    /// Clears all accumulated tick and process metrics.
+    pub fn reset(&self) {
+        self.state.lock().reset();
+    }
+
+    /// Records the total wall-clock execution duration of one server game tick.
+    pub fn record_tick_total(&self, duration: Duration) {
+        if !self.is_enabled() {
+            return;
+        }
+        let nanos = duration_to_u64_nanos(duration);
+        let mut state = self.state.lock();
+        state.sampled_ticks = state.sampled_ticks.saturating_add(1);
+        state.total_tick_nanos = state.total_tick_nanos.saturating_add(nanos);
+        if nanos > state.max_tick_nanos {
+            state.max_tick_nanos = nanos;
+        }
+        if nanos > 50_000_000 {
+            state.overloaded_ticks = state.overloaded_ticks.saturating_add(1);
+        }
+        if state.recent_tick_nanos.len() == ROLLING_WINDOW_TICKS {
+            state.recent_tick_nanos.pop_front();
+        }
+        state.recent_tick_nanos.push_back(nanos);
+    }
+
+    /// Records a single named span duration.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "call sites pass category, scope, static process name, timing, count, and diagnostic metadata inline"
+    )]
+    pub fn record_span(
+        &self,
+        category: MsptCategory,
+        scope: &str,
+        name: &'static str,
+        duration: Duration,
+        calls: u64,
+        code_location: &'static str,
+        fix_hint: &'static str,
+    ) {
+        if !self.is_enabled() || calls == 0 {
+            return;
+        }
+        let nanos = duration_to_u64_nanos(duration);
+        let max_call = if calls <= 1 { nanos } else { nanos / calls };
+        let mut state = self.state.lock();
+        let scope_arc = state.intern_scope(scope);
+        let name_arc = state.intern_static_name(name);
+        state.record_internal(
+            category,
+            scope_arc,
+            name_arc,
+            nanos,
+            calls,
+            max_call,
+            code_location,
+            fix_hint,
+        );
+    }
+
+    /// Records a single span using a pre-interned world scope `Arc<str>`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "world call sites pass pre-interned Arc<str> scope directly to avoid lock-time hash lookup"
+    )]
+    pub fn record_world_span(
+        &self,
+        category: MsptCategory,
+        scope: &Arc<str>,
+        name: &'static str,
+        duration: Duration,
+        calls: u64,
+        code_location: &'static str,
+        fix_hint: &'static str,
+    ) {
+        if !self.is_enabled() || calls == 0 {
+            return;
+        }
+        let nanos = duration_to_u64_nanos(duration);
+        let max_call = if calls <= 1 { nanos } else { nanos / calls };
+        let mut state = self.state.lock();
+        let name_arc = state.intern_static_name(name);
+        state.record_internal(
+            category,
+            Arc::clone(scope),
+            name_arc,
+            nanos,
+            calls,
+            max_call,
+            code_location,
+            fix_hint,
+        );
+    }
+
+    /// Flushes a stack-local per-type batch (entities, block entities,
+    /// scheduled ticks, block events) under a single lock acquisition.
+    pub fn record_batch(
+        &self,
+        category: MsptCategory,
+        scope: &Arc<str>,
+        prefix: &'static str,
+        code_location: &'static str,
+        fix_hint: &'static str,
+        batch: &FxHashMap<&'static str, BatchAccum>,
+    ) {
+        if !self.is_enabled() || batch.is_empty() {
+            return;
+        }
+        let mut state = self.state.lock();
+        for (&item_name, accum) in batch {
+            if accum.calls == 0 {
+                continue;
+            }
+            let full_name = state.intern_prefixed_name(prefix, item_name);
+            state.record_internal(
+                category,
+                Arc::clone(scope),
+                full_name,
+                accum.total_nanos,
+                accum.calls,
+                accum.max_call_nanos,
+                code_location,
+                fix_hint,
+            );
+        }
+    }
+
+    /// Records a custom owned process name (primarily for tests or dynamic scopes).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "dynamic span helper mirrors record_span with owned name"
+    )]
+    pub fn record_dynamic_span(
+        &self,
+        category: MsptCategory,
+        scope: &str,
+        name: &str,
+        duration: Duration,
+        calls: u64,
+        code_location: &'static str,
+        fix_hint: &'static str,
+    ) {
+        if !self.is_enabled() || calls == 0 {
+            return;
+        }
+        let nanos = duration_to_u64_nanos(duration);
+        let max_call = if calls <= 1 { nanos } else { nanos / calls };
+        let mut state = self.state.lock();
+        let scope_arc = state.intern_scope(scope);
+        let name_arc: Arc<str> = Arc::from(name);
+        state.record_internal(
+            category,
+            scope_arc,
+            name_arc,
+            nanos,
+            calls,
+            max_call,
+            code_location,
+            fix_hint,
+        );
+    }
+
+    /// Captures a ranked snapshot of up to `limit` processes.
+    #[must_use]
+    pub fn snapshot(&self, sort_by: MsptSortBy, limit: usize) -> MsptReportSnapshot {
+        let enabled = self.is_enabled();
+        let state = self.state.lock();
+        let sampled_ticks = state.sampled_ticks;
+        let divisor_ticks = sampled_ticks.max(1) as f64;
+        let uptime_secs = state.started_at.elapsed().as_secs_f64();
+
+        let mut tick_samples: Vec<u64> = state.recent_tick_nanos.iter().copied().collect();
+        let (avg_tick_ms, median_tick_ms, p95_tick_ms, p99_tick_ms, estimated_tps) =
+            if tick_samples.is_empty() {
+                (0.0, 0.0, 0.0, 0.0, 20.0)
+            } else {
+                let sum: u64 = tick_samples.iter().copied().sum();
+                let avg = (sum as f64 / tick_samples.len() as f64) / NANOS_PER_MS;
+                let target_nanos = (TARGET_TICK_MS * NANOS_PER_MS) as u64;
+                let effective_sum_nanos: u128 = tick_samples
+                    .iter()
+                    .copied()
+                    .map(|ns| u128::from(ns.max(target_nanos)))
+                    .sum();
+                let effective_secs = effective_sum_nanos as f64 / 1_000_000_000.0;
+                let est_tps = (tick_samples.len() as f64 / effective_secs).min(20.0);
+                tick_samples.sort_unstable();
+                let median = percentile_ms(&tick_samples, 50);
+                let p95 = percentile_ms(&tick_samples, 95);
+                let p99 = percentile_ms(&tick_samples, 99);
+                (avg, median, p95, p99, est_tps)
+            };
+        let max_tick_ms = state.max_tick_nanos as f64 / NANOS_PER_MS;
+        let overall_avg_tick_ms = if sampled_ticks > 0 {
+            (state.total_tick_nanos as f64 / divisor_ticks) / NANOS_PER_MS
+        } else {
+            avg_tick_ms
+        };
+
+        let mut entries = Vec::with_capacity(state.entries.len());
+        let mut scratch = Vec::with_capacity(ROLLING_WINDOW_TICKS);
+
+        for (key, entry) in &state.entries {
+            let total_ms = entry.total_nanos as f64 / NANOS_PER_MS;
+            let avg_ms_per_tick = total_ms / divisor_ticks;
+
+            scratch.clear();
+            scratch.extend(entry.recent_tick_nanos.iter().copied());
+            let (rolling_avg_ms, p95_ms) = if scratch.is_empty() {
+                (0.0, 0.0)
+            } else {
+                let sum: u64 = scratch.iter().copied().sum();
+                let ravg = (sum as f64 / scratch.len() as f64) / NANOS_PER_MS;
+                scratch.sort_unstable();
+                (ravg, percentile_ms(&scratch, 95))
+            };
+
+            let share_percent = if overall_avg_tick_ms > 0.0 {
+                (avg_ms_per_tick / overall_avg_tick_ms) * 100.0
+            } else {
+                0.0
+            };
+
+            entries.push(MsptProcessStats {
+                rank: 0,
+                category: key.category,
+                scope: key.scope.to_string(),
+                name: key.name.to_string(),
+                avg_ms_per_tick,
+                rolling_avg_ms,
+                p95_ms,
+                max_tick_ms: entry.max_tick_nanos as f64 / NANOS_PER_MS,
+                max_call_ms: entry.max_call_nanos as f64 / NANOS_PER_MS,
+                share_percent,
+                avg_calls_per_tick: entry.total_calls as f64 / divisor_ticks,
+                total_calls: entry.total_calls,
+                total_ms,
+                active_ticks: entry.active_ticks,
+                code_location: entry.code_location,
+                fix_hint: entry.fix_hint,
+            });
+        }
+
+        let total_tracked_processes = entries.len();
+        entries.sort_by(|a, b| compare_entries(a, b, sort_by));
+        let capped = limit.min(MAX_TOP_ENTRIES);
+        entries.truncate(capped);
+        for (idx, row) in entries.iter_mut().enumerate() {
+            row.rank = idx + 1;
+        }
+
+        MsptReportSnapshot {
+            enabled,
+            sort_by,
+            sampled_ticks,
+            overloaded_ticks: state.overloaded_ticks,
+            uptime_secs,
+            avg_tick_ms,
+            median_tick_ms,
+            p95_tick_ms,
+            p99_tick_ms,
+            max_tick_ms,
+            estimated_tps,
+            total_tracked_processes,
+            entries,
+        }
+    }
+
+    /// Formats a comprehensive diagnostic report bounded to fit inside a
+    /// Minecraft `ClickEvent::CopyToClipboard` payload (`<= 28_000` bytes).
+    #[must_use]
+    pub fn format_clipboard_report(
+        &self,
+        sort_by: MsptSortBy,
+        server_context: Option<&MsptServerContext>,
+    ) -> String {
+        let snapshot = self.snapshot(sort_by, MAX_TOP_ENTRIES);
+        format_report_text(&snapshot, server_context, Some(MAX_CLIPBOARD_REPORT_BYTES))
+    }
+
+    /// Formats an unbounded full diagnostic report for CI logs, files, and
+    /// server console dumps.
+    #[must_use]
+    pub fn format_full_report(
+        &self,
+        sort_by: MsptSortBy,
+        server_context: Option<&MsptServerContext>,
+    ) -> String {
+        let snapshot = self.snapshot(sort_by, MAX_TOP_ENTRIES);
+        format_report_text(&snapshot, server_context, None)
+    }
+}
+
+fn compare_entries(a: &MsptProcessStats, b: &MsptProcessStats, sort_by: MsptSortBy) -> CmpOrdering {
+    let primary = match sort_by {
+        MsptSortBy::Avg => b.avg_ms_per_tick.total_cmp(&a.avg_ms_per_tick),
+        MsptSortBy::Max => b.max_tick_ms.total_cmp(&a.max_tick_ms),
+        MsptSortBy::P95 => b.p95_ms.total_cmp(&a.p95_ms),
+        MsptSortBy::Total => b.total_ms.total_cmp(&a.total_ms),
+        MsptSortBy::Calls => b.avg_calls_per_tick.total_cmp(&a.avg_calls_per_tick),
+    };
+    primary
+        .then_with(|| b.total_ms.total_cmp(&a.total_ms))
+        .then_with(|| a.scope.cmp(&b.scope))
+        .then_with(|| a.name.cmp(&b.name))
+}
+
+fn percentile_ms(sorted_nanos: &[u64], pct: usize) -> f64 {
+    if sorted_nanos.is_empty() {
+        return 0.0;
+    }
+    let idx = ((sorted_nanos.len().saturating_sub(1)) * pct) / 100;
+    sorted_nanos[idx] as f64 / NANOS_PER_MS
+}
+
+fn duration_to_u64_nanos(duration: Duration) -> u64 {
+    u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
+}
+
+/// Formats a complete, self-contained MSPT diagnostic report suitable for
+/// copying straight into an issue or optimization session.
+#[must_use]
+pub fn format_report_text(
+    snapshot: &MsptReportSnapshot,
+    server_context: Option<&MsptServerContext>,
+    max_bytes: Option<usize>,
+) -> String {
+    let mut out = String::with_capacity(8192);
+    append_report_header(&mut out, snapshot, server_context);
+    append_findings_section(&mut out, snapshot);
+    append_table_and_hints(&mut out, snapshot, max_bytes);
+    out
+}
+
+fn append_report_header(
+    out: &mut String,
+    snapshot: &MsptReportSnapshot,
+    server_context: Option<&MsptServerContext>,
+) {
+    let _ = writeln!(out, "=== SteelMC MSPT Diagnostic Report (TOP-100) ===");
+    let _ = writeln!(
+        out,
+        "status={} sort={} ticks={} overloaded_gt_50ms={} uptime_s={:.1} tracked_processes={}",
+        if snapshot.enabled { "ON" } else { "OFF" },
+        snapshot.sort_by.as_str(),
+        snapshot.sampled_ticks,
+        snapshot.overloaded_ticks,
+        snapshot.uptime_secs,
+        snapshot.total_tracked_processes,
+    );
+    let _ = writeln!(
+        out,
+        "tick_ms: avg={:.3} p50={:.3} p95={:.3} p99={:.3} max={:.3} est_tps={:.2}",
+        snapshot.avg_tick_ms,
+        snapshot.median_tick_ms,
+        snapshot.p95_tick_ms,
+        snapshot.p99_tick_ms,
+        snapshot.max_tick_ms,
+        snapshot.estimated_tps,
+    );
+
+    if let Some(ctx) = server_context {
+        let _ = writeln!(
+            out,
+            "server: online_players={} overloaded={} overload_streak={}",
+            ctx.online_players, ctx.is_overloaded, ctx.overload_ticks,
+        );
+        for (world_key, chunks, entities, players) in &ctx.worlds {
+            let _ = writeln!(
+                out,
+                "  world={world_key} chunks={chunks} ticking_entities={entities} players={players}",
+            );
+        }
+    }
+}
+
+fn append_findings_section(out: &mut String, snapshot: &MsptReportSnapshot) {
+    let mut findings = Vec::new();
+    for row in &snapshot.entries {
+        if is_aggregate_rollup(row) {
+            continue;
+        }
+        if row.avg_ms_per_tick >= 2.0 {
+            findings.push(format!(
+                "HOT_AVG #{}: [{}] {}::{} avg={:.3}ms/t ({:.1}%) p95={:.3}ms max={:.3}ms calls/t={:.1} @ {} -> {}",
+                row.rank,
+                row.category.tag(),
+                row.scope,
+                row.name,
+                row.avg_ms_per_tick,
+                row.share_percent,
+                row.p95_ms,
+                row.max_tick_ms,
+                row.avg_calls_per_tick,
+                row.code_location,
+                row.fix_hint,
+            ));
+        } else if row.max_tick_ms >= 15.0 {
+            findings.push(format!(
+                "SPIKE #{}: [{}] {}::{} max={:.3}ms avg={:.3}ms/t p95={:.3}ms @ {} -> {}",
+                row.rank,
+                row.category.tag(),
+                row.scope,
+                row.name,
+                row.max_tick_ms,
+                row.avg_ms_per_tick,
+                row.p95_ms,
+                row.code_location,
+                row.fix_hint,
+            ));
+        }
+        if findings.len() >= 15 {
+            break;
+        }
+    }
+
+    if !findings.is_empty() {
+        let _ = writeln!(out, "\n--- Detected MSPT Bottlenecks & Spikes ---");
+        for line in &findings {
+            let _ = writeln!(out, "{line}");
+        }
+    }
+}
+
+fn append_table_and_hints(
+    out: &mut String,
+    snapshot: &MsptReportSnapshot,
+    max_bytes: Option<usize>,
+) {
+    let _ = writeln!(
+        out,
+        "\n--- TOP-{} Processes (sorted by {}) ---",
+        snapshot.entries.len(),
+        snapshot.sort_by.as_str()
+    );
+    let _ = writeln!(
+        out,
+        "rank | cat | scope | process | avg_ms/t | p95_ms | max_ms | max_call_ms | share% | calls/t | ticks | total_ms | code_location"
+    );
+
+    let reserve_tail = 120usize;
+    let mut truncated_rows = 0usize;
+    for row in &snapshot.entries {
+        let line = format!(
+            "#{:<3} | {} | {} | {} | {:.4} | {:.4} | {:.4} | {:.4} | {:.1}% | {:.1} | {} | {:.2} | {}\n",
+            row.rank,
+            row.category.tag(),
+            row.scope,
+            row.name,
+            row.avg_ms_per_tick,
+            row.p95_ms,
+            row.max_tick_ms,
+            row.max_call_ms,
+            row.share_percent,
+            row.avg_calls_per_tick,
+            row.active_ticks,
+            row.total_ms,
+            row.code_location,
+        );
+        if let Some(cap) = max_bytes
+            && out.len() + line.len() + reserve_tail > cap
+        {
+            truncated_rows += 1;
+            continue;
+        }
+        out.push_str(&line);
+    }
+
+    if truncated_rows > 0 {
+        let _ = writeln!(
+            out,
+            "... ({truncated_rows} lower-ranked rows omitted to stay within Minecraft clipboard limit)"
+        );
+    }
+
+    let mut seen_locations = Vec::new();
+    let mut hints_block = String::new();
+    for row in &snapshot.entries {
+        if seen_locations.len() >= 12 {
+            break;
+        }
+        if seen_locations.contains(&row.code_location) {
+            continue;
+        }
+        seen_locations.push(row.code_location);
+        let _ = writeln!(hints_block, "- {}: {}", row.code_location, row.fix_hint);
+    }
+    if !hints_block.is_empty() {
+        let header = "\n--- Code Hotspots & Fix Hints ---\n";
+        let fits = max_bytes.is_none_or(|cap| out.len() + header.len() + hints_block.len() <= cap);
+        if fits {
+            out.push_str(header);
+            out.push_str(&hints_block);
+        }
+    }
+}
+
+/// Identifies top-level rollups so automatic bottleneck detection prioritizes
+/// leaf subsystems instead of flagging only `worlds_tick_total`.
+fn is_aggregate_rollup(row: &MsptProcessStats) -> bool {
+    matches!(
+        row.name.as_str(),
+        "server.worlds_tick_total"
+            | "world.tick_total"
+            | "world.chunk_map_total"
+            | "world.entities_total"
+            | "world.block_entities_total"
+            | "world.entity_tracker_total"
+            | "chunk.exec_scheduled_blocks_total"
+            | "chunk.exec_scheduled_fluids_total"
+    )
+}

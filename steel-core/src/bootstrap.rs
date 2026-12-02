@@ -7,12 +7,15 @@ use steel_registry::init_vanilla_registry;
 
 use crate::behavior::init_behaviors;
 use crate::block_entity::init_block_entities;
-use crate::entity::init_entities;
+use crate::entity::{ai::walk::warm_path_evaluator_tables, init_entities};
+use crate::physics::warm_collision_state_table;
 
 fn fill_behavior_registries() {
     init_behaviors();
     init_block_entities();
     init_entities();
+    warm_collision_state_table();
+    warm_path_evaluator_tables();
     log::info!("Behavior registries initialized");
 }
 
