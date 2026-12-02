@@ -1541,7 +1541,7 @@ impl ItemStack {
     ///
     /// The effective component set of a stack is
     /// `{prototype keys} - {explicitly removed} + {patch Set entries}`. Instead of
-    /// materialising the union of both sets in a heap hash set (which allocated
+    /// materializing the union of both sets in a heap hash set (which allocated
     /// once per comparison and ran on every inventory diff, i.e. per slot per
     /// player per tick), this walks the four candidate sources and compares each
     /// key at most once:
@@ -2526,7 +2526,10 @@ mod components_equal_tests {
 
     fn named(name: &str) -> ItemStack {
         let mut stack = stone();
-        stack.set(CUSTOM_NAME, text_components::TextComponent::plain(name.to_owned()));
+        stack.set(
+            CUSTOM_NAME,
+            text_components::TextComponent::plain(name.to_owned()),
+        );
         stack
     }
 

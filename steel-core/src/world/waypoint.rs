@@ -132,7 +132,8 @@ impl PlayerSnapshot {
     /// Icon overrides are tracked by [`WaypointManager::input_epoch`] instead of
     /// being folded in here, because `/waypoint modify` is rare and the icon is a
     /// heap-bearing identifier.
-    fn key(&self) -> SnapshotKey {
+    #[must_use]
+    const fn key(&self) -> SnapshotKey {
         SnapshotKey {
             uuid: self.uuid.as_u128(),
             pos_bits: [
@@ -169,12 +170,14 @@ struct SnapshotKey {
 
 impl SnapshotKey {
     /// FNV-1a over this player's inputs.
-    fn mix(self) -> u64 {
+    #[must_use]
+    const fn mix(self) -> u64 {
         const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
         const PRIME: u64 = 0x0000_0100_0000_01b3;
         let uuid_lo = self.uuid as u64;
         let uuid_hi = (self.uuid >> 64) as u64;
-        let flags = u64::from(self.is_alive) | (u64::from(self.is_spectator) << 1)
+        let flags = u64::from(self.is_alive)
+            | (u64::from(self.is_spectator) << 1)
             | (u64::from(self.is_crouching) << 2);
         let words = [
             uuid_lo,
@@ -199,6 +202,7 @@ impl SnapshotKey {
 ///
 /// The hash is the XOR of the per-player mixes, so a changed iteration order of
 /// the player map cannot invalidate the fast path, while any changed field can.
+#[must_use]
 fn snapshot_digest(keys: impl Iterator<Item = SnapshotKey>) -> u64 {
     keys.fold(0u64, |acc, key| acc ^ key.mix())
 }
@@ -247,7 +251,7 @@ pub struct WaypointManager {
     last_digest: AtomicU64,
     /// `input_epoch` value that produced the current locator-bar state.
     last_epoch: AtomicU64,
-    /// Consecutive ticks whose snapshot digest and epoch equalled the stored pair.
+    /// Consecutive ticks whose snapshot digest and epoch equaled the stored pair.
     stable_ticks: AtomicU64,
     /// Bumped whenever state outside the player snapshot can change the outcome
     /// (icon overrides, forgetting an observer, clearing the tracked map).
@@ -292,43 +296,6 @@ impl WaypointManager {
         entry.style = style;
         if *entry == WaypointIcon::default() {
             icons.remove(&target);
-        }
-    }
-
-    /// Builds the digest input for one online player.
-    ///
-    /// Test-only: production snapshots expose the same fields through
-    /// [`PlayerSnapshot::key`].
-    #[cfg(test)]
-    pub(super) fn snapshot_key(
-        &self,
-        uuid: Uuid,
-        x: f64,
-        y: f64,
-        z: f64,
-    ) -> SnapshotKey {
-        self.snapshot_key_with_crouch(uuid, x, y, z, false)
-    }
-
-    /// [`Self::snapshot_key`] with the sneaking flag overridden.
-    #[cfg(test)]
-    pub(super) fn snapshot_key_with_crouch(
-        &self,
-        uuid: Uuid,
-        x: f64,
-        y: f64,
-        z: f64,
-        crouching: bool,
-    ) -> SnapshotKey {
-        SnapshotKey {
-            uuid: uuid.as_u128(),
-            pos_bits: [x.to_bits(), y.to_bits(), z.to_bits()],
-            is_alive: true,
-            is_spectator: false,
-            is_crouching: crouching,
-            transmit_bits: DEFAULT_WAYPOINT_RANGE.to_bits(),
-            receive_bits: DEFAULT_WAYPOINT_RANGE.to_bits(),
-            view_distance: 10,
         }
     }
 

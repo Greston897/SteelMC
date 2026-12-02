@@ -8,8 +8,8 @@ use uuid::Uuid;
 use rustc_hash::FxHashMap;
 
 use super::{
-    SentWaypoint, WaypointManager, compute_waypoint_data, covers_round_robin, needs_update,
-    observer_stride_for, snapshot_digest,
+    DEFAULT_WAYPOINT_RANGE, SentWaypoint, SnapshotKey, WaypointManager, compute_waypoint_data,
+    covers_round_robin, needs_update, observer_stride_for, snapshot_digest,
 };
 
 #[test]
@@ -133,24 +133,44 @@ fn tracked_state_keeps_every_observer_and_source() {
     assert!(state[&observer].contains_key(&Uuid::from_u128(9)));
 }
 
+/// Builds the digest input a live snapshot would produce, with every field the
+/// pair loop reads defaulted except the ones the test varies.
+fn snapshot_key(uuid: Uuid, x: f64, y: f64, z: f64) -> SnapshotKey {
+    SnapshotKey {
+        uuid: uuid.as_u128(),
+        pos_bits: [x.to_bits(), y.to_bits(), z.to_bits()],
+        is_alive: true,
+        is_spectator: false,
+        is_crouching: false,
+        transmit_bits: DEFAULT_WAYPOINT_RANGE.to_bits(),
+        receive_bits: DEFAULT_WAYPOINT_RANGE.to_bits(),
+        view_distance: 10,
+    }
+}
+
 #[test]
 fn snapshot_digest_is_order_independent_and_field_sensitive() {
-    let manager = WaypointManager::new();
-    let first = manager.snapshot_key(Uuid::from_u128(1), 1.0, 64.0, 2.0);
-    let second = manager.snapshot_key(Uuid::from_u128(2), 3.0, 64.0, 4.0);
+    let first = snapshot_key(Uuid::from_u128(1), 1.0, 64.0, 2.0);
+    let second = snapshot_key(Uuid::from_u128(2), 3.0, 64.0, 4.0);
 
     let forward = snapshot_digest([first, second].into_iter());
     let reverse = snapshot_digest([second, first].into_iter());
-    assert_eq!(forward, reverse, "iteration order must not change the digest");
+    assert_eq!(
+        forward, reverse,
+        "iteration order must not change the digest"
+    );
 
-    let moved = manager.snapshot_key(Uuid::from_u128(2), 3.0, 64.0, 5.0);
+    let moved = snapshot_key(Uuid::from_u128(2), 3.0, 64.0, 5.0);
     assert_ne!(
         forward,
         snapshot_digest([first, moved].into_iter()),
         "a moved player must invalidate the steady-state fast path"
     );
 
-    let hidden = manager.snapshot_key_with_crouch(Uuid::from_u128(2), 3.0, 64.0, 4.0, true);
+    let hidden = SnapshotKey {
+        is_crouching: true,
+        ..second
+    };
     assert_ne!(
         forward,
         snapshot_digest([first, hidden].into_iter()),

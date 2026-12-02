@@ -3286,7 +3286,7 @@ impl LivingEntity for Player {
     fn tick_living_entity(&self, entity: &SharedEntity) {
         // The per-player tick is the largest single `entity:*` row on a busy
         // server (35.8% of the 100-player tick), and one opaque number cannot say
-        // which phase to optimise. Every phase below is therefore timed with the
+        // which phase to optimize. Every phase below is therefore timed with the
         // same `(Instant, MsptCategory::Packet)` pattern the server loop uses for
         // its own phases; when the profiler is off `prof` is `None` and the whole
         // instrumentation collapses to a null check per phase.
