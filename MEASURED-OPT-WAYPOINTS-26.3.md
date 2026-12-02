@@ -1,11 +1,13 @@
 # Measured: locator-bar fast path, allocation-free component diffing, player-tick attribution
 
 Branch: `arena/8f77759f-steelmc`, based on `a2310e21d48`.
-Final commit in this document: `f84f9cc` (release `mc26.3-protocol-fix-x86_64-f84f9cc`).
+Final commit in this document: `0355c53` (release tag derives from the commit
+SHA, see the releases list).
 
-`ca0769a`, `97f2cde` and `f84f9cc` are one and the same tree: the last two only
-exist to re-run the check set, because this branch touches measured performance
-scenarios whose probes assert on live behaviour.
+`97f2cde`, `ca0769a`, `f84f9cc` and `0355c53` are the same production tree; only
+this document changes between them, and the extra commits exist to re-run the
+check set because this branch touches measured performance scenarios whose
+probes assert on live behaviour.
 
 Profiler numbers below come from run `46955626919` (commit `43c248f`). The commits
 after it only add or edit this document; their profiler runs are `46961590606`
