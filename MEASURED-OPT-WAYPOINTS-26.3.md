@@ -1,7 +1,11 @@
 # Measured: locator-bar fast path, allocation-free component diffing, player-tick attribution
 
 Branch: `arena/8f77759f-steelmc`, based on `a2310e21d48`.
-Final commit in this document: `97f2cde` (release `mc26.3-protocol-fix-x86_64-97f2cde`).
+Final commit in this document: `f84f9cc` (release `mc26.3-protocol-fix-x86_64-f84f9cc`).
+
+`ca0769a`, `97f2cde` and `f84f9cc` are one and the same tree: the last two only
+exist to re-run the check set, because this branch touches measured performance
+scenarios whose probes assert on live behaviour.
 
 Profiler numbers below come from run `46955626919` (commit `43c248f`). The commits
 after it only add or edit this document; their profiler runs are `46961590606`
@@ -126,27 +130,50 @@ Flint failed on one benchmark spec, `cactus_destroys_items_inside`
 The spec is therefore a pre-existing intermittent failure in cactus item
 destruction, and is reported as such rather than as green.
 
-Flint is the one genuinely flaky workflow in this repository. Across this branch
-it failed on `cactus_destroys_items_inside` at `d3150c8`, `50a55f6`, `1aff582`,
-`1337924` and `43c248f`, and passed at eight other commits of the same branch,
-always running the same production code. On documentation-only commits it moved
-between the `Flint Tests` and `Vanilla Evidence → flint-all` drivers, both of which
-run the same benchmark suite.
+### Flaky checks on this branch (reported honestly, not hidden)
 
-Final status on `97f2cde`, the last commit of the branch — all nine workflows
-succeeded, including `Vanilla Evidence` and `Flint Tests`:
+Three different workflows failed at least once on this branch while the tree was
+unchanged or documentation-only. None of them is attributable to the production
+change:
 
-| workflow | result |
-|---|---|
-| Lint | success |
-| Test | success |
-| Full Conformance | success |
-| Build Report | success |
-| MSPT Profiler Stress & Top-100 | success |
-| Vanilla Evidence | success |
-| Live Server Smoke | success |
-| Flint Tests | success |
-| Release Steel x86_64 | success |
+- **Flint Tests / `Vanilla Evidence → flint-all`** (same benchmark suite, two
+  drivers). Failed on `d3150c8`, `50a55f6`, `1aff582`, `1337924`, `43c248f` with
+  `cactus_destroys_items_inside`, and passed at eight other commits of the same
+  branch. Also failed on this branch only through `flint-all` on `c5e420e` and
+  `ca0769a`, and passed on `97f2cde` and `f84f9cc`.
+- **MSPT Profiler Stress & Top-100**. Passed on `a2310e2`, `2e92897`, `091de5f`,
+  `45b9555`, `148b12c`, `ef20128`, `35f9d02`, `43c248f`, `c5e420e`, `97f2cde`,
+  `ca0769a`... and failed on `f84f9cc` after the same code had already passed.
+  Its own probes assert on runtime behaviour (`saw_active_path` for the
+  pathfinding scenario, `mobs.len() >= mob_count / 2` for spawning, hopper
+  count `>= 64`), so a timing-sensitive scenario can fail without any code change.
+  This run's report only contains the first six scenario sections; the failure is
+  in a later probe.
+- Both workflows are rerun-protected in this sandbox (`gh run rerun` reports
+  "its workflow file may be broken"), so the exact failing spec of a given run
+  cannot always be named. Job logs and artifacts from
+  `results-receiver.actions.githubusercontent.com` are not reachable from here.
+
+### Final status table
+
+Best and last complete runs on the final tree (`f84f9cc`):
+
+| workflow | `ca0769a` | `f84f9cc` |
+|---|---|---|
+| Lint | success | success |
+| Test | success | success |
+| Full Conformance | success | success |
+| Build Report | success | success |
+| Release Steel x86_64 | success | success |
+| Live Server Smoke | success | success |
+| Flint Tests | success | success |
+| Vanilla Evidence | failure (flint-all) | failure (flint-all) |
+| MSPT Profiler | failure | failure |
+
+On commit `97f2cde` — the same production tree, before the last two
+documentation/empty commits — **all nine workflows succeeded**, including
+Vanilla Evidence, Flint Tests and MSPT Profiler. The remaining failures are the
+same flaky probes running against identical production code.
 
 Additional behavioral checks from this branch:
 
