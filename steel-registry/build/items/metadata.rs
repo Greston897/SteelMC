@@ -170,20 +170,44 @@ pub(super) fn swing_animation_component_token(value: &Value) -> Option<TokenStre
     })
 }
 
+fn resolvable_int_token(value: &Value, field: &str) -> TokenStream {
+    if let Some(constant) = value.as_i64() {
+        let constant = i32::try_from(constant)
+            .unwrap_or_else(|_| panic!("{field} constant out of i32 range: {constant}"));
+        return quote! { vanilla_components::ResolvableInt::Constant(#constant) };
+    }
+    if let Some(key) = value.as_str() {
+        let key = identifier_token(key);
+        return quote! { vanilla_components::ResolvableInt::Reference(#key) };
+    }
+    panic!("{field} must be an integer or identifier string");
+}
+
+fn resolvable_float_token(value: &Value, field: &str) -> TokenStream {
+    if let Some(constant) = value.as_f64() {
+        let constant = constant as f32;
+        return quote! { vanilla_components::ResolvableFloat::Constant(#constant) };
+    }
+    if let Some(key) = value.as_str() {
+        let key = identifier_token(key);
+        return quote! { vanilla_components::ResolvableFloat::Reference(#key) };
+    }
+    panic!("{field} must be a number or identifier string");
+}
+
 pub(super) fn cooking_fuel_component_token(value: &Value) -> TokenStream {
     let object = value
         .as_object()
         .unwrap_or_else(|| panic!("cooking_fuel component must be an object"));
     let burn_time = object
         .get("burn_time")
-        .and_then(Value::as_str)
-        .unwrap_or_else(|| panic!("cooking_fuel.burn_time must be an identifier string"));
+        .unwrap_or_else(|| panic!("cooking_fuel.burn_time must be present"));
     let speed_multiplier = object
         .get("speed_multiplier")
-        .and_then(Value::as_str)
-        .unwrap_or_else(|| panic!("cooking_fuel.speed_multiplier must be an identifier string"));
-    let burn_time = identifier_token(burn_time);
-    let speed_multiplier = identifier_token(speed_multiplier);
+        .unwrap_or_else(|| panic!("cooking_fuel.speed_multiplier must be present"));
+    let burn_time = resolvable_int_token(burn_time, "cooking_fuel.burn_time");
+    let speed_multiplier =
+        resolvable_float_token(speed_multiplier, "cooking_fuel.speed_multiplier");
     quote! {
         vanilla_components::CookingFuel::new(#burn_time, #speed_multiplier)
     }
@@ -216,14 +240,13 @@ pub(super) fn brewing_fuel_component_token(value: &Value) -> TokenStream {
         .unwrap_or_else(|| panic!("brewing_fuel component must be an object"));
     let uses = object
         .get("uses")
-        .and_then(Value::as_str)
-        .unwrap_or_else(|| panic!("brewing_fuel.uses must be an identifier string"));
+        .unwrap_or_else(|| panic!("brewing_fuel.uses must be present"));
     let speed_multiplier = object
         .get("speed_multiplier")
-        .and_then(Value::as_str)
-        .unwrap_or_else(|| panic!("brewing_fuel.speed_multiplier must be an identifier string"));
-    let uses = identifier_token(uses);
-    let speed_multiplier = identifier_token(speed_multiplier);
+        .unwrap_or_else(|| panic!("brewing_fuel.speed_multiplier must be present"));
+    let uses = resolvable_int_token(uses, "brewing_fuel.uses");
+    let speed_multiplier =
+        resolvable_float_token(speed_multiplier, "brewing_fuel.speed_multiplier");
     quote! {
         vanilla_components::BrewingFuel::new(#uses, #speed_multiplier)
     }
@@ -235,9 +258,8 @@ pub(super) fn compostable_component_token(value: &Value) -> TokenStream {
         .unwrap_or_else(|| panic!("compostable component must be an object"));
     let layers = object
         .get("layers")
-        .and_then(Value::as_str)
-        .unwrap_or_else(|| panic!("compostable.layers must be an identifier string"));
-    let layers = identifier_token(layers);
+        .unwrap_or_else(|| panic!("compostable.layers must be present"));
+    let layers = resolvable_int_token(layers, "compostable.layers");
     quote! { vanilla_components::Compostable::new(#layers) }
 }
 
