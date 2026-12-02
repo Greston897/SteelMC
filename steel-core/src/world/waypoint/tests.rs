@@ -179,6 +179,24 @@ fn snapshot_digest_is_order_independent_and_field_sensitive() {
 }
 
 #[test]
+fn snapshot_digest_separates_duplicate_and_swapped_inputs() {
+    // A XOR-fold would let two identical players cancel each other out and would
+    // let the same multiset produced by different players collide; the summed
+    // fold must distinguish both.
+    let a = snapshot_key(Uuid::from_u128(1), 1.0, 64.0, 2.0);
+    let b = snapshot_key(Uuid::from_u128(2), 3.0, 64.0, 4.0);
+    let swapped = snapshot_key(Uuid::from_u128(1), 3.0, 64.0, 2.0);
+    let swapped_other = snapshot_key(Uuid::from_u128(2), 1.0, 64.0, 4.0);
+
+    assert_ne!(snapshot_digest([a, a].into_iter()), 0);
+    assert_ne!(
+        snapshot_digest([a, b].into_iter()),
+        snapshot_digest([swapped, swapped_other].into_iter()),
+        "moving the same z between two players must change the digest"
+    );
+}
+
+#[test]
 fn round_robin_fast_path_needs_one_tick_per_bucket() {
     // Up to sixteen players refresh in full every tick, so one unchanged tick
     // already covers every bucket.

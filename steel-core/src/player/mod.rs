@@ -3335,6 +3335,7 @@ impl LivingEntity for Player {
             }
         }
 
+        let phase_start = prof.as_ref().map(|_| Instant::now());
         self.set_no_physics(self.is_spectator());
         if self.is_spectator() || self.is_passenger() {
             self.set_on_ground(false);
@@ -3345,6 +3346,17 @@ impl LivingEntity for Player {
         self.movement.lock().reset_for_tick(tick_position);
         self.set_old_position_to_current();
         self.reset_vehicle_movement_for_tick();
+        if let (Some(prof), Some(start)) = (prof.as_deref(), phase_start) {
+            prof.record_span(
+                MsptCategory::Packet,
+                "server",
+                "player.tick.pre_move_setup",
+                start.elapsed(),
+                1,
+                "steel-core/src/player/mod.rs (Player::tick_living_entity)",
+                "Movement-state reset and old-position bookkeeping run before every base tick.",
+            );
+        }
 
         let phase_start = prof.as_ref().map(|_| Instant::now());
         self.default_tick();
@@ -3356,18 +3368,31 @@ impl LivingEntity for Player {
                 start.elapsed(),
                 1,
                 "steel-core/src/player/mod.rs (Player::tick_living_entity)",
-                "Inspect Entity::baseTick and travel/collision cost; this is the vanilla movement core.",
+                "Entity::baseTick plus travel and collision: the vanilla movement core.",
             );
         }
         self.detect_equipment_updates();
         // Vanilla `ServerPlayer.doTick` keeps ticking a dead player's connection,
         // but steering and AI only run for a live entity. Running `ai_step` on a
         // removed player would move a corpse and corrupt its last position.
+        let phase_start = prof.as_ref().map(|_| Instant::now());
         if !self.is_removed() {
             self.ai_step(entity);
         }
+        if let (Some(prof), Some(start)) = (prof.as_deref(), phase_start) {
+            prof.record_span(
+                MsptCategory::Packet,
+                "server",
+                "player.tick.ai_step",
+                start.elapsed(),
+                1,
+                "steel-core/src/player/mod.rs (Player::tick_living_entity)",
+                "Steering, travel and collision dominate server-side player movement.",
+            );
+        }
 
         // Vanilla snaps the player back to firstGood after ServerPlayer.doTick().
+        let phase_start = prof.as_ref().map(|_| Instant::now());
         if self.position() != tick_position {
             if let Err(error) = self.try_set_position(tick_position) {
                 panic!(
@@ -3411,7 +3436,7 @@ impl LivingEntity for Player {
                 start.elapsed(),
                 1,
                 "steel-core/src/player/mod.rs (Player::tick_living_entity)",
-                "Short-circuit attribute refresh, mob effects and stat ticking when nothing is active.",
+                "Attribute refresh, mob effects and stat ticking; skip when nothing is active.",
             );
         }
 
@@ -3482,10 +3507,23 @@ impl LivingEntity for Player {
                 "Menu tick, inventory resync and pose recomputation are the sync floor per player.",
             );
         }
+        let phase_start = prof.as_ref().map(|_| Instant::now());
         self.flush_inventory_resync();
         self.broadcast_inventory_changes();
         self.update_pose();
+        if let (Some(prof), Some(start)) = (prof.as_deref(), phase_start) {
+            prof.record_span(
+                MsptCategory::Packet,
+                "server",
+                "player.tick.inventory_pose",
+                start.elapsed(),
+                1,
+                "steel-core/src/player/mod.rs (Player::tick_living_entity)",
+                "Slot diffing (ItemStack::components_equal) and pose collision queries.",
+            );
+        }
 
+        let phase_start = prof.as_ref().map(|_| Instant::now());
         {
             let health = self.get_health();
             let (food, saturation) = {
@@ -3507,6 +3545,17 @@ impl LivingEntity for Player {
         }
 
         self.send_experience_packet_if_dirty();
+        if let (Some(prof), Some(start)) = (prof.as_deref(), phase_start) {
+            prof.record_span(
+                MsptCategory::Packet,
+                "server",
+                "player.tick.vitals_sync",
+                start.elapsed(),
+                1,
+                "steel-core/src/player/mod.rs (Player::tick_living_entity)",
+                "Health and experience packets only send when dirty, so cost means dirty.",
+            );
+        }
 
         let phase_start = prof.as_ref().map(|_| Instant::now());
         self.connection.tick();

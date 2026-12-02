@@ -202,11 +202,17 @@ const fn fnv_step(hash: u64, word: u64) -> u64 {
 
 /// Order-independent digest of the whole player snapshot.
 ///
-/// The hash is the XOR of the per-player mixes, so a changed iteration order of
-/// the player map cannot invalidate the fast path, while any changed field can.
+/// The per-player mixes are summed (wrapping) and then run through a final FNV
+/// round. A plain XOR would be order-independent but symmetric: two identical
+/// mixes, or a field value swapped between two players' words, would cancel out.
+/// Summing keeps order independence while making every distinct multiset of
+/// inputs land on a different accumulator with the same probability as any
+/// 64-bit hash, which is enough because a collision can only cost one avoided
+/// skip, never a wrong packet.
 #[must_use]
 fn snapshot_digest(keys: impl Iterator<Item = SnapshotKey>) -> u64 {
-    keys.fold(0u64, |acc, key| acc ^ key.mix())
+    let total = keys.fold(0u64, |acc, key| acc.wrapping_add(key.mix()));
+    fnv_step(total, 0x9e37_79b9_7f4a_7c15)
 }
 
 /// How many ticks apart each observer is refreshed when many players are online.
