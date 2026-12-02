@@ -1540,22 +1540,22 @@ impl ItemStack {
     /// stacks are identical.
     ///
     /// The effective component set of a stack is
-    /// `{prototype keys} - {explicitly removed} + {patch Set entries}`. Instead of
-    /// materializing the union of both sets in a heap hash set (which allocated
-    /// once per comparison and ran on every inventory diff, i.e. per slot per
-    /// player per tick), this walks the four candidate sources and compares each
-    /// key at most once:
+    /// `{prototype keys} - {explicitly removed} + {patch Set entries}`. The
+    /// previous implementation materialized the union of both sets in a heap
+    /// hash set, which allocated once per comparison and ran for every slot of
+    /// every player every tick. This version walks the same four sources and
+    /// compares values directly, so it needs no allocation and no hashing:
     ///
-    /// 1. `self`'s effective keys, which covers everything present in `self`.
-    /// 2. `self`'s removed keys, which only need checking when the other stack
-    ///    still has the key effectively present.
-    /// 3. `other`'s effective keys, which covers keys present only in `other`.
+    /// 1. every key `self` effectively has must resolve identically on `other`,
+    /// 2. every key `other` effectively has must resolve identically on `self`
+    ///    (this is what covers keys present only in `other`),
+    /// 3. every key `self` removed must also be absent from `other`.
     ///
-    /// A key reachable only through source 1 or 3 is visited once, so the result is
-    /// identical to the previous set-union version with no allocation at all.
+    /// Comparing values rather than presence in steps 1-2 matters for empty
+    /// stacks: their effective value is `None` for every key, so a presence-only
+    /// check would report two identical empty stacks as different.
     #[must_use]
     pub fn components_equal(&self, other: &Self) -> bool {
-        // 1. Every component this stack effectively has must match on the other side.
         for key in self.prototype().keys() {
             if !self.patch.is_removed(key) && !Self::component_values_match(self, other, key) {
                 return false;
@@ -1569,25 +1569,31 @@ impl ItemStack {
             }
         }
 
-        // 2. A component this stack removed is only equal when the other stack has
-        //    also removed (or never had) it.
-        for (key, entry) in self.patch.iter() {
-            if matches!(entry, ComponentPatchEntry::Removed)
-                && other.get_effective_value_raw(key).is_some()
-            {
-                return false;
-            }
-        }
-
-        // 3. Components present only in the other stack must not be missing here.
         for key in other.prototype().keys() {
-            if !other.patch.is_removed(key) && self.get_effective_value_raw(key).is_none() {
+            if !other.patch.is_removed(key)
+                && !Self::component_values_match(self, other, key)
+            {
                 return false;
             }
         }
         for (key, entry) in other.patch.iter() {
             if matches!(entry, ComponentPatchEntry::Set(_))
-                && self.get_effective_value_raw(key).is_none()
+                && !Self::component_values_match(self, other, key)
+            {
+                return false;
+            }
+        }
+
+        for (key, entry) in self.patch.iter() {
+            if matches!(entry, ComponentPatchEntry::Removed)
+                && !Self::component_values_match(self, other, key)
+            {
+                return false;
+            }
+        }
+        for (key, entry) in other.patch.iter() {
+            if matches!(entry, ComponentPatchEntry::Removed)
+                && !Self::component_values_match(self, other, key)
             {
                 return false;
             }
