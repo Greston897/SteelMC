@@ -78,7 +78,9 @@ fn mspt_probe_pathfinding_pursuit() {
 
     let workers =
         WorldTickWorkers::spawn(server.worlds.values()).expect("world tick workers should start");
-    let warmup = if cfg!(debug_assertions) { 8 } else { 24 };
+    // Pathfinding mobs are spawn-immune for their first 20 ticks; keep debug
+    // probes past that window before measuring their navigation workload.
+    let warmup = if cfg!(debug_assertions) { 28 } else { 24 };
     runtime.block_on(async {
         for tick in 1..=warmup {
             server
