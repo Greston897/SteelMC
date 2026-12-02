@@ -170,32 +170,34 @@ struct SnapshotKey {
 
 impl SnapshotKey {
     /// FNV-1a over this player's inputs.
+    ///
+    /// Written with `as` casts and explicit folding so it stays a `const fn`;
+    /// `u64::from(bool)` and array iteration are not usable in const context on
+    /// the pinned toolchain.
     #[must_use]
     const fn mix(self) -> u64 {
         const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-        const PRIME: u64 = 0x0000_0100_0000_01b3;
-        let uuid_lo = self.uuid as u64;
-        let uuid_hi = (self.uuid >> 64) as u64;
-        let flags = u64::from(self.is_alive)
-            | (u64::from(self.is_spectator) << 1)
-            | (u64::from(self.is_crouching) << 2);
-        let words = [
-            uuid_lo,
-            uuid_hi,
-            self.pos_bits[0],
-            self.pos_bits[1],
-            self.pos_bits[2],
-            flags,
-            self.transmit_bits,
-            self.receive_bits,
-            u64::from(self.view_distance.cast_unsigned()),
-        ];
+
+        let flags = (self.is_alive as u64)
+            | ((self.is_spectator as u64) << 1)
+            | ((self.is_crouching as u64) << 2);
+
         let mut hash = OFFSET;
-        for word in words {
-            hash = (hash ^ word).wrapping_mul(PRIME);
-        }
-        hash
+        hash = fnv_step(hash, self.uuid as u64);
+        hash = fnv_step(hash, (self.uuid >> 64) as u64);
+        hash = fnv_step(hash, self.pos_bits[0]);
+        hash = fnv_step(hash, self.pos_bits[1]);
+        hash = fnv_step(hash, self.pos_bits[2]);
+        hash = fnv_step(hash, flags);
+        hash = fnv_step(hash, self.transmit_bits);
+        hash = fnv_step(hash, self.receive_bits);
+        fnv_step(hash, self.view_distance.cast_unsigned() as u64)
     }
+}
+
+/// One FNV-1a round over a single word.
+const fn fnv_step(hash: u64, word: u64) -> u64 {
+    (hash ^ word).wrapping_mul(0x0000_0100_0000_01b3)
 }
 
 /// Order-independent digest of the whole player snapshot.
