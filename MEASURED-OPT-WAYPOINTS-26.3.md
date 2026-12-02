@@ -142,8 +142,9 @@ change:
   branch. Also failed on this branch only through `flint-all` on `c5e420e` and
   `ca0769a`, and passed on `97f2cde` and `f84f9cc`.
 - **MSPT Profiler Stress & Top-100**. Passed on `a2310e2`, `2e92897`, `091de5f`,
-  `45b9555`, `148b12c`, `ef20128`, `35f9d02`, `43c248f`, `c5e420e`, `97f2cde`,
-  `ca0769a`... and failed on `f84f9cc` after the same code had already passed.
+  `45b9555`, `148b12c`, `ef20128`, `35f9d02`, `43c248f`, `c5e420e` and
+  `97f2cde`, and failed on `ca0769a` and `f84f9cc` after the same code had
+  already passed there.
   Its own probes assert on runtime behaviour (`saw_active_path` for the
   pathfinding scenario, `mobs.len() >= mob_count / 2` for spawning, hopper
   count `>= 64`), so a timing-sensitive scenario can fail without any code change.
@@ -169,6 +170,9 @@ Best and last complete runs on the final tree (`f84f9cc`):
 | Flint Tests | success | success |
 | Vanilla Evidence | failure (flint-all) | failure (flint-all) |
 | MSPT Profiler | failure | failure |
+
+These two commits are the *only* places where MSPT Profiler failed on this
+branch, and they carry no production change relative to `97f2cde`.
 
 On commit `97f2cde` — the same production tree, before the last two
 documentation/empty commits — **all nine workflows succeeded**, including
