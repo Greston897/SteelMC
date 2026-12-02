@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - arena/4abf3571-steelmc
+      - arena/8f77759f-steelmc
   workflow_dispatch:
     inputs:
       release_tag:
