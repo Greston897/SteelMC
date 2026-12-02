@@ -2621,6 +2621,94 @@ mod components_equal_tests {
         assert!(!right.components_equal(&left));
     }
 
+    /// The set-union definition this method replaced, kept verbatim as an oracle.
+    ///
+    /// It is the exact shape of the previous implementation, so any input where
+    /// the fast path disagrees with it is a behavioural regression rather than a
+    /// style preference.
+    fn reference_components_equal(a: &ItemStack, b: &ItemStack) -> bool {
+        let mut all_keys = rustc_hash::FxHashSet::default();
+        for key in a.prototype().keys() {
+            if !a.patch.is_removed(key) {
+                all_keys.insert(key);
+            }
+        }
+        for (key, entry) in a.patch.iter() {
+            if matches!(entry, ComponentPatchEntry::Set(_)) {
+                all_keys.insert(key);
+            }
+        }
+        for key in b.prototype().keys() {
+            if !b.patch.is_removed(key) {
+                all_keys.insert(key);
+            }
+        }
+        for (key, entry) in b.patch.iter() {
+            if matches!(entry, ComponentPatchEntry::Set(_)) {
+                all_keys.insert(key);
+            }
+        }
+        for key in all_keys {
+            match (a.get_effective_value_raw(key), b.get_effective_value_raw(key)) {
+                (Some(x), Some(y)) if x == y => {}
+                (None, None) => {}
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    #[test]
+    fn matches_the_reference_set_union_on_every_shape() {
+        // Cover the four interesting states per component: absent, prototype
+        // value, patched value, removed, crossed against real and empty items.
+        fn variants() -> Vec<ItemStack> {
+            let mut out = Vec::new();
+            for base in [&vanilla_items::STONE, &vanilla_items::DIRT, &vanilla_items::AIR] {
+                let plain = ItemStack::new(base);
+                out.push(plain.clone());
+
+                let mut named = plain.clone();
+                named.set(
+                    CUSTOM_NAME,
+                    text_components::TextComponent::plain("x".to_owned()),
+                );
+                out.push(named);
+
+                let mut sized = plain.clone();
+                sized.set(MAX_STACK_SIZE, 16);
+                out.push(sized);
+
+                let mut stripped = plain.clone();
+                stripped.remove(MAX_STACK_SIZE);
+                out.push(stripped);
+
+                let mut both = plain;
+                both.set(MAX_STACK_SIZE, 16);
+                both.set(RARITY, Rarity::Epic);
+                out.push(both);
+            }
+            out
+        }
+
+        let all = variants();
+        for (i, a) in all.iter().enumerate() {
+            for (j, b) in all.iter().enumerate() {
+                assert_eq!(
+                    a.components_equal(b),
+                    reference_components_equal(a, b),
+                    "fast path disagrees with the set-union oracle for variants {i} and {j}"
+                );
+                assert_eq!(
+                    a.components_equal(b),
+                    b.components_equal(a),
+                    "comparison must be symmetric for variants {i} and {j}"
+                );
+                assert!(a.components_equal(a), "variant {i} must equal itself");
+            }
+        }
+    }
+
     #[test]
     fn empty_stacks_compare_equal() {
         let mut a = ItemStack::empty();
