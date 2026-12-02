@@ -14,6 +14,7 @@ use std::mem::discriminant;
 use std::mem::take;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use glam::DVec3;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -26,6 +27,7 @@ use uuid::Uuid;
 
 use crate::entity::{Entity, LivingEntity as _};
 use crate::player::Player;
+use crate::server::mspt_profiler::MsptCategory;
 use crate::world::World;
 
 /// Vanilla `WaypointTransmitter.REALLY_FAR_DISTANCE` (in blocks).
@@ -367,6 +369,10 @@ impl WaypointManager {
             return;
         }
 
+        let prof = world.mspt_profiler();
+        let world_tag = world.profiler_world_tag();
+        let snapshot_start = prof.as_ref().map(|_| Instant::now());
+
         let mut snapshots = Vec::with_capacity(world.players.len());
         {
             let icons = self.icons.lock();
@@ -401,6 +407,18 @@ impl WaypointManager {
                 });
                 true
             });
+        }
+
+        if let (Some(prof), Some(start)) = (prof.as_deref(), snapshot_start) {
+            prof.record_world_span(
+                MsptCategory::World,
+                world_tag,
+                "world.waypoints.snapshot",
+                start.elapsed(),
+                snapshots.len() as u64,
+                "steel-core/src/world/waypoint.rs (WaypointManager::tick)",
+                "Attribute locks and per-player snapshot build; this is the O(N) floor.",
+            );
         }
 
         if snapshots.is_empty() {
@@ -439,6 +457,21 @@ impl WaypointManager {
             let stable = self.stable_ticks.load(Ordering::Relaxed).saturating_add(1);
             self.stable_ticks.store(stable, Ordering::Relaxed);
             if covers_round_robin(stable, observer_stride) {
+                // Nothing can be emitted: every observer bucket has already been
+                // refreshed against this exact snapshot. Record the skip so the
+                // fast path's hit rate is visible in the profiler instead of
+                // showing up as an unexplained drop in `world.waypoints`.
+                if let (Some(prof), Some(start)) = (prof.as_deref(), snapshot_start) {
+                    prof.record_world_span(
+                        MsptCategory::World,
+                        world_tag,
+                        "world.waypoints.skipped",
+                        start.elapsed(),
+                        snapshots.len() as u64,
+                        "steel-core/src/world/waypoint.rs (WaypointManager::tick)",
+                        "Steady-state skip: increase only if the snapshot digest keeps matching.",
+                    );
+                }
                 return;
             }
         } else {
@@ -447,6 +480,7 @@ impl WaypointManager {
             self.stable_ticks.store(1, Ordering::Relaxed);
         }
 
+        let pair_start = prof.as_ref().map(|_| Instant::now());
         let live: FxHashSet<Uuid> = snapshots.iter().map(|s| s.uuid).collect();
         let mut seen_sources: FxHashSet<Uuid> = FxHashSet::default();
         let mut stale_sources: Vec<Uuid> = Vec::new();
@@ -531,6 +565,18 @@ impl WaypointManager {
                     outgoing.push((&observer.player, CWaypoint::untrack_uuid(*old_uuid)));
                 }
             }
+        }
+
+        if let (Some(prof), Some(start)) = (prof.as_deref(), pair_start) {
+            prof.record_world_span(
+                MsptCategory::World,
+                world_tag,
+                "world.waypoints.pairs",
+                start.elapsed(),
+                1,
+                "steel-core/src/world/waypoint.rs (WaypointManager::tick)",
+                "Measured O(N^2) pair scan; only runs when the snapshot changed.",
+            );
         }
 
         // Emit all packets after releasing `self.sent` to avoid lock contention.
