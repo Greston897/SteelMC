@@ -3402,6 +3402,17 @@ impl LivingEntity for Player {
             }
             self.refresh_fluid_contact();
         }
+        if let (Some(prof), Some(start)) = (prof.as_deref(), phase_start) {
+            prof.record_span(
+                MsptCategory::Packet,
+                "server",
+                "player.tick.position_restore",
+                start.elapsed(),
+                1,
+                "steel-core/src/player/mod.rs (Player::tick_living_entity)",
+                "Position restore plus fluid contact refresh after steering moved the player.",
+            );
+        }
 
         let phase_start = prof.as_ref().map(|_| Instant::now());
         self.tick_ack_block_changes();
