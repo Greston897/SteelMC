@@ -2624,7 +2624,7 @@ mod components_equal_tests {
     /// The set-union definition this method replaced, kept verbatim as an oracle.
     ///
     /// It is the exact shape of the previous implementation, so any input where
-    /// the fast path disagrees with it is a behavioural regression rather than a
+    /// the fast path disagrees with it is a behavioral regression rather than a
     /// style preference.
     fn reference_components_equal(a: &ItemStack, b: &ItemStack) -> bool {
         let mut all_keys = rustc_hash::FxHashSet::default();
@@ -2649,10 +2649,10 @@ mod components_equal_tests {
             }
         }
         for key in all_keys {
-            match (a.get_effective_value_raw(key), b.get_effective_value_raw(key)) {
-                (Some(x), Some(y)) if x == y => {}
-                (None, None) => {}
-                _ => return false,
+            let left = a.get_effective_value_raw(key);
+            let right = b.get_effective_value_raw(key);
+            if left != right {
+                return false;
             }
         }
         true
