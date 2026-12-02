@@ -1,7 +1,7 @@
 //! Focused headless workloads for vanilla MSPT hotspots not isolated by the broad mixed probe.
 
 use super::*;
-use crate::entity::{Entity as _, spawn::spawn_entity};
+use crate::entity::spawn::spawn_entity;
 use steel_registry::vanilla_items;
 
 #[test]
@@ -29,8 +29,8 @@ fn mspt_probe_pathfinding_pursuit() {
     let mut mobs = Vec::new();
     let mob_count = if cfg!(debug_assertions) { 8 } else { 48 };
     for i in 0..mob_count {
-        let angle = f64::from(i) * 2.399_963;
-        let radius = 14.0 + f64::from(i % 3) * 2.0;
+        let angle = i as f64 * 2.399_963;
+        let radius = 14.0 + (i % 3) as f64 * 2.0;
         let pos = BlockPos::new(
             (radius * angle.cos()).round() as i32,
             65,
