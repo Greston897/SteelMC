@@ -1570,9 +1570,7 @@ impl ItemStack {
         }
 
         for key in other.prototype().keys() {
-            if !other.patch.is_removed(key)
-                && !Self::component_values_match(self, other, key)
-            {
+            if !other.patch.is_removed(key) && !Self::component_values_match(self, other, key) {
                 return false;
             }
         }
