@@ -14,9 +14,28 @@
 use std::collections::BTreeMap;
 
 use steel_registry::blocks::BlockRef;
+use steel_registry::items::ItemRef;
 use steel_registry::{REGISTRY, vanilla_blocks};
 
 use crate::behavior::{BLOCK_BEHAVIORS, ITEM_BEHAVIORS, init_behaviors};
+
+/// Every concrete behavior class, keyed by its Rust type name.
+///
+/// `type_name` is gated behind `test-framework`, and the default build (which the
+/// Conformance job checks with `--all-features` *and* the plain build use) does
+/// not enable it, so the inventory is compiled out there and the coarse
+/// invariants below run instead.
+#[cfg(feature = "test-framework")]
+fn block_class(block: BlockRef) -> Option<&'static str> {
+    (!BLOCK_BEHAVIORS.is_default_behavior(block))
+        .then(|| BLOCK_BEHAVIORS.get_behavior(block).type_name())
+}
+
+#[cfg(feature = "test-framework")]
+fn item_class(item: ItemRef) -> Option<&'static str> {
+    let name = ITEM_BEHAVIORS.get_behavior(item).type_name();
+    (!name.ends_with("DefaultItemBehavior")).then_some(name)
+}
 
 /// The two behaviour registries must both be populated for every registered
 /// block and item, and every concrete behaviour must report a type name.
@@ -32,12 +51,7 @@ fn every_registered_block_and_item_has_a_behavior_slot() {
     for (_, block) in REGISTRY.blocks.iter() {
         // Indexing the registry with every registered block is the assertion:
         // a short behavior vector would panic here.
-        let behavior = BLOCK_BEHAVIORS.get_behavior(block);
-        assert!(
-            !behavior.type_name().is_empty(),
-            "block {} has an unnamed behavior",
-            block.key
-        );
+        BLOCK_BEHAVIORS.get_behavior(block);
         if !BLOCK_BEHAVIORS.is_default_behavior(block) {
             ported += 1;
         }
@@ -48,11 +62,7 @@ fn every_registered_block_and_item_has_a_behavior_slot() {
     );
 
     for (_, item) in REGISTRY.items.iter() {
-        assert!(
-            !ITEM_BEHAVIORS.get_behavior(item).type_name().is_empty(),
-            "item {} has an unnamed behavior",
-            item.key
-        );
+        ITEM_BEHAVIORS.get_behavior(item);
     }
 }
 
@@ -61,18 +71,17 @@ fn every_registered_block_and_item_has_a_behavior_slot() {
 /// Sorted and asserted against a floor so a regression that silently drops a
 /// ported class (for example by never calling `set_behavior`) fails here instead
 /// of in a live server.
+#[cfg(feature = "test-framework")]
 #[test]
 fn block_behavior_class_inventory_is_stable() {
     init_behaviors();
 
     let mut by_class: BTreeMap<&str, usize> = BTreeMap::new();
     for (_, block) in REGISTRY.blocks.iter() {
-        let behavior = BLOCK_BEHAVIORS.get_behavior(block);
         // `DefaultBlockBehavior` is the "nothing ported" fallback.
-        if BLOCK_BEHAVIORS.is_default_behavior(block) {
-            continue;
+        if let Some(class) = block_class(block) {
+            *by_class.entry(class).or_default() += 1;
         }
-        *by_class.entry(behavior.type_name()).or_default() += 1;
     }
 
     let ported: usize = by_class.values().sum();
@@ -116,6 +125,7 @@ fn block_behavior_class_inventory_is_stable() {
 
 /// Items: every registered item must have a behavior, and the ported classes are
 /// counted the same way. `DefaultItemBehavior` is the no-op fallback.
+#[cfg(feature = "test-framework")]
 #[test]
 fn item_behavior_class_inventory_is_stable() {
     init_behaviors();
@@ -123,13 +133,11 @@ fn item_behavior_class_inventory_is_stable() {
     let mut by_class: BTreeMap<&str, usize> = BTreeMap::new();
     let mut default_items = 0;
     for (_, item) in REGISTRY.items.iter() {
-        let behavior = ITEM_BEHAVIORS.get_behavior(item);
-        let name = behavior.type_name();
-        if name.ends_with("DefaultItemBehavior") {
+        if let Some(class) = item_class(item) {
+            *by_class.entry(class).or_default() += 1;
+        } else {
             default_items += 1;
-            continue;
         }
-        *by_class.entry(name).or_default() += 1;
     }
 
     let ported: usize = by_class.values().sum();
@@ -184,13 +192,13 @@ fn behavior_dispatch_is_per_block_not_per_state() {
             "block {} has no behavior for its default state",
             block.key
         );
-        assert_eq!(
-            BLOCK_BEHAVIORS.is_default_behavior(block),
-            BLOCK_BEHAVIORS
-                .get_behavior(block)
-                .type_name()
-                .ends_with("DefaultBlockBehavior"),
-            "is_default_behavior disagrees with the stored class for {}",
+        let from_block = BLOCK_BEHAVIORS.get_behavior(block);
+        let from_state = BLOCK_BEHAVIORS
+            .get_behavior_for_state(block.default_state())
+            .expect("default state must resolve");
+        assert!(
+            std::ptr::eq(from_block, from_state),
+            "block and state dispatch disagree for {}",
             block.key
         );
     }
