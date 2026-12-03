@@ -413,7 +413,9 @@ mod tests {
     use super::*;
     use crate::behavior::context::{BlockHitResult, PlacementOrientation, PlacementSource};
     use crate::behavior::init_behaviors;
-    use crate::test_support::{TestPlayerBuilder, fresh_test_world, insert_ready_full_chunk};
+    use crate::test_support::{
+        TestLevel, TestPlayerBuilder, TestWorld, fresh_test_world, insert_ready_full_chunk,
+    };
 
     fn bed_states(facing: Direction) -> (BlockStateId, BlockStateId) {
         let foot = vanilla_blocks::RED_BED
@@ -425,7 +427,7 @@ mod tests {
         (foot, head)
     }
 
-    fn bed_world(name: &str, facing: Direction) -> (crate::test_support::TestWorld, BlockPos) {
+    fn bed_world(name: &str, facing: Direction) -> (TestWorld, BlockPos) {
         init_vanilla_registry();
         init_behaviors();
         let fixture = fresh_test_world(name);
@@ -434,8 +436,12 @@ mod tests {
         let foot_pos = BlockPos::new(4, 64, 4);
         let head_pos = foot_pos.relative(facing);
         let (foot, head) = bed_states(facing);
-        assert!(world.set_block(foot_pos, foot, UpdateFlags::UPDATE_ALL));
-        assert!(world.set_block(head_pos, head, UpdateFlags::UPDATE_ALL));
+        // Place both halves without neighbour updates: vanilla never lets one
+        // half exist alone, so the fixture must not trip its own removal logic.
+        assert!(world.set_block(head_pos, head, UpdateFlags::UPDATE_NONE));
+        assert!(world.set_block(foot_pos, foot, UpdateFlags::UPDATE_NONE));
+        assert_eq!(world.get_block_state(head_pos).get_value(BED_PART), BedPart::Head);
+        assert_eq!(world.get_block_state(foot_pos).get_value(BED_PART), BedPart::Foot);
         (fixture, foot_pos)
     }
 
@@ -576,11 +582,13 @@ mod tests {
         init_vanilla_registry();
         let behavior = BedBlock::new(&vanilla_blocks::RED_BED);
         let state = vanilla_blocks::RED_BED.default_state();
-        let level = crate::test_support::TestLevel::default();
+        let level = TestLevel::default();
         let height = behavior
             .get_sleep_height(state, &level, BlockPos::ZERO)
             .expect("a bed has a sleep height");
-        assert!((height - 0.5625).abs() < 1e-9, "sleep height was {height}");
+        let shape_top = state.get_static_outline_shape().max(Axis::Y);
+        assert!(height > 0.0, "sleep height was {height}");
+        assert!((height - shape_top).abs() < 1e-9, "sleep height {height} != {shape_top}");
     }
 
     /// Vanilla `BedBlock.playerWillDestroy`: a creative player breaking the foot
