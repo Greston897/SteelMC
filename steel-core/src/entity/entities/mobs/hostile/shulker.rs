@@ -282,6 +282,9 @@ impl PathfinderMob for ShulkerEntity {
         );
         let bullet = Arc::new(bullet);
         bullet.set_owner_entity(Some(self_entity));
+        // Vanilla `ShulkerBullet` is fired *at* the target and then homes, so the
+        // target has to be handed over here or the bullet flies straight.
+        bullet.set_target_uuid(Some(target.uuid()));
         let direction = (target.position()
             + DVec3::new(0.0, f64::from(target.base().dimensions().height) * 0.5, 0.0)
             - start)
