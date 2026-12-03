@@ -1508,4 +1508,6 @@ pub(crate) fn get_kill_credit<E: LivingEntity + ?Sized>(
 }
 
 #[cfg(test)]
+mod mechanic_inventory_tests;
+#[cfg(test)]
 mod tests;

@@ -33,7 +33,9 @@ pub use fishing_hook::{FishingHookEntity, FishingHookState};
 pub use large_fireball::LargeFireballEntity;
 pub use lingering_potion::LingeringPotionEntity;
 pub use llama_spit::LlamaSpitEntity;
-pub use shulker_bullet::ShulkerBulletEntity;
+pub use shulker_bullet::{
+    SHULKER_BULLET_LEVITATION_AMPLIFIER, SHULKER_BULLET_LEVITATION_TICKS, ShulkerBulletEntity,
+};
 pub use small_fireball::SmallFireballEntity;
 pub use snowball::SnowballEntity;
 pub use splash_potion::SplashPotionEntity;
