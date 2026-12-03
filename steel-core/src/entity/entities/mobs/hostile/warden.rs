@@ -383,6 +383,7 @@ mod tests {
     use std::sync::Weak;
 
     use glam::DVec3;
+    use steel_registry::sound_events;
     use steel_registry::{init_vanilla_registry, vanilla_entities};
 
     use super::{
@@ -420,8 +421,7 @@ mod tests {
         assert!((SONIC_BOOM_VERTICAL_RANGE - 20.0).abs() < f64::EPSILON);
         assert!((SONIC_BOOM_MIN_RANGE_SQ - 16.0).abs() < f64::EPSILON);
         assert!(
-            SONIC_BOOM_MIN_RANGE_SQ < SONIC_BOOM_HORIZONTAL_RANGE * SONIC_BOOM_HORIZONTAL_RANGE,
-            "the minimum range must sit inside the maximum range"
+            SONIC_BOOM_MIN_RANGE_SQ < SONIC_BOOM_HORIZONTAL_RANGE * SONIC_BOOM_HORIZONTAL_RANGE
         );
     }
 
@@ -463,7 +463,7 @@ mod tests {
 
         let warden = warden();
         let ambient = warden.ambient_sound().expect("warden must have an ambient");
-        let expected = &steel_registry::sound_events::ENTITY_WARDEN_AMBIENT.key;
+        let expected = &sound_events::ENTITY_WARDEN_AMBIENT.key;
         assert_eq!(ambient.key.path.as_ref(), expected.path.as_ref());
     }
 }

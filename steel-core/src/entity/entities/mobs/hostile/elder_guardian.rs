@@ -389,10 +389,7 @@ mod tests {
     /// "already cursed, skip" check in `custom_server_ai_step` would never fire.
     #[test]
     fn curse_duration_outlasts_the_pulse_interval() {
-        assert!(
-            CURSE_DURATION_TICKS > CURSE_INTERVAL_TICKS,
-            "duration {CURSE_DURATION_TICKS} must exceed interval {CURSE_INTERVAL_TICKS}"
-        );
+        assert!(CURSE_DURATION_TICKS > CURSE_INTERVAL_TICKS);
     }
 
     /// A guardian spawned without a world has nothing to curse, and must return
