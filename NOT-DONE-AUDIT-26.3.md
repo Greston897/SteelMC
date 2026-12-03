@@ -252,3 +252,42 @@ grep -rn '^//! ' --include='*.rs' steel-core/src | grep -iE 'not implemented|not
 # 3. Отсутствие маркеров
 grep -rn 'todo!\|unimplemented!' --include='*.rs' steel-core/src steel-registry/src steel-utils/src steel-protocol/src steel-worldgen/src | wc -l   # 0
 ```
+
+---
+
+## 7. Статус CI на этом коммите (`6611ebf`)
+
+Коммит меняет только `.md` — кода не касается. Поэтому любое падение здесь
+означает флейк, а не регрессию.
+
+| Workflow | `f99a7ee` (docs) | `6611ebf` (docs) |
+|---|---|---|
+| Lint | success | success |
+| Test | success | success |
+| Full Conformance | success | success |
+| Build Report | success | success |
+| Live Server Smoke | success | success |
+| Release x86_64 | success | success |
+| **MSPT Profiler** | **failure** | **success** |
+| **Flint Tests** | **failure** | **success** |
+| **Vanilla Evidence** | **failure** (`flint-all`) | **failure** (`flint-all`) |
+
+Выводы, которые из этого следуют:
+
+1. **MSPT и Flint флейкуют.** На неизменённом коде они падают и проходят.
+   Любой отчёт, который называет их «зелёными» или «красными» без оговорки,
+   неверен. Смотреть надо на серию прогонов, а не на один.
+2. **`Vanilla Evidence → flint-all` падает стабильно** (2 из 2 на docs-only
+   коммитах). Остальные 5 job'ов внутри него — `chunk-stages`, `structures`,
+   `biomes`, `api-doctests`, `registry-sync-tags` — **success оба раза**.
+   Значит проблема локализована в Flint-наборе, а не в генерации мира.
+   Идентифицировать конкретный шард не удалось: скачивание артефактов
+   (`productionresultssa10.blob.core.windows.net`) в этой среде блокируется,
+   а логи job'а недоступны по той же причине. По
+   `MEASURED-STATUS-26.3-RU.md` исторический кандидат —
+   `beetroot_seed_placement` (семя свёклы иногда не расходуется при посадке).
+   Это **гипотеза из документа, а не подтверждённый факт на этой ревизии**.
+3. **`chunk-stages` зелёный 2 из 2**, то есть все 9 сочетаний
+   «измерение/стадия» совпали с ванильным эталоном. Это подтверждает, что
+   7/2500 из старого статус-документа на этой ревизии закрыты — но ровно в
+   пределах тех сидов, которые гоняет job.
