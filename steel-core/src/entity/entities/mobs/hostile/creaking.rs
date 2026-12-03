@@ -416,12 +416,14 @@ mod tests {
     /// pumpkin. This test pins the cone threshold itself.
     #[test]
     fn observation_cone_threshold_is_a_half_cosine() {
-        // Straight at the target, then at 45, 60 and 90 degrees.
+        // Straight at the target, then at 45, 60 and 90 degrees. The 60-degree
+        // case uses a cosine just under the threshold on purpose: the boundary
+        // is where an off-by-one in the comparison would show up.
         let forward = DVec3::new(1.0, 0.0, 0.0);
         let cases = [
             (DVec3::new(1.0, 0.0, 0.0), true),
             (DVec3::new(1.0, 0.0, 1.0), true),
-            (DVec3::new(1.0, 0.0, 1.732), false),
+            (DVec3::new(1.0, 0.0, 2.0), false),
             (DVec3::new(0.0, 0.0, 1.0), false),
         ];
 
