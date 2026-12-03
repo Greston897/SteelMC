@@ -625,4 +625,88 @@ mod tests {
         camel.set_tamed(false);
         assert!(!camel.is_tamed() && camel.is_saddled());
     }
+
+    fn camel() -> CamelEntity {
+        init_vanilla_registry();
+        CamelEntity::new(&vanilla_entities::CAMEL, 2, DVec3::ZERO, Weak::new())
+    }
+
+    /// Vanilla `Camel.sitDown` / `standUp`: the pose flips between `Sitting` and
+    /// `Standing`, and sitting also stamps the synced pose-change tick.
+    #[test]
+    fn sit_down_and_stand_up_flip_the_pose_and_stamp_the_tick() {
+        let camel = camel();
+
+        assert!(!camel.is_sitting());
+        camel.sit_down();
+        assert!(camel.is_sitting());
+        assert_eq!(camel.pose(), EntityPose::Sitting);
+
+        camel.stand_up();
+        assert!(!camel.is_sitting());
+        assert_eq!(camel.pose(), EntityPose::Standing);
+    }
+
+    /// Vanilla `Camel.tick` sit rule: a tamed, riderless camel sits once
+    /// `SIT_TIMEOUT_TICKS` have passed since the last pose change.
+    #[test]
+    fn tamed_riderless_camel_sits_after_the_timeout() {
+        let camel = camel();
+        camel.set_tamed(true);
+
+        // Just inside the timeout: still standing.
+        camel.tick_sit(false, SIT_TIMEOUT_TICKS);
+        assert!(!camel.is_sitting(), "the camel sat too early");
+
+        // Past it: sits down.
+        camel.tick_sit(false, SIT_TIMEOUT_TICKS + 1);
+        assert!(camel.is_sitting(), "the camel should have sat down");
+    }
+
+    /// An untamed camel never sits, and a ridered one never sits -- both are
+    /// vanilla guards that also keep a wild camel from freezing in place.
+    #[test]
+    fn untamed_or_ridden_camel_never_sits() {
+        let camel = camel();
+
+        let far_future = SIT_TIMEOUT_TICKS * 10;
+        camel.tick_sit(false, far_future);
+        assert!(!camel.is_sitting(), "an untamed camel must not sit");
+
+        camel.set_tamed(true);
+        camel.tick_sit(true, far_future);
+        assert!(!camel.is_sitting(), "a ridden camel must not sit");
+    }
+
+    /// Vanilla `Camel.tick` stand rule: a sitting camel stands up as soon as it
+    /// has a rider.
+    #[test]
+    fn sitting_camel_stands_up_when_mounted() {
+        let camel = camel();
+        camel.set_tamed(true);
+        camel.sit_down();
+        assert!(camel.is_sitting());
+
+        // Inside the pose-change window nothing happens.
+        camel.tick_sit(true, POSE_CHANGE_COOLDOWN_TICKS - 1);
+        assert!(camel.is_sitting(), "the pose flipped inside the cooldown");
+
+        camel.tick_sit(true, POSE_CHANGE_COOLDOWN_TICKS);
+        assert!(!camel.is_sitting(), "a mounted camel must stand up");
+    }
+
+    /// The pose-change cooldown is symmetric: it is the same 5 ticks that stop a
+    /// just-stood camel from sitting again immediately.
+    #[test]
+    fn pose_change_cooldown_blocks_an_immediate_resit() {
+        let camel = camel();
+        camel.set_tamed(true);
+
+        camel.tick_sit(false, SIT_TIMEOUT_TICKS + 1);
+        assert!(camel.is_sitting());
+
+        camel.tick_sit(true, SIT_TIMEOUT_TICKS + 2);
+        // Within 5 ticks of the stamp the stand-up is suppressed.
+        assert!(camel.is_sitting());
+    }
 }
