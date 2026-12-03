@@ -1738,7 +1738,7 @@ mod tests {
         use std::collections::BTreeSet;
 
         let tags: serde_json::Value =
-            serde_json::from_str(SYNCED_TAGS).expect("26_3_synced_tags.json must parse");
+            serde_json::from_str(SYNCED_TAGS).expect("tags must parse");
         let expected: BTreeSet<String> = tags["registries"]["minecraft:block"]
             ["minecraft:dragon_immune"]
             .as_array()
