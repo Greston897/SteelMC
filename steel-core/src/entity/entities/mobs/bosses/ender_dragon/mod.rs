@@ -1591,8 +1591,7 @@ mod tests {
     use super::{DRAGON_IMMUNE_BLOCKS, DragonPhase, EnderDragonEntity};
 
     /// The synced vanilla tag dump, used as the authoritative `dragon_immune` list.
-    const SYNCED_TAGS: &str =
-        include_str!("../../../../../../test_assets/26_3_synced_tags.json");
+    const SYNCED_TAGS: &str = include_str!("../../../../../../test_assets/26_3_synced_tags.json");
 
     fn dragon() -> EnderDragonEntity {
         init_vanilla_registry();

@@ -440,6 +440,8 @@ mod tests {
     /// it must not tick the counter -- the counter only moves once a world exists.
     #[test]
     fn ai_step_without_a_world_is_a_no_op() {
+        use crate::entity::Mob as _;
+
         let warden = warden();
 
         warden.custom_server_ai_step();
@@ -459,9 +461,7 @@ mod tests {
 
         let warden = warden();
         let ambient = warden.ambient_sound().expect("warden must have an ambient");
-        assert_eq!(
-            ambient.key.path.as_ref(),
-            steel_registry::sound_events::ENTITY_WARDEN_AMBIENT.key.path.as_ref()
-        );
+        let expected = steel_registry::sound_events::ENTITY_WARDEN_AMBIENT.key;
+        assert_eq!(ambient.key.path.as_ref(), expected.path.as_ref());
     }
 }
