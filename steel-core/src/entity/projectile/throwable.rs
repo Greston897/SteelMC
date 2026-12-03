@@ -39,6 +39,14 @@ pub trait ThrowableProjectile: Projectile {
     /// drag, raycasts the move vector, moves to the hit (or full move), updates
     /// rotation, runs the `Projectile`/`Entity` base tick, then resolves the hit.
     fn throwable_projectile_tick(self: Arc<Self>) {
+        self.throwable_projectile_tick_with_gravity(true);
+    }
+
+    /// Same loop as [`Self::throwable_projectile_tick`] but optionally without
+    /// gravity, for vanilla projectiles that steer themselves (`ShulkerBullet`).
+    ///
+    /// Drag still applies: vanilla keeps `applyInertia` on the steering bullet.
+    fn throwable_projectile_tick_with_gravity(self: Arc<Self>, gravity: bool) {
         // Vanilla `Entity.setOldPosAndRot()` is run by the level before ticking;
         // capture it here so `old_position()`/`old_rotation()` hold the pre-move
         // state used by `onHit` (teleport target) and `updateRotation` (lerp base).
@@ -46,7 +54,9 @@ pub trait ThrowableProjectile: Projectile {
         self.base().set_old_rotation_to_current();
 
         self.handle_first_tick_bubble_column();
-        self.apply_gravity();
+        if gravity {
+            self.apply_gravity();
+        }
         self.apply_inertia();
 
         let hit = self.get_hit_result_on_move_vector();
