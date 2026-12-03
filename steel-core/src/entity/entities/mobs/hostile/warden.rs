@@ -377,3 +377,91 @@ impl Mob for WardenEntity {
 impl Monster for WardenEntity {}
 
 impl PathfinderMob for WardenEntity {}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Weak;
+
+    use glam::DVec3;
+    use steel_registry::{init_vanilla_registry, vanilla_entities};
+
+    use super::{
+        SONIC_BOOM_COOLDOWN_TICKS, SONIC_BOOM_DAMAGE, SONIC_BOOM_HORIZONTAL_RANGE,
+        SONIC_BOOM_MIN_RANGE_SQ, SONIC_BOOM_VERTICAL_RANGE, WARDEN_DARKNESS_DURATION,
+        WARDEN_DARKNESS_INTERVAL, WARDEN_DARKNESS_RADIUS, WardenEntity,
+    };
+
+    fn warden() -> WardenEntity {
+        init_vanilla_registry();
+        WardenEntity::new(&vanilla_entities::WARDEN, 1, DVec3::ZERO, Weak::new())
+    }
+
+    /// Vanilla `Warden` darkness: a pulse every 6 ticks, 260 ticks of `Darkness`
+    /// per pulse and a 20-block radius. The duration must exceed the interval,
+    /// otherwise the effect lapses between pulses and the player sees flashes
+    /// instead of continuous darkness.
+    #[test]
+    fn darkness_constants_match_vanilla_and_outlast_the_interval() {
+        assert_eq!(WARDEN_DARKNESS_INTERVAL, 6);
+        assert_eq!(WARDEN_DARKNESS_DURATION, 260);
+        assert!((WARDEN_DARKNESS_RADIUS - 20.0).abs() < f64::EPSILON);
+        assert!(WARDEN_DARKNESS_DURATION > WARDEN_DARKNESS_INTERVAL);
+    }
+
+    /// Vanilla `SonicBoom`: 100-tick cooldown, 10 damage, 15 blocks horizontal and
+    /// 20 vertical reach, and the caster never fires it inside melee range
+    /// (`min range` squared is 16, i.e. 4 blocks). Getting the min range wrong
+    /// makes the warden beam a target that is already in melee reach.
+    #[test]
+    fn sonic_boom_constants_match_vanilla() {
+        assert_eq!(SONIC_BOOM_COOLDOWN_TICKS, 100);
+        assert!((SONIC_BOOM_DAMAGE - 10.0).abs() < f32::EPSILON);
+        assert!((SONIC_BOOM_HORIZONTAL_RANGE - 15.0).abs() < f64::EPSILON);
+        assert!((SONIC_BOOM_VERTICAL_RANGE - 20.0).abs() < f64::EPSILON);
+        assert!((SONIC_BOOM_MIN_RANGE_SQ - 16.0).abs() < f64::EPSILON);
+        assert!(
+            SONIC_BOOM_MIN_RANGE_SQ < SONIC_BOOM_HORIZONTAL_RANGE * SONIC_BOOM_HORIZONTAL_RANGE,
+            "the minimum range must sit inside the maximum range"
+        );
+    }
+
+    /// A fresh warden has its cooldown at zero (the first beam may fire at once)
+    /// and its darkness counter at zero, so the first pulse lands 6 ticks in.
+    #[test]
+    fn fresh_warden_starts_with_its_counters_at_zero() {
+        let warden = warden();
+
+        assert_eq!(*warden.sonic_boom_cooldown.lock(), 0);
+        assert_eq!(*warden.darkness_pulse_ticks.lock(), 0);
+    }
+
+    /// `custom_server_ai_step` is the only place that advances the darkness
+    /// counter. With no world the step must be a no-op rather than a panic, and
+    /// it must not tick the counter -- the counter only moves once a world exists.
+    #[test]
+    fn ai_step_without_a_world_is_a_no_op() {
+        let warden = warden();
+
+        warden.custom_server_ai_step();
+        warden.custom_server_ai_step();
+
+        assert_eq!(*warden.sonic_boom_cooldown.lock(), 0);
+        assert_eq!(*warden.darkness_pulse_ticks.lock(), 0);
+    }
+
+    /// The warden's step height is vanilla's 0.6 (it is *not* a 1.0 step-height
+    /// mob like the ravager), and its ambient sound is the warden ambient.
+    #[test]
+    fn step_height_and_ambient_sound_match_vanilla() {
+        use crate::entity::Mob as _;
+
+        assert!((super::DEFAULT_STEP_HEIGHT - 0.6).abs() < f32::EPSILON);
+
+        let warden = warden();
+        let ambient = warden.ambient_sound().expect("warden must have an ambient");
+        assert_eq!(
+            ambient.key.path.as_ref(),
+            steel_registry::sound_events::ENTITY_WARDEN_AMBIENT.key.path.as_ref()
+        );
+    }
+}
