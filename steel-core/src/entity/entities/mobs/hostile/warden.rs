@@ -1,7 +1,12 @@
 //! Vanilla `net.minecraft.world.entity.monster.warden.Warden`.
 //!
 //! Deep-dark melee horror. It pulses vanilla's darkness effect onto nearby
-//! players while it is angry; the shrieker summoning rules are not implemented.
+//! players while it is angry and fires a `SonicBoom` once its cooldown lapses.
+//!
+//! The shrieker summoning chain lives in the shrieker block entity, not here:
+//! `sculk_catalyst.rs` owns `WardenSpawnTracker`, the four warning levels and
+//! `try_summon_warden`. An earlier revision of this header claimed the summoning
+//! rules were missing; that was wrong -- only the summon *site* is elsewhere.
 //!
 //! The AI is the shared `Monster` skeleton (float, melee attack, random stroll,
 //! look goals) plus the standard hostile target selector; attributes and

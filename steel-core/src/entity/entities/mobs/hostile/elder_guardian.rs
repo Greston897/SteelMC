@@ -4,7 +4,15 @@
 //! differs in attributes, size and the mining-fatigue curse.
 //!
 //! Deviations (deliberate, documented in `STATE-26.3-RU.md`):
-//! * the laser beam and the mining-fatigue curse are not implemented.
+//! * the guardian laser beam is not implemented. The mining-fatigue curse **is**
+//!   implemented (`custom_server_ai_step`, every 1,200 ticks, radius 50,
+//!   `Mining Fatigue III` for 6,000 ticks, plus the `GuardianElderEffect`
+//!   client event) -- an earlier revision of this header said it was missing,
+//!   which was wrong.
+//!
+//! The beam lives in `Guardian` and is *not* inherited here, because the elder
+//! guardian has its own `custom_server_ai_step` that only runs the curse. A
+//! live check that expects an elder-guardian beam will not find one.
 
 use std::iter::empty;
 use std::sync::Weak;
@@ -339,3 +347,61 @@ impl Mob for ElderGuardianEntity {
 impl Monster for ElderGuardianEntity {}
 
 impl PathfinderMob for ElderGuardianEntity {}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Weak;
+
+    use glam::DVec3;
+    use steel_registry::{init_vanilla_registry, vanilla_entities};
+
+    use crate::entity::Mob as _;
+
+    use super::{
+        CURSE_AMPLIFIER, CURSE_DURATION_TICKS, CURSE_INTERVAL_TICKS, CURSE_RADIUS,
+        ElderGuardianEntity,
+    };
+
+    fn guardian() -> ElderGuardianEntity {
+        init_vanilla_registry();
+        ElderGuardianEntity::new(
+            &vanilla_entities::ELDER_GUARDIAN,
+            1,
+            DVec3::ZERO,
+            Weak::new(),
+        )
+    }
+
+    /// The four curse constants come straight from vanilla
+    /// `ElderGuardian.customServerAiStep`: every 1,200 ticks, radius 50,
+    /// `Mining Fatigue III` for 6,000 ticks. Any of them being off changes how
+    /// often players get cursed without failing anything else.
+    #[test]
+    fn curse_constants_match_vanilla() {
+        assert_eq!(CURSE_INTERVAL_TICKS, 1_200);
+        assert_eq!(CURSE_RADIUS, 50.0);
+        assert_eq!(CURSE_DURATION_TICKS, 6_000);
+        assert_eq!(CURSE_AMPLIFIER, 2);
+    }
+
+    /// The curse duration must outlast the interval, otherwise a player standing
+    /// still in range would drop out of Mining Fatigue between pulses and the
+    /// "already cursed, skip" check in `custom_server_ai_step` would never fire.
+    #[test]
+    fn curse_duration_outlasts_the_pulse_interval() {
+        assert!(
+            CURSE_DURATION_TICKS > CURSE_INTERVAL_TICKS,
+            "duration {CURSE_DURATION_TICKS} must exceed interval {CURSE_INTERVAL_TICKS}"
+        );
+    }
+
+    /// A guardian spawned without a world has nothing to curse, and must return
+    /// quietly instead of panicking on the missing level.
+    #[test]
+    fn custom_server_ai_step_without_a_level_is_a_no_op() {
+        let guardian = guardian();
+
+        guardian.custom_server_ai_step();
+        guardian.custom_server_ai_step();
+    }
+}

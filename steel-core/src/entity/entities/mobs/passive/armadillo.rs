@@ -4,9 +4,13 @@
 //! placement predicate.
 //!
 //! Deviations (deliberate, documented in `STATE-26.3-RU.md`):
-//! * the armadillo rolling state machine (`ArmadilloState`) is not implemented;
-//!   its synced enum is stored but never updated.
-//! * scute shedding is not implemented.
+//! * vanilla's `ArmadilloState` enum (idle / rolling / scared / unrolling) is not
+//!   modelled as a synced enum. The behaviour it drives *is* present: the
+//!   armadillo curls for 80 ticks when struck (`hurt_server`) and the rolled-up
+//!   damage reduction `(amount - 1) / 2` is applied. An earlier revision of this
+//!   header said the whole state machine was missing, which overstated the gap.
+//! * scute shedding **is** implemented: adults shed a scute on a 6,000..12,000
+//!   tick timer, and brushing sheds one and costs 16 brush durability.
 
 use std::sync::Weak;
 

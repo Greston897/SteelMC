@@ -122,7 +122,9 @@ const PARTICLES_DRAGON_BLOCK_DESTROY: i32 = 2008;
 /// Vanilla `BlockTags.DRAGON_IMMUNE` members (`26.3` block tags).
 ///
 /// Steel's generated tag data has no `dragon_immune` tag yet, so the members are
-/// inlined. Keep in sync with `data/minecraft/tags/block/dragon_immune.json`.
+/// inlined. Keep in sync with `data/minecraft/tags/block/dragon_immune.json`,
+/// and with `steel-core/test_assets/26_3_synced_tags.json`, which carries the
+/// authoritative list the tests compare against.
 const DRAGON_IMMUNE_BLOCKS: &[BlockRef] = &[
     &vanilla_blocks::BARRIER,
     &vanilla_blocks::BEDROCK,
@@ -141,6 +143,8 @@ const DRAGON_IMMUNE_BLOCKS: &[BlockRef] = &[
     &vanilla_blocks::IRON_BARS,
     &vanilla_blocks::RESPAWN_ANCHOR,
     &vanilla_blocks::REINFORCED_DEEPSLATE,
+    &vanilla_blocks::TEST_BLOCK,
+    &vanilla_blocks::TEST_INSTANCE_BLOCK,
 ];
 
 /// Vanilla `BlockTags.DRAGON_TRANSPARENT`: light plus the fire tag.
@@ -1575,3 +1579,211 @@ impl Mob for EnderDragonEntity {
 impl Monster for EnderDragonEntity {}
 
 impl PathfinderMob for EnderDragonEntity {}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Weak;
+
+    use glam::DVec3;
+    use steel_registry::{init_vanilla_registry, vanilla_entities};
+
+    use super::phases::ALL_DRAGON_PHASES;
+    use super::{DRAGON_IMMUNE_BLOCKS, DragonPhase, EnderDragonEntity};
+
+    fn dragon() -> EnderDragonEntity {
+        init_vanilla_registry();
+        EnderDragonEntity::new(&vanilla_entities::ENDER_DRAGON, 1, DVec3::ZERO, Weak::new())
+    }
+
+    /// Vanilla `EnderDragon` starts in `HoldingPattern`; a fresh Steel dragon must
+    /// agree both in the manager and in the synced `DATA_PHASE` ordinal.
+    #[test]
+    fn fresh_dragon_starts_in_holding_pattern_in_manager_and_synced_data() {
+        let dragon = dragon();
+
+        assert_eq!(dragon.phase(), DragonPhase::HoldingPattern);
+        assert_eq!(dragon.phase_id(), DragonPhase::HoldingPattern.id());
+    }
+
+    /// `set_phase` is the only path that writes `DATA_PHASE`, and it must write the
+    /// ordinal of the phase it just installed -- not the previous one. Vanilla
+    /// writes from inside `setPhase`, Steel after the switch returns, so this is
+    /// exactly the place where an off-by-one would hide.
+    #[test]
+    fn set_phase_keeps_manager_and_synced_ordinal_in_step() {
+        let dragon = dragon();
+
+        for phase in [
+            DragonPhase::StrafePlayer,
+            DragonPhase::LandingApproach,
+            DragonPhase::Landing,
+            DragonPhase::Takeoff,
+            DragonPhase::SittingFlaming,
+            DragonPhase::SittingScanning,
+            DragonPhase::SittingAttacking,
+            DragonPhase::ChargingPlayer,
+            DragonPhase::Hovering,
+            DragonPhase::Dying,
+            DragonPhase::HoldingPattern,
+        ] {
+            dragon.set_phase(phase);
+
+            assert_eq!(dragon.phase(), phase, "manager did not take {phase:?}");
+            assert_eq!(
+                dragon.phase_id(),
+                phase.id(),
+                "DATA_PHASE desynchronised after {phase:?}"
+            );
+        }
+    }
+
+    /// Vanilla `DragonPhaseInstance.getFlySpeed`, all eleven branches.
+    ///
+    /// Only `Landing` (1.5), `ChargingPlayer`/`Dying` (3.0) and `Hovering` (1.0)
+    /// override the shared 0.6 default; getting one of them wrong makes the dragon
+    /// approach or dive at the wrong speed without failing anything else.
+    #[test]
+    fn fly_speed_table_matches_vanilla_for_every_phase() {
+        assert_eq!(DragonPhase::Landing.fly_speed(), 1.5);
+        assert_eq!(DragonPhase::ChargingPlayer.fly_speed(), 3.0);
+        assert_eq!(DragonPhase::Dying.fly_speed(), 3.0);
+        assert_eq!(DragonPhase::Hovering.fly_speed(), 1.0);
+
+        for phase in [
+            DragonPhase::HoldingPattern,
+            DragonPhase::StrafePlayer,
+            DragonPhase::LandingApproach,
+            DragonPhase::Takeoff,
+            DragonPhase::SittingFlaming,
+            DragonPhase::SittingScanning,
+            DragonPhase::SittingAttacking,
+        ] {
+            assert_eq!(phase.fly_speed(), 0.6, "{phase:?} must use the default speed");
+        }
+    }
+
+    /// Vanilla `DragonPhaseInstance.isSitting`: the three sitting phases and
+    /// `Hovering` report true, the other seven report false. `Hovering` being
+    /// sitting is the non-obvious part -- it steers the dragon to the podium.
+    #[test]
+    fn is_sitting_covers_the_three_sitting_phases_and_hovering() {
+        for phase in [
+            DragonPhase::SittingFlaming,
+            DragonPhase::SittingScanning,
+            DragonPhase::SittingAttacking,
+            DragonPhase::Hovering,
+        ] {
+            assert!(phase.is_sitting(), "{phase:?} must report sitting");
+        }
+
+        for phase in [
+            DragonPhase::HoldingPattern,
+            DragonPhase::StrafePlayer,
+            DragonPhase::LandingApproach,
+            DragonPhase::Landing,
+            DragonPhase::Takeoff,
+            DragonPhase::ChargingPlayer,
+            DragonPhase::Dying,
+        ] {
+            assert!(!phase.is_sitting(), "{phase:?} must not report sitting");
+        }
+    }
+
+    /// `DragonPhase::from_id` must be the inverse of `id` for all eleven phases,
+    /// and any id outside the registry must fall back to `HoldingPattern` so a
+    /// datapack-written phase can never break the dragon.
+    #[test]
+    fn phase_ids_round_trip_and_unknown_ids_fall_back() {
+        assert_eq!(DragonPhase::COUNT, 11);
+
+        for phase in ALL_DRAGON_PHASES {
+            assert_eq!(
+                DragonPhase::from_id(phase.id()),
+                *phase,
+                "{phase:?} did not survive an id round trip"
+            );
+        }
+
+        for unknown in [-1, 11, 12, i32::MAX, i32::MIN] {
+            assert_eq!(
+                DragonPhase::from_id(unknown),
+                DragonPhase::HoldingPattern,
+                "id {unknown} must fall back to HoldingPattern"
+            );
+        }
+    }
+
+    /// The inlined `dragon_immune` list must equal the vanilla tag exactly.
+    ///
+    /// `DRAGON_IMMUNE_BLOCKS` is hand-maintained because the generated tag data
+    /// does not carry `dragon_immune` yet. `26_3_synced_tags.json` does carry the
+    /// authoritative list, so this test is the only thing standing between a
+    /// silent drift (the dragon starts destroying bedrock) and a green suite.
+    #[test]
+    fn dragon_immune_list_matches_the_vanilla_tag() {
+        use std::collections::BTreeSet;
+
+        let tags: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../../test_assets/26_3_synced_tags.json"
+        ))
+        .expect("26_3_synced_tags.json must parse");
+        let expected: BTreeSet<String> = tags["registries"]["minecraft:block"]
+            ["minecraft:dragon_immune"]
+            .as_array()
+            .expect("dragon_immune must be an array")
+            .iter()
+            .map(|entry| {
+                entry
+                    .as_str()
+                    .expect("tag member must be a string")
+                    .trim_start_matches("minecraft:")
+                    .to_owned()
+            })
+            .collect();
+
+        let actual: BTreeSet<String> = DRAGON_IMMUNE_BLOCKS
+            .iter()
+            .map(|block| {
+                block
+                    .key
+                    .path
+                    .trim_start_matches("minecraft:")
+                    .to_owned()
+            })
+            .collect();
+
+        assert_eq!(
+            actual, expected,
+            "DRAGON_IMMUNE_BLOCKS drifted from the vanilla dragon_immune tag"
+        );
+    }
+
+    /// `random_below(0)` and `random_below(1)` are the degenerate bounds vanilla
+    /// never draws from a real range; both must return 0 instead of panicking or
+    /// wrapping.
+    #[test]
+    fn random_below_degenerate_bounds_return_zero() {
+        let dragon = dragon();
+
+        assert_eq!(dragon.random_below(0), 0);
+        assert_eq!(dragon.random_below(1), 0);
+        assert_eq!(dragon.random_below(-5), 0);
+    }
+
+    /// Every bound above one must stay inside `0..bound`; a value equal to the
+    /// bound would index one past the end of the vanilla phase tables.
+    #[test]
+    fn random_below_stays_inside_the_half_open_range() {
+        let dragon = dragon();
+
+        for bound in [2, 3, 7, 10, 25] {
+            for _ in 0..64 {
+                let value = dragon.random_below(bound);
+                assert!(
+                    (0..bound).contains(&value),
+                    "random_below({bound}) produced {value}"
+                );
+            }
+        }
+    }
+}

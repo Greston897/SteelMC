@@ -1,8 +1,10 @@
 //! Vanilla `net.minecraft.world.entity.monster.creaking.Creaking`.
 //!
 //! Pale-garden mob. While the creaking heart that spawned it is intact the
-//! creaking is invulnerable; breaking the heart kills it. Vanilla's "dissolve in
-//! daylight / freeze when watched" rules are not implemented.
+//! creaking is invulnerable; breaking the heart kills it. The "freeze when
+//! watched" rule *is* implemented in `custom_server_ai_step` (navigation stops
+//! and horizontal velocity is zeroed while a non-pumpkin player observes it
+//! within 12 blocks). Only the daylight dissolve is still missing.
 //!
 //! The AI is the shared `Monster` skeleton (float, melee attack, random stroll,
 //! look goals) plus the standard hostile target selector; attributes and
