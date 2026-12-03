@@ -441,5 +441,34 @@ mod tests {
 
         guardian.custom_server_ai_step();
         guardian.custom_server_ai_step();
+
+        // The beam also needs a world, so neither counter may advance.
+        assert_eq!(*guardian.curse_ticks.lock(), 0);
+        assert_eq!(*guardian.beam_ticks.lock(), 0);
+    }
+
+    /// The elder guardian shares the ordinary guardian's beam numbers: an 80-tick
+    /// charge, a 16-block squared range and 2.0 magic damage. Pinning them here
+    /// stops the two classes drifting apart, which is how the elder guardian
+    /// ended up with no beam at all.
+    #[test]
+    fn beam_constants_are_shared_with_the_ordinary_guardian() {
+        assert_eq!(guardian::GUARDIAN_ATTACK_TIME, 80);
+        assert!((guardian::GUARDIAN_BEAM_RANGE_SQ - 256.0).abs() < f64::EPSILON);
+        assert!((guardian::GUARDIAN_BEAM_DAMAGE - 2.0).abs() < f32::EPSILON);
+        const {
+            assert!(
+                guardian::GUARDIAN_ATTACK_TIME > 0
+            );
+        };
+    }
+
+    /// A fresh elder guardian starts with both counters at zero, so the first
+    /// beam charges from tick one and the curse fires after a full interval.
+    #[test]
+    fn fresh_elder_guardian_starts_with_zeroed_counters() {
+        let guardian = guardian();
+        assert_eq!(*guardian.beam_ticks.lock(), 0);
+        assert_eq!(*guardian.curse_ticks.lock(), 0);
     }
 }
