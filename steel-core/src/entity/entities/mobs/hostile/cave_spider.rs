@@ -122,7 +122,7 @@ impl CaveSpiderEntity {
     /// Vanilla `CaveSpider.doHurtTarget`: poison the victim for `140 * 20`
     /// ticks (`300 * 20` on hard) at amplifier `0`, and only when the
     /// difficulty is not peaceful.
-    pub fn poison_bite(&self, world: &World, target: &SharedEntity) {
+    pub fn poison_bite(world: &World, target: &SharedEntity) {
         let duration = match world.difficulty() {
             Difficulty::Peaceful => return,
             Difficulty::Hard => CAVE_SPIDER_POISON_TICKS_HARD,
@@ -270,7 +270,7 @@ impl Mob for CaveSpiderEntity {
     fn do_hurt_target(&self, entity: &SharedEntity, world: &World, target: &SharedEntity) -> bool {
         let hurt = self.default_hurt_target(entity, world, target);
         if hurt {
-            self.poison_bite(world, target);
+            Self::poison_bite(world, target);
         }
         hurt
     }
@@ -354,7 +354,7 @@ mod tests {
         );
         let victim_entity: SharedEntity = Arc::new(victim);
 
-        spider.poison_bite(world, &victim_entity);
+        CaveSpiderEntity::poison_bite(world, &victim_entity);
 
         let effects = victim_entity
             .as_living_entity()
@@ -379,12 +379,8 @@ mod tests {
             let key = format!("cave_spider_poison_{difficulty:?}");
             let fixture = fresh_test_world_with_difficulty(key.as_str(), difficulty);
             let world = &fixture.world;
-            let spider = CaveSpiderEntity::new(
-                &vanilla_entities::CAVE_SPIDER,
-                1,
-                DVec3::ZERO,
-                Weak::new(),
-            );
+            let spider =
+                CaveSpiderEntity::new(&vanilla_entities::CAVE_SPIDER, 1, DVec3::ZERO, Weak::new());
             let victim = CaveSpiderEntity::new(
                 &vanilla_entities::CAVE_SPIDER,
                 2,
@@ -393,7 +389,7 @@ mod tests {
             );
             let victim_entity: SharedEntity = Arc::new(victim);
 
-            spider.poison_bite(world, &victim_entity);
+            CaveSpiderEntity::poison_bite(world, &victim_entity);
 
             let effects = victim_entity
                 .as_living_entity()
