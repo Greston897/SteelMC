@@ -204,16 +204,11 @@ fn behavior_dispatch_is_per_block_not_per_state() {
 fn capability_traits_are_reported_for_vanilla_blocks() {
     init_behaviors();
 
-    let fallable = |block: BlockRef| {
-        BLOCK_BEHAVIORS.get_behavior(block).as_fallable().is_some()
-    };
+    let fallable =
+        |block: BlockRef| BLOCK_BEHAVIORS.get_behavior(block).as_fallable().is_some();
     let rail = |block: BlockRef| BLOCK_BEHAVIORS.get_behavior(block).as_rail().is_some();
-    let bonemealable = |block: BlockRef| {
-        BLOCK_BEHAVIORS
-            .get_behavior(block)
-            .as_bonemealable()
-            .is_some()
-    };
+    let bonemealable =
+        |block: BlockRef| BLOCK_BEHAVIORS.get_behavior(block).as_bonemealable().is_some();
 
     // Vanilla: sand, gravel, concrete powder and anvils fall.
     assert!(fallable(&vanilla_blocks::SAND), "sand must be fallable");
@@ -265,16 +260,11 @@ fn structural_predicates_match_vanilla() {
     );
 
     for diode in [&vanilla_blocks::REPEATER, &vanilla_blocks::COMPARATOR] {
-        assert!(
-            BLOCK_BEHAVIORS.get_behavior(diode).is_diode(),
-            "{} must report as a diode",
-            diode.key
-        );
+        let behavior = BLOCK_BEHAVIORS.get_behavior(diode);
+        assert!(behavior.is_diode(), "{} must report as a diode", diode.key);
     }
-    assert!(
-        !BLOCK_BEHAVIORS.get_behavior(&vanilla_blocks::STONE).is_diode(),
-        "stone must not report as a diode"
-    );
+    let stone = BLOCK_BEHAVIORS.get_behavior(&vanilla_blocks::STONE);
+    assert!(!stone.is_diode(), "stone must not report as a diode");
 }
 
 /// Sanity anchor for the inventory: the registry sizes the audit quotes must be
