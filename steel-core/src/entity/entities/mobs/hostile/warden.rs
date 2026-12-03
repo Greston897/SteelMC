@@ -424,7 +424,7 @@ mod tests {
             assert!(
                 SONIC_BOOM_MIN_RANGE_SQ
                     < SONIC_BOOM_HORIZONTAL_RANGE * SONIC_BOOM_HORIZONTAL_RANGE
-            )
+            );
         };
     }
 

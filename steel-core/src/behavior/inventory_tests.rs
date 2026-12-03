@@ -132,7 +132,7 @@ fn item_behavior_class_inventory_is_stable() {
     let ported: usize = by_class.values().sum();
     let total = REGISTRY.items.iter().count();
 
-    assert!(default_items + ported == total);
+    assert_eq!(default_items + ported, total);
     assert!(
         ported >= 100,
         "only {ported} of {total} items have a ported behavior class (was >= 100)"
