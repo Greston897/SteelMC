@@ -440,8 +440,14 @@ mod tests {
         // half exist alone, so the fixture must not trip its own removal logic.
         assert!(world.set_block(head_pos, head, UpdateFlags::UPDATE_NONE));
         assert!(world.set_block(foot_pos, foot, UpdateFlags::UPDATE_NONE));
-        assert_eq!(world.get_block_state(head_pos).get_value(BED_PART), BedPart::Head);
-        assert_eq!(world.get_block_state(foot_pos).get_value(BED_PART), BedPart::Foot);
+        assert_eq!(
+            world.get_block_state(head_pos).get_value(BED_PART),
+            BedPart::Head
+        );
+        assert_eq!(
+            world.get_block_state(foot_pos).get_value(BED_PART),
+            BedPart::Foot
+        );
         (fixture, foot_pos)
     }
 
@@ -588,7 +594,10 @@ mod tests {
             .expect("a bed has a sleep height");
         let shape_top = state.get_static_outline_shape().max(Axis::Y);
         assert!(height > 0.0, "sleep height was {height}");
-        assert!((height - shape_top).abs() < 1e-9, "sleep height {height} != {shape_top}");
+        assert!(
+            (height - shape_top).abs() < 1e-9,
+            "sleep height {height} != {shape_top}"
+        );
     }
 
     /// Vanilla `BedBlock.playerWillDestroy`: a creative player breaking the foot
