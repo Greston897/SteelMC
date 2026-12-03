@@ -1595,14 +1595,21 @@ mod tests {
         EnderDragonEntity::new(&vanilla_entities::ENDER_DRAGON, 1, DVec3::ZERO, Weak::new())
     }
 
-    /// Vanilla `EnderDragon` starts in `HoldingPattern`; a fresh Steel dragon must
-    /// agree both in the manager and in the synced `DATA_PHASE` ordinal.
+    /// Vanilla's `EnderDragon` constructor ends with `setPhase(HOVERING)`, so a
+    /// freshly spawned dragon is *hovering*, not holding -- `HoldingPattern` is
+    /// only entered once the fight controller assigns a target. The synced
+    /// `DATA_PHASE` must agree from the first tick, otherwise a client draws the
+    /// wrong wings before the first phase tick lands.
     #[test]
-    fn fresh_dragon_starts_in_holding_pattern_in_manager_and_synced_data() {
+    fn fresh_dragon_starts_hovering_in_manager_and_synced_data() {
         let dragon = dragon();
 
-        assert_eq!(dragon.phase(), DragonPhase::HoldingPattern);
-        assert_eq!(dragon.phase_id(), DragonPhase::HoldingPattern.id());
+        assert_eq!(dragon.phase(), DragonPhase::Hovering);
+        assert_eq!(dragon.phase_id(), DragonPhase::Hovering.id());
+        assert!(
+            dragon.phase().is_sitting(),
+            "vanilla treats Hovering as a sitting phase, so the dragon must steer to the podium"
+        );
     }
 
     /// `set_phase` is the only path that writes `DATA_PHASE`, and it must write the
@@ -1658,7 +1665,11 @@ mod tests {
             DragonPhase::SittingScanning,
             DragonPhase::SittingAttacking,
         ] {
-            assert_eq!(phase.fly_speed(), 0.6, "{phase:?} must use the default speed");
+            assert_eq!(
+                phase.fly_speed(),
+                0.6,
+                "{phase:?} must use the default speed"
+            );
         }
     }
 
@@ -1723,10 +1734,9 @@ mod tests {
     fn dragon_immune_list_matches_the_vanilla_tag() {
         use std::collections::BTreeSet;
 
-        let tags: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../../../test_assets/26_3_synced_tags.json"
-        ))
-        .expect("26_3_synced_tags.json must parse");
+        let tags: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../../../test_assets/26_3_synced_tags.json"))
+                .expect("26_3_synced_tags.json must parse");
         let expected: BTreeSet<String> = tags["registries"]["minecraft:block"]
             ["minecraft:dragon_immune"]
             .as_array()

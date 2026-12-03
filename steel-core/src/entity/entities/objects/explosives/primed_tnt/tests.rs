@@ -1,6 +1,8 @@
 use steel_protocol::packets::game::RelativeMovement;
 use steel_registry::blocks::properties::BlockStateProperties;
-use steel_registry::{init_vanilla_registry, vanilla_blocks, vanilla_damage_types, vanilla_entities};
+use steel_registry::{
+    init_vanilla_registry, vanilla_blocks, vanilla_damage_types, vanilla_entities,
+};
 use steel_utils::random::{Random as _, legacy_random::LegacyRandom};
 use steel_utils::types::UpdateFlags;
 use steel_utils::{ChunkPos, Identifier};
