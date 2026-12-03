@@ -74,6 +74,7 @@ MEASURED-STATUS получены по разным правилам, и ни о�
 
 | Механика | Что сделано |
 |---|---|
+| Галоп лошади | `is_galloping` (порог половины `MOVEMENT_SPEED`, только с седлом и всадником), звук `entity.horse.gallop` вместо шага; 2 теста |
 | Сон верблюда | `EntityPose::Sitting`, `tick_sit` по ванильному правилу «40 с без всадника → сесть, всадник → встать», 5-тиковое окно смены позы, звуки `entity.camel.sit/.stand`; 6 тестов |
 | Самонаведение шалкера | скорость 0.04/тик к глазам цели, отказ за 1000² блоков, NBT `Target`, шалкер передаёт цель снаряду; полёт без гравитации, общий throwable-тик получил флаг гравитации; 4 теста |
 | Тег `dragon_immune` | в захардкоженном списке не хватало `test_block`/`test_instance_block`; список теперь сверяется тестом с `26_3_synced_tags.json` |
@@ -116,7 +117,7 @@ MEASURED-STATUS получены по разным правилам, и ни о�
 | `passive/allay.rs:8` | нет дублирования (танец у джукбокса) |
 | `passive/bee.rs:8` | полный набор целей пчелы не реализован, используется общий набор |
 | `passive/camel.rs:11`, `camel_husk.rs:7` | **ЧАСТИЧНО** — сидение реализовано (`EntityPose::Sitting`, `tick_sit`, звуки `entity.camel.sit/.stand`, тесты); нет только садла на двоих |
-| `passive/horse/horse_entity.rs:15` | нет галопа и статов разведения |
+| `passive/horse/horse_entity.rs:15` | **ЧАСТИЧНО** — галоп реализован (`is_galloping`, звук `entity.horse.gallop`, 2 теста); нет статов разведения |
 | `passive/horse/skeleton_horse.rs:9`, `zombie_horse.rs:9` | нет инвентаря и статов, только флаговый байт |
 | `passive/horse/trader_llama.rs:8` | нет правил исчезновения торговца и AI плевания |
 | `passive/{goat,panda,sniffer,strider,turtle}.rs:8` | полный набор целей не реализован, общий набор |

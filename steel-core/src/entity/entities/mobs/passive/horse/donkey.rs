@@ -6,7 +6,8 @@
 //!
 //! Deviations (deliberate, documented in `STATE-26.3-RU.md`):
 //! * jumping, galloping, the chest inventory and breeding stats are not
-//!   implemented.
+//!   implemented. Galloping is only wired for the horse (`HorseEntity`
+//!   `is_galloping`); this type keeps its own step sound.
 
 use std::sync::Arc;
 use std::sync::Weak;
