@@ -1742,10 +1742,11 @@ mod tests {
         use std::collections::BTreeSet;
 
         let tags = synced_tags();
-        let expected: BTreeSet<String> = tags["registries"]["minecraft:block"]
-            ["minecraft:dragon_immune"]
+        let block_tags = &tags["registries"]["minecraft:block"];
+        let members = block_tags["minecraft:dragon_immune"]
             .as_array()
-            .expect("dragon_immune must be an array")
+            .expect("dragon_immune must be an array");
+        let expected: BTreeSet<String> = members
             .iter()
             .map(|entry| {
                 let id = entry.as_str().expect("tag member must be a string");

@@ -438,7 +438,7 @@ mod tests {
     }
 
     /// Vanilla's creaking is a 0.6 step-height mob with no attack damage of its
-    /// own (the heart deals the damage), so the behavioural step height must match.
+    /// own (the heart deals the damage), so the behavioral step height must match.
     #[test]
     fn step_height_matches_vanilla() {
         assert!((super::DEFAULT_STEP_HEIGHT - 0.6).abs() < f32::EPSILON);
