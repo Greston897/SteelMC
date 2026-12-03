@@ -399,3 +399,230 @@ impl BlockBehavior for BedBlock {
         InteractionResult::SuccessServer
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use steel_registry::blocks::properties::BedPart;
+    use steel_registry::{init_vanilla_registry, vanilla_blocks};
+    use steel_utils::types::GameType;
+    use steel_utils::{BlockPos, ChunkPos, Direction};
+
+    use steel_registry::REGISTRY;
+    use steel_registry::item_stack::ItemStack;
+    use steel_utils::types::InteractionHand;
+
+    use super::*;
+    use crate::behavior::context::{BlockHitResult, PlacementOrientation, PlacementSource};
+    use crate::behavior::init_behaviors;
+    use crate::test_support::{TestPlayerBuilder, fresh_test_world, insert_ready_full_chunk};
+
+    fn bed_states(facing: Direction) -> (BlockStateId, BlockStateId) {
+        let foot = vanilla_blocks::RED_BED
+            .default_state()
+            .set_value(BED_PART, BedPart::Foot)
+            .set_value(FACING, facing)
+            .set_value(OCCUPIED, false);
+        let head = foot.set_value(BED_PART, BedPart::Head);
+        (foot, head)
+    }
+
+    fn bed_world(name: &str, facing: Direction) -> (crate::test_support::TestWorld, BlockPos) {
+        init_vanilla_registry();
+        init_behaviors();
+        let fixture = fresh_test_world(name);
+        let world = &fixture.world;
+        insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+        let foot_pos = BlockPos::new(4, 64, 4);
+        let head_pos = foot_pos.relative(facing);
+        let (foot, head) = bed_states(facing);
+        assert!(world.set_block(foot_pos, foot, UpdateFlags::UPDATE_ALL));
+        assert!(world.set_block(head_pos, head, UpdateFlags::UPDATE_ALL));
+        (fixture, foot_pos)
+    }
+
+    /// Vanilla `BedBlock.getStateForPlacement`: the head position must be
+    /// replaceable, otherwise the bed is not placed at all.
+    #[test]
+    fn placement_requires_a_replaceable_head_position() {
+        init_vanilla_registry();
+        init_behaviors();
+        let fixture = fresh_test_world("bed_placement_head");
+        let world = &fixture.world;
+        insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+        let behavior = BedBlock::new(&vanilla_blocks::RED_BED);
+        let foot_pos = BlockPos::new(4, 64, 4);
+        let head_pos = foot_pos.relative(Direction::South);
+        assert!(world.set_block(
+            head_pos,
+            vanilla_blocks::STONE.default_state(),
+            UpdateFlags::UPDATE_ALL
+        ));
+
+        let _player = TestPlayerBuilder::new(Arc::clone(world), "BedPlacer", 3).build();
+        let mut stack = ItemStack::new(REGISTRY.items.by_block(&vanilla_blocks::RED_BED));
+        let source = PlacementSource::direct(
+            None,
+            InteractionHand::MainHand,
+            &mut stack,
+            PlacementOrientation::Player {
+                rotation: 0.0,
+                pitch: 0.0,
+            },
+            false,
+        );
+        let hit = BlockHitResult {
+            location: DVec3::new(4.5, 64.0, 4.5),
+            direction: Direction::Up,
+            block_pos: foot_pos,
+            miss: false,
+            inside: false,
+            world_border_hit: false,
+        };
+        let context = BlockPlaceContext::new(world, source, &hit);
+        assert!(
+            behavior.get_state_for_placement(&context).is_none(),
+            "stone head must block bed placement"
+        );
+
+        assert!(world.set_block(
+            head_pos,
+            vanilla_blocks::AIR.default_state(),
+            UpdateFlags::UPDATE_ALL
+        ));
+        let context = BlockPlaceContext::new(world, source, &hit);
+        let placed = behavior
+            .get_state_for_placement(&context)
+            .expect("an empty head position must allow placement");
+        assert_eq!(placed.get_value(FACING), Direction::South);
+        assert_eq!(placed.get_value(BED_PART), BedPart::Foot);
+    }
+
+    /// The head is resolved from either half, which is what keeps sleeping,
+    /// occupancy and destruction pointing at one block.
+    #[test]
+    fn head_state_and_pos_resolves_both_halves() {
+        let (fixture, foot_pos) = bed_world("bed_head_lookup", Direction::South);
+        let world = &fixture.world;
+        let behavior = BedBlock::new(&vanilla_blocks::RED_BED);
+        let head_pos = foot_pos.relative(Direction::South);
+
+        let from_foot = behavior
+            .head_state_and_pos(world, world.get_block_state(foot_pos), foot_pos)
+            .expect("foot must resolve its head");
+        assert_eq!(from_foot.1, head_pos);
+        assert_eq!(from_foot.0.get_value(BED_PART), BedPart::Head);
+
+        let from_head = behavior
+            .head_state_and_pos(world, world.get_block_state(head_pos), head_pos)
+            .expect("head must resolve itself");
+        assert_eq!(from_head.1, head_pos);
+    }
+
+    /// Vanilla `BedBlock.updateShape`: removing either half removes the other,
+    /// so a bed never survives as a single orphan half.
+    #[test]
+    fn breaking_one_half_removes_the_other() {
+        let (fixture, foot_pos) = bed_world("bed_break_pair", Direction::East);
+        let world = &fixture.world;
+        let behavior = BedBlock::new(&vanilla_blocks::RED_BED);
+        let head_pos = foot_pos.relative(Direction::East);
+
+        world.set_block(
+            head_pos,
+            vanilla_blocks::AIR.default_state(),
+            UpdateFlags::UPDATE_ALL,
+        );
+        behavior.update_shape(
+            world.get_block_state(foot_pos),
+            world,
+            foot_pos,
+            Direction::East,
+            head_pos,
+            vanilla_blocks::AIR.default_state(),
+        );
+
+        assert_eq!(
+            world.get_block_state(foot_pos).get_block(),
+            &vanilla_blocks::AIR,
+            "the foot must disappear with its head"
+        );
+    }
+
+    /// Beds are not pathfindable, and they report themselves as beds so sleep
+    /// goals can find them.
+    #[test]
+    fn beds_are_not_pathfindable_and_report_the_bed_flag() {
+        init_vanilla_registry();
+        let behavior = BedBlock::new(&vanilla_blocks::RED_BED);
+        let state = vanilla_blocks::RED_BED.default_state();
+        assert!(!behavior.is_pathfindable(state, PathComputationType::Land));
+        assert!(behavior.is_bed());
+    }
+
+    /// Vanilla `BedBlock.getSleepHeight` is the shape's top, which is 9/16 for
+    /// every vanilla bed.
+    #[test]
+    fn sleep_height_is_the_bed_surface() {
+        init_vanilla_registry();
+        let behavior = BedBlock::new(&vanilla_blocks::RED_BED);
+        let state = vanilla_blocks::RED_BED.default_state();
+        let level = crate::test_support::TestLevel::default();
+        let height = behavior
+            .get_sleep_height(state, &level, BlockPos::ZERO)
+            .expect("a bed has a sleep height");
+        assert!((height - 0.5625).abs() < 1e-9, "sleep height was {height}");
+    }
+
+    /// Vanilla `BedBlock.playerWillDestroy`: a creative player breaking the foot
+    /// takes the head with it without dropping it.
+    #[test]
+    fn creative_foot_break_removes_the_head_without_drops() {
+        let (fixture, foot_pos) = bed_world("bed_creative_break", Direction::North);
+        let world = &fixture.world;
+        let behavior = BedBlock::new(&vanilla_blocks::RED_BED);
+        let head_pos = foot_pos.relative(Direction::North);
+
+        let player = TestPlayerBuilder::new(Arc::clone(world), "BedBreaker", 4).build();
+        assert!(player.set_game_mode(GameType::Creative));
+
+        let result = behavior.player_will_destroy(
+            world.get_block_state(foot_pos),
+            world,
+            foot_pos,
+            player.as_ref(),
+        );
+        assert_eq!(result.get_value(BED_PART), BedPart::Foot);
+        assert_eq!(
+            world.get_block_state(head_pos).get_block(),
+            &vanilla_blocks::AIR,
+            "the head must be cleared for a creative foot break"
+        );
+    }
+
+    /// A survival player gets the vanilla no-op: the head is left for the
+    /// normal break path so both halves drop.
+    #[test]
+    fn survival_foot_break_leaves_the_head_alone() {
+        let (fixture, foot_pos) = bed_world("bed_survival_break", Direction::North);
+        let world = &fixture.world;
+        let behavior = BedBlock::new(&vanilla_blocks::RED_BED);
+        let head_pos = foot_pos.relative(Direction::North);
+
+        let player = TestPlayerBuilder::new(Arc::clone(world), "Survivor", 5).build();
+        assert_eq!(player.game_mode(), GameType::Survival);
+
+        behavior.player_will_destroy(
+            world.get_block_state(foot_pos),
+            world,
+            foot_pos,
+            player.as_ref(),
+        );
+        assert_ne!(
+            world.get_block_state(head_pos).get_block(),
+            &vanilla_blocks::AIR,
+            "a survival break must not delete the head"
+        );
+    }
+}
