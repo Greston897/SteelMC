@@ -14,7 +14,6 @@
 #[cfg(feature = "test-framework")]
 use std::collections::BTreeMap;
 
-#[cfg(feature = "test-framework")]
 use steel_registry::blocks::BlockRef;
 #[cfg(feature = "test-framework")]
 use steel_registry::items::ItemRef;
