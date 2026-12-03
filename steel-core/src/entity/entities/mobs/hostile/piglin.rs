@@ -26,23 +26,23 @@ use simdnbt::borrow::NbtCompound as BorrowedNbtCompoundView;
 use simdnbt::owned::NbtCompound;
 use steel_macros::entity_behavior;
 use steel_protocol::packets::game::SoundSource;
-use steel_registry::loot_table::LootContext;
 use steel_registry::entity_type::{EntityDimensions, EntityTypeRef};
+use steel_registry::loot_table::LootContext;
 use steel_registry::sound_event::SoundEventRef;
 use steel_registry::vanilla_entity_data::PiglinEntityData;
-use steel_registry::{sound_events, vanilla_attributes, vanilla_loot_tables, vanilla_items};
+use steel_registry::{sound_events, vanilla_attributes, vanilla_items, vanilla_loot_tables};
 use steel_utils::locks::SyncMutex;
-use uuid::Uuid;
 use steel_utils::types::InteractionHand;
 use steel_utils::{BlockPos, BlockStateId, DowncastType, DowncastTypeKey};
+use uuid::Uuid;
 
+use crate::behavior::InteractionResult;
+use crate::behavior::InteractionResult::Pass;
+use crate::behavior::InteractionResult::Success;
 use crate::entity::ai::goal::{
     FloatGoal, HurtByTargetGoal, LookAtPlayerGoal, MeleeAttackGoal, NearestAttackableTargetGoal,
     RandomLookAroundGoal, WaterAvoidingRandomStrollGoal,
 };
-use crate::behavior::InteractionResult;
-use crate::behavior::InteractionResult::Pass;
-use crate::behavior::InteractionResult::Success;
 use crate::entity::damage::DamageSource;
 use crate::entity::{
     DefaultEntityPush, Entity, EntityBase, EntityBaseLoad, EntityMovementEmission, EntityPose,
@@ -437,17 +437,19 @@ mod tests {
     use glam::DVec3;
     use simdnbt::borrow::read_compound;
     use simdnbt::owned::NbtCompound;
+    use steel_registry::item_stack::ItemStack;
+    use steel_registry::items::ItemRef;
+    use steel_registry::vanilla_damage_types;
     use steel_registry::{init_vanilla_registry, vanilla_entities, vanilla_items};
     use steel_utils::types::InteractionHand;
 
-    use steel_registry::item_stack::ItemStack;
-
     use super::{BARTER_DURATION_TICKS, PiglinEntity};
     use crate::behavior::InteractionResult;
+    use crate::entity::damage::DamageSource;
     use crate::entity::{Entity, LivingEntity, Mob};
     use crate::test_support::{TestPlayerBuilder, fresh_test_world};
 
-    fn stack_of(item: steel_registry::items::ItemRef, count: i32) -> ItemStack {
+    fn stack_of(item: ItemRef, count: i32) -> ItemStack {
         ItemStack::with_count(item, count)
     }
 
@@ -511,7 +513,7 @@ mod tests {
         player
             .inventory
             .lock()
-            .set_selected_item(steel_registry::item_stack::ItemStack::new(&vanilla_items::STONE));
+            .set_selected_item(ItemStack::new(&vanilla_items::STONE));
         assert_eq!(
             Mob::mob_interact(&piglin, player.as_ref(), InteractionHand::MainHand),
             InteractionResult::Pass
@@ -541,7 +543,7 @@ mod tests {
         player
             .inventory
             .lock()
-            .set_selected_item(steel_registry::item_stack::ItemStack::new(&vanilla_items::GOLD_INGOT));
+            .set_selected_item(ItemStack::new(&vanilla_items::GOLD_INGOT));
 
         let piglin = PiglinEntity::new(&vanilla_entities::PIGLIN, 1, DVec3::ZERO, Weak::new());
         piglin.set_baby(true);
@@ -582,9 +584,7 @@ mod tests {
         let piglin = PiglinEntity::new(&vanilla_entities::PIGLIN, 1, DVec3::ZERO, Weak::new());
         piglin.start_bartering(uuid::Uuid::nil());
 
-        let source = crate::entity::damage::DamageSource::environment(
-            &steel_registry::vanilla_damage_types::GENERIC,
-        );
+        let source = DamageSource::environment(&vanilla_damage_types::GENERIC);
         assert!(LivingEntity::hurt_server(&piglin, world, &source, 1.0));
 
         assert_eq!(piglin.barter_ticks(), 0);
