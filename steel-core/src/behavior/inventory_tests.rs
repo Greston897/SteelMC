@@ -12,7 +12,6 @@
 //! are the ceiling, and the per-file tests are what pins the details.
 
 #[cfg(feature = "test-framework")]
-#[cfg(feature = "test-framework")]
 use std::collections::BTreeMap;
 
 use core::ptr;
