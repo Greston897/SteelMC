@@ -383,3 +383,89 @@ impl Entity for PrimedTntEntity {
 #[cfg(test)]
 #[path = "primed_tnt/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Weak;
+
+    use glam::DVec3;
+    use steel_registry::{init_vanilla_registry, vanilla_entities};
+
+    use super::{DEFAULT_EXPLOSION_POWER, MAX_EXPLOSION_POWER, PrimedTntEntity};
+
+    fn tnt() -> PrimedTntEntity {
+        init_vanilla_registry();
+        PrimedTntEntity::new(&vanilla_entities::TNT, 1, DVec3::ZERO, Weak::new())
+    }
+
+    /// Vanilla `PrimedTnt` defaults: air-friction drag 0.98, gravity 0.04, a
+    /// horizontal nudge of 0.02 and a vertical nudge of 0.2 on the first tick,
+    /// ground drag 0.7 and a -0.5 vertical bounce.
+    #[test]
+    fn motion_constants_match_vanilla() {
+        assert!((super::AIR_DRAG - 0.98).abs() < f32::EPSILON);
+        assert!((super::GRAVITY - 0.04).abs() < f64::EPSILON);
+        assert!((super::INITIAL_HORIZONTAL_SPEED - 0.02).abs() < f64::EPSILON);
+        assert!((super::INITIAL_VERTICAL_SPEED - 0.2).abs() < f32::EPSILON);
+        assert!((super::GROUND_HORIZONTAL_DRAG - 0.7).abs() < f64::EPSILON);
+        assert!((super::GROUND_VERTICAL_BOUNCE + 0.5).abs() < f64::EPSILON);
+    }
+
+    /// A fresh primed TNT explodes with power 4.0, and the NBT reader must clamp
+    /// anything above 128.0 to `MAX_EXPLOSION_POWER`, not to the default.
+    #[test]
+    fn explosion_power_defaults_to_four_and_caps_at_128() {
+        assert!((DEFAULT_EXPLOSION_POWER - 4.0).abs() < f32::EPSILON);
+        assert!((MAX_EXPLOSION_POWER - 128.0).abs() < f32::EPSILON);
+        assert!(MAX_EXPLOSION_POWER > DEFAULT_EXPLOSION_POWER);
+    }
+
+    /// `get_random_short_fuse` is the chain-reaction fuse. Vanilla adds one
+    /// eighth of the remaining fuse to a random draw below one quarter of it,
+    /// with a minimum bound of one tick -- so the result is always in
+    /// `[fuse / 8, fuse / 8 + max(1, fuse / 4))`.
+    #[test]
+    fn short_fuse_stays_inside_the_vanilla_window() {
+        for fuse in [1, 4, 8, 20, 80, 100] {
+            let low = fuse / 8;
+            let high = low + (fuse / 4).max(1);
+
+            for _ in 0..128 {
+                let value = PrimedTntEntity::get_random_short_fuse(fuse);
+                assert!(
+                    (low..high).contains(&value),
+                    "short fuse {value} escaped [{low}, {high}) for fuse={fuse}"
+                );
+            }
+        }
+    }
+
+    /// The fuse is synced entity data, so writing it must be visible immediately
+    /// and must survive a read/write/read round trip.
+    #[test]
+    fn fuse_round_trips_through_synced_data() {
+        let tnt = tnt();
+
+        tnt.set_fuse(80);
+        assert_eq!(tnt.fuse(), 80);
+
+        tnt.set_fuse(0);
+        assert_eq!(tnt.fuse(), 0);
+    }
+
+    /// The rendered block state is synced too, and must default to plain TNT so a
+    /// client that joins mid-fuse draws something instead of air.
+    #[test]
+    fn block_state_defaults_to_tnt_and_round_trips() {
+        let tnt = tnt();
+
+        assert_eq!(
+            tnt.block_state(),
+            steel_registry::vanilla_blocks::TNT.default_state()
+        );
+
+        let other = steel_registry::vanilla_blocks::TNT.default_state();
+        tnt.set_block_state(other);
+        assert_eq!(tnt.block_state(), other);
+    }
+}

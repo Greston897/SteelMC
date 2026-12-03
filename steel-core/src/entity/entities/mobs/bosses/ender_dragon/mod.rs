@@ -1699,7 +1699,7 @@ mod tests {
         for phase in ALL_DRAGON_PHASES {
             assert_eq!(
                 DragonPhase::from_id(phase.id()),
-                *phase,
+                phase,
                 "{phase:?} did not survive an id round trip"
             );
         }
@@ -1743,13 +1743,7 @@ mod tests {
 
         let actual: BTreeSet<String> = DRAGON_IMMUNE_BLOCKS
             .iter()
-            .map(|block| {
-                block
-                    .key
-                    .path
-                    .trim_start_matches("minecraft:")
-                    .to_owned()
-            })
+            .map(|block| block.key.path.trim_start_matches("minecraft:").to_owned())
             .collect();
 
         assert_eq!(
