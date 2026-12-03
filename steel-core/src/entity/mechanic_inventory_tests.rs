@@ -11,7 +11,7 @@
 //!
 //! The list is deliberately a subset of vanilla mob mechanics, not a parity
 //! scoreboard. Entries are grouped as:
-//! * implemented mechanics (`*_mechanic_is_wired`) -- vanilila behaviour with a
+//! * implemented mechanics (`*_mechanic_is_wired`) -- vanilla behaviour with a
 //!   live test somewhere; this module keeps the *inventory* honest.
 //! * documented gaps (`known_gap_*`) -- mechanics the audit lists as missing.
 //!   They assert the absence explicitly, so closing a gap forces updating this
