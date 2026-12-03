@@ -344,8 +344,6 @@ mod tests {
         let fixture =
             fresh_test_world_with_difficulty("cave_spider_poison_normal", Difficulty::Normal);
         let world = &fixture.world;
-        let spider =
-            CaveSpiderEntity::new(&vanilla_entities::CAVE_SPIDER, 1, DVec3::ZERO, Weak::new());
         let victim = CaveSpiderEntity::new(
             &vanilla_entities::CAVE_SPIDER,
             2,
@@ -379,8 +377,6 @@ mod tests {
             let key = format!("cave_spider_poison_{difficulty:?}");
             let fixture = fresh_test_world_with_difficulty(key.as_str(), difficulty);
             let world = &fixture.world;
-            let spider =
-                CaveSpiderEntity::new(&vanilla_entities::CAVE_SPIDER, 1, DVec3::ZERO, Weak::new());
             let victim = CaveSpiderEntity::new(
                 &vanilla_entities::CAVE_SPIDER,
                 2,
