@@ -233,6 +233,23 @@ impl HorseEntity {
         }
     }
 
+    /// Vanilla `AbstractHorse` gallop test: a saddled horse carrying a rider and
+    /// moving faster than `GALLOP_SPEED_THRESHOLD` of its movement speed.
+    #[must_use]
+    pub fn is_galloping(&self) -> bool {
+        if !self.is_saddled() || self.passengers().is_empty() {
+            return false;
+        }
+        let movement_speed = self
+            .living_base
+            .attributes()
+            .lock()
+            .required_value(vanilla_attributes::MOVEMENT_SPEED);
+        let velocity = self.velocity();
+        let horizontal = (velocity.x * velocity.x + velocity.z * velocity.z).sqrt();
+        horizontal > movement_speed * GALLOP_SPEED_THRESHOLD
+    }
+
     /// Vanilla `AbstractHorse.openCustomInventoryScreen`: the mount screen with
     /// the saddle slot, the body-armor slot and the storage rows.
     pub fn open_mount_inventory(&self, player: &Player) {
@@ -390,23 +407,6 @@ impl LivingEntity for HorseEntity {
         }
         let (yaw, pitch) = controller.rotation();
         self.set_ridden_rotation(yaw, pitch);
-    }
-
-    /// Vanilla `AbstractHorse` gallop test: a saddled horse carrying a rider and
-    /// moving faster than `GALLOP_SPEED_THRESHOLD` of its movement speed.
-    #[must_use]
-    pub fn is_galloping(&self) -> bool {
-        if !self.is_saddled() || self.passengers().is_empty() {
-            return false;
-        }
-        let movement_speed = self
-            .living_base
-            .attributes()
-            .lock()
-            .required_value(vanilla_attributes::MOVEMENT_SPEED);
-        let velocity = self.velocity();
-        let horizontal = (velocity.x * velocity.x + velocity.z * velocity.z).sqrt();
-        horizontal > movement_speed * GALLOP_SPEED_THRESHOLD
     }
 
     /// Vanilla `PlayerRideableJumping.canJump` on `AbstractHorse`.
