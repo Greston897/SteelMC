@@ -100,7 +100,10 @@ fn block_behavior_class_inventory_is_stable() {
         "JukeboxBlock",
         "PistonHeadBlock",
         "SculkVeinBlock",
-        "BonemealableBlock",
+        "BonemealableFeaturePlacerBlock",
+        "BuddingAmethystBlock",
+        "BarrierBlock",
+        "BrushableBlock",
     ] {
         assert!(
             by_class.keys().any(|class| class.ends_with(required)),
@@ -147,7 +150,6 @@ fn item_behavior_class_inventory_is_stable() {
         "BlockItem",
         "BucketItem",
         "BowItem",
-        "BonemealItem",
         "ArmorStandItem",
         "BannerItem",
         "BoatItem",
