@@ -3,19 +3,22 @@
 //! The elder guardian shares the whole `Guardian` synced-data layout; it only
 //! differs in attributes, size and the mining-fatigue curse.
 //!
-//! Deviations (deliberate, documented in `STATE-26.3-RU.md`):
-//! * the guardian laser beam is not implemented. The mining-fatigue curse **is**
-//!   implemented (`custom_server_ai_step`, every 1,200 ticks, radius 50,
-//!   `Mining Fatigue III` for 6,000 ticks, plus the `GuardianElderEffect`
-//!   client event) -- an earlier revision of this header said it was missing,
-//!   which was wrong.
+//! Both guardian attacks are implemented.
 //!
-//! The beam lives in `Guardian` and is *not* inherited here, because the elder
-//! guardian has its own `custom_server_ai_step` that only runs the curse. A
-//! live check that expects an elder-guardian beam will not find one.
+//! * The laser beam is implemented (`tick_guardian_beam`, sharing
+//!   `guardian::GUARDIAN_ATTACK_TIME` / `GUARDIAN_BEAM_RANGE_SQ` /
+//!   `GUARDIAN_BEAM_DAMAGE` with the ordinary guardian). An earlier revision of
+//!   this header said it was missing, which was wrong.
+//! * The mining-fatigue curse is implemented (`custom_server_ai_step`, every
+//!   1,200 ticks, radius 50, `Mining Fatigue III` for 6,000 ticks, plus the
+//!   `GuardianElderEffect` client event) -- an earlier revision of this header
+//!   said it was missing, which was wrong.
+//!
+//! The beam charges before the curse in `custom_server_ai_step`, so the curse
+//! interval (1,200 ticks) never delays it.
 
 use std::iter::empty;
-use std::sync::Weak;
+use std::sync::{Arc, Weak};
 
 use glam::DVec3;
 use rand::Rng;
@@ -29,6 +32,7 @@ use steel_registry::blocks::block_state_ext::BlockStateExt as _;
 use steel_registry::entity_type::{EntityDimensions, EntityTypeRef};
 use steel_registry::fluid::is_water_fluid;
 use steel_registry::sound_event::SoundEventRef;
+use steel_registry::vanilla_damage_types;
 use steel_registry::vanilla_entity_data::GuardianEntityData;
 use steel_registry::vanilla_mob_effects::MINING_FATIGUE;
 use steel_registry::{sound_events, vanilla_attributes};
@@ -43,6 +47,7 @@ use crate::entity::ai::goal::{
     RandomLookAroundGoal, WaterAvoidingRandomStrollGoal,
 };
 use crate::entity::damage::DamageSource;
+use crate::entity::entities::mobs::hostile::guardian;
 use crate::entity::{
     DefaultEntityPush, Entity, EntityBase, EntityBaseLoad, EntityMovementEmission, EntityPose,
     EntitySpawnReason, EntitySyncedData, LivingEntity, LivingEntityBase, Mob, MobBase, Monster,
@@ -69,6 +74,8 @@ pub struct ElderGuardianEntity {
     mob_base: MobBase,
     entity_data: SyncMutex<GuardianEntityData>,
     curse_ticks: SyncMutex<i32>,
+    /// Ticks the guardian laser has been charging (vanilla `Guardian.attackTime`).
+    beam_ticks: SyncMutex<i32>,
 }
 
 // SAFETY: This key is owned by Steel and uniquely identifies `ElderGuardianEntity`.
@@ -146,6 +153,7 @@ impl ElderGuardianEntity {
             mob_base,
             entity_data: SyncMutex::new(entity_data),
             curse_ticks: SyncMutex::new(0),
+            beam_ticks: SyncMutex::new(0),
         }
     }
 
@@ -274,6 +282,35 @@ impl LivingEntity for ElderGuardianEntity {
     }
 }
 
+impl ElderGuardianEntity {
+    /// Vanilla `Guardian.attackTime` beam shared with `GuardianEntity`.
+    ///
+    /// Charges while a target stays within the guardian beam range and, once the
+    /// charge reaches `GUARDIAN_ATTACK_TIME`, hurts the target for the guardian's
+    /// magic damage. Losing the target resets the charge.
+    fn tick_guardian_beam(&self, world: &Arc<World>) {
+        let chasing = self.target().filter(|target| {
+            let offset = target.position() - self.position();
+            offset.length_squared() <= guardian::GUARDIAN_BEAM_RANGE_SQ
+        });
+        let Some(target) = chasing else {
+            *self.beam_ticks.lock() = 0;
+            return;
+        };
+
+        let mut beam_ticks = self.beam_ticks.lock();
+        *beam_ticks += 1;
+        if *beam_ticks < guardian::GUARDIAN_ATTACK_TIME {
+            return;
+        }
+        *beam_ticks = 0;
+        drop(beam_ticks);
+
+        let damage = DamageSource::environment(&vanilla_damage_types::MAGIC);
+        target.hurt(world, &damage, guardian::GUARDIAN_BEAM_DAMAGE);
+    }
+}
+
 impl Mob for ElderGuardianEntity {
     fn mob_base(&self) -> &MobBase {
         &self.mob_base
@@ -291,6 +328,10 @@ impl Mob for ElderGuardianEntity {
         let Some(world) = self.level() else {
             return;
         };
+        // Vanilla `Guardian` beam: the elder guardian has the same charging laser
+        // as the ordinary one, so it runs before the curse, which has its own
+        // interval and must not gate the beam.
+        self.tick_guardian_beam(&world);
         {
             let mut ticks = self.curse_ticks.lock();
             *ticks += 1;

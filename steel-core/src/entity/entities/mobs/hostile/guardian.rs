@@ -237,8 +237,11 @@ impl LivingEntity for GuardianEntity {
 /// Vanilla `Guardian.ATTACK_TIME`: ticks the beam charges before it hurts.
 pub const GUARDIAN_ATTACK_TIME: i32 = 80;
 
-/// Vanilla `Guardian` beam range, squared.
-const GUARDIAN_BEAM_RANGE_SQ: f64 = 256.0;
+/// Vanilla `Guardian` beam range, squared: the beam only charges inside 16 blocks.
+pub(crate) const GUARDIAN_BEAM_RANGE_SQ: f64 = 256.0;
+
+/// Vanilla `Guardian.hurtTarget` beam damage: 2.0, hard-coded in the class.
+pub(crate) const GUARDIAN_BEAM_DAMAGE: f32 = 2.0;
 
 impl Mob for GuardianEntity {
     fn mob_base(&self) -> &MobBase {
@@ -280,7 +283,7 @@ impl Mob for GuardianEntity {
         // reached through its target here, so the beam is credited to the world
         // rather than to a specific entity.
         let damage = DamageSource::environment(&MAGIC);
-        target.hurt(&world, &damage, 2.0);
+        target.hurt(&world, &damage, GUARDIAN_BEAM_DAMAGE);
     }
 
     fn tick_path_navigation(&self) {
