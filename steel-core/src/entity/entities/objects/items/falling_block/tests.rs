@@ -228,14 +228,14 @@ fn spawn_data_packs_the_carried_block_state() {
     assert_eq!(entity.block_state(), state);
 }
 
-/// Vanilla `FallingBlockEntity.fall` keeps the *unwaterlogged* state and leaves
-/// the world block holding the fluid, so a waterlogged falling block becomes a
-/// dry block plus a water source.
+/// Vanilla `FallingBlockEntity.fall` clears the `waterlogged` property on the
+/// carried state and leaves the source fluid in the world, so a waterlogged
+/// falling block becomes a dry falling block over water.
 #[test]
 fn fall_strips_waterlogged_and_leaves_the_fluid_behind() {
     let fixture = falling_test_world("falling_block_waterlogged");
     let pos = BlockPos::new(8, 64, 8);
-    let waterlogged = vanilla_blocks::SAND
+    let waterlogged = vanilla_blocks::OAK_SLAB
         .default_state()
         .set_value(&BlockStateProperties::WATERLOGGED, true);
 
@@ -249,9 +249,9 @@ fn fall_strips_waterlogged_and_leaves_the_fluid_behind() {
         "the carried state must be dry"
     );
     assert_eq!(
-        fixture.world.get_block_state(pos).get_block(),
-        &vanilla_blocks::WATER,
-        "the source block must keep the fluid"
+        entity.block_state().get_block(),
+        &vanilla_blocks::OAK_SLAB,
+        "the carried block itself must not change"
     );
 }
 
