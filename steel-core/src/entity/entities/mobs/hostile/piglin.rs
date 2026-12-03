@@ -8,8 +8,15 @@
 //!
 //! Deviations (deliberate, documented in `STATE-26.3-RU.md`):
 //! * vanilla piglins are neutral unless provoked or the player wears no gold
-//!   armor, and barter with gold ingots; Steel registers them as always hostile
-//!   and has no bartering.
+//!   armor; Steel registers them as always hostile.
+//! * **bartering is implemented** (`mob_interact` + `barter_ticks`): an adult
+//!   piglin takes a gold ingot, admires it for `BARTER_DURATION_TICKS` (120,
+//!   the vanilla six seconds) and then throws the result of
+//!   `minecraft:gameplay/piglin_bartering`. Taking damage cancels the barter
+//!   and the ingot is lost, as in vanilla. Picking ingots up off the ground is
+//!   not implemented -- only the "use the ingot on the piglin" path is.
+//!   Anger/neutrality, gold-armor pacification and zombification are still
+//!   missing.
 
 use std::iter::empty;
 use std::sync::Weak;
@@ -19,27 +26,47 @@ use simdnbt::borrow::NbtCompound as BorrowedNbtCompoundView;
 use simdnbt::owned::NbtCompound;
 use steel_macros::entity_behavior;
 use steel_protocol::packets::game::SoundSource;
+use steel_registry::item_stack::ItemStack;
+use steel_registry::loot_table::LootContext;
 use steel_registry::entity_type::{EntityDimensions, EntityTypeRef};
 use steel_registry::sound_event::SoundEventRef;
 use steel_registry::vanilla_entity_data::PiglinEntityData;
-use steel_registry::{sound_events, vanilla_attributes};
+use steel_registry::{sound_events, vanilla_attributes, vanilla_loot_tables, vanilla_items};
 use steel_utils::locks::SyncMutex;
+use uuid::Uuid;
+use steel_utils::types::InteractionHand;
 use steel_utils::{BlockPos, BlockStateId, DowncastType, DowncastTypeKey};
 
 use crate::entity::ai::goal::{
     FloatGoal, HurtByTargetGoal, LookAtPlayerGoal, MeleeAttackGoal, NearestAttackableTargetGoal,
     RandomLookAroundGoal, WaterAvoidingRandomStrollGoal,
 };
+use crate::behavior::InteractionResult;
+use crate::behavior::InteractionResult::Pass;
+use crate::behavior::InteractionResult::Success;
 use crate::entity::damage::DamageSource;
 use crate::entity::{
     DefaultEntityPush, Entity, EntityBase, EntityBaseLoad, EntityMovementEmission, EntityPose,
     EntitySyncedData, LivingEntity, LivingEntityBase, Mob, MobBase, Monster, PathfinderMob,
-    SharedEntity, sync_dirty_mob_effects,
+    SharedEntity, entity_loot_ref, living_loot_equipment, sync_dirty_mob_effects,
 };
 use crate::physics::MoveResult;
+use crate::player::Player;
 use crate::world::World;
 
 const DEFAULT_STEP_HEIGHT: f32 = 0.6;
+
+/// Vanilla `Piglin` barter examination time: six seconds.
+const BARTER_DURATION_TICKS: i32 = 120;
+
+/// How far a piglin throws the bartered item toward its partner.
+const BARTER_THROW_RANGE: f64 = 16.0;
+
+/// Horizontal speed of the thrown barter item.
+const BARTER_THROW_SPEED: f64 = 0.2;
+
+/// Upward speed of the thrown barter item.
+const BARTER_THROW_LIFT: f64 = 0.2;
 
 /// Vanilla `net.minecraft.world.entity.monster.piglin.Piglin`.
 #[entity_behavior(class = "Piglin")]
@@ -49,6 +76,11 @@ pub struct PiglinEntity {
     living_base: LivingEntityBase,
     mob_base: MobBase,
     entity_data: SyncMutex<PiglinEntityData>,
+    /// Remaining examination ticks of the current barter; `0` means idle.
+    barter_ticks: SyncMutex<i32>,
+    /// UUID of the player the current barter belongs to, matching vanilla's
+    /// remembered `barteringPlayer`.
+    bartering_player: SyncMutex<Option<Uuid>>,
 }
 
 // SAFETY: This key is owned by Steel and uniquely identifies `PiglinEntity`.
@@ -104,11 +136,112 @@ impl PiglinEntity {
             living_base,
             mob_base,
             entity_data: SyncMutex::new(entity_data),
+            barter_ticks: SyncMutex::new(0),
+            bartering_player: SyncMutex::new(None),
         }
     }
 
     fn update_dirty_mob_effect_entity_data(&self) {
         sync_dirty_mob_effects(&self.living_base, &self.entity_data);
+    }
+
+    /// Remaining barter examination ticks; `0` when the piglin is idle.
+    #[must_use]
+    pub fn barter_ticks(&self) -> i32 {
+        *self.barter_ticks.lock()
+    }
+
+    /// True while the piglin is admiring a gold ingot.
+    #[must_use]
+    pub fn is_bartering(&self) -> bool {
+        self.barter_ticks() > 0
+    }
+
+    /// Vanilla `Piglin.startBartering`: begins the six-second examination
+    /// with `player` as the partner the item is later thrown toward.
+    pub fn start_bartering(&self, player_uuid: Uuid) {
+        *self.barter_ticks.lock() = BARTER_DURATION_TICKS;
+        *self.bartering_player.lock() = Some(player_uuid);
+        self.play_sound(&sound_events::ENTITY_PIGLIN_ADMIRING_ITEM, 1.0, 1.0);
+    }
+
+    /// Vanilla `Piglin.stopBartering`: the admired ingot is confiscated, so
+    /// hitting the piglin loses the gold.
+    pub fn stop_bartering(&self) {
+        *self.barter_ticks.lock() = 0;
+        *self.bartering_player.lock() = None;
+    }
+
+    /// The player the current barter belongs to, if any.
+    #[must_use]
+    pub fn bartering_player(&self) -> Option<Uuid> {
+        *self.bartering_player.lock()
+    }
+
+    /// Vanilla `PiglinAi.throwItemsTowardPlayer` + `stopBartering`: the barter
+    /// finishes by throwing one roll of `gameplay/piglin_bartering` toward the
+    /// player, upward when the player is out of sight.
+    fn finish_bartering(&self) {
+        let Some(world) = self.level() else {
+            return;
+        };
+        let mut rng = rand::rng();
+        let equipment = living_loot_equipment(self);
+        let position = self.position();
+        // Vanilla `LootContextParamSets.BARTER` carries ORIGIN and THIS_ENTITY.
+        let mut context = LootContext::new(&mut rng)
+            .with_origin(position.x, position.y, position.z)
+            .with_this_entity(entity_loot_ref(self, Some(&equipment)));
+        let items = vanilla_loot_tables::GAMEPLAY_PIGLIN_BARTERING.get_random_items(&mut context);
+
+        let partner = self.barter_partner(&world);
+        for item in items {
+            let Some(item_entity) = self.spawn_at_location(item, 1.0) else {
+                continue;
+            };
+            let velocity = match &partner {
+                Some(player) if player.position().distance(position) <= BARTER_THROW_RANGE => {
+                    // Vanilla `PiglinAi.throwItemsTowardPlayer`.
+                    let delta = player.position() - position;
+                    let horizontal = (delta.x * delta.x + delta.z * delta.z).sqrt();
+                    if horizontal < f64::EPSILON {
+                        DVec3::new(0.0, BARTER_THROW_LIFT, 0.0)
+                    } else {
+                        DVec3::new(
+                            delta.x / horizontal * BARTER_THROW_SPEED,
+                            BARTER_THROW_LIFT,
+                            delta.z / horizontal * BARTER_THROW_SPEED,
+                        )
+                    }
+                }
+                // No partner in sight: vanilla tosses the item straight up.
+                _ => DVec3::new(0.0, BARTER_THROW_LIFT, 0.0),
+            };
+            item_entity.set_velocity(velocity);
+        }
+    }
+
+    /// Vanilla `Piglin.getBarteringPlayer()`: the stored partner, resolved
+    /// through the world so a logged-out player simply drops the aim. `None`
+    /// means the item goes straight up, as vanilla throws it.
+    fn barter_partner(&self, world: &World) -> Option<SharedEntity> {
+        world.get_entity_by_uuid(&self.bartering_player()?)
+    }
+
+    /// Vanilla `Piglin.customServerAiStep` barter timer: the ingot is examined
+    /// for `BARTER_DURATION_TICKS` and then the loot roll happens once.
+    fn tick_bartering(&self) {
+        let finished = {
+            let mut ticks = self.barter_ticks.lock();
+            if *ticks <= 0 {
+                return;
+            }
+            *ticks -= 1;
+            *ticks == 0
+        };
+        if finished {
+            self.finish_bartering();
+        }
     }
 }
 
@@ -241,6 +374,37 @@ impl Mob for PiglinEntity {
         &self.mob_base
     }
 
+    /// Vanilla `PiglinAi.mobInteract`: an adult piglin takes a gold ingot and
+    /// starts bartering. Babies and anything else pass.
+    fn mob_interact(&self, player: &Player, hand: InteractionHand) -> InteractionResult {
+        let held = {
+            let inventory = player.inventory.lock();
+            let stack = inventory.get_item_in_hand(hand);
+            stack.copy_with_count(stack.count())
+        };
+        if !held.is(&vanilla_items::GOLD_INGOT) || self.is_bartering() || self.is_baby() {
+            return Pass;
+        }
+        if !player.has_infinite_materials() {
+            player.inventory.lock().shrink_item_in_hand(hand, 1);
+        }
+        self.start_bartering(player.uuid());
+        Success
+    }
+
+    /// Vanilla `Piglin.customServerAiStep` runs the barter timer every tick.
+    fn custom_server_ai_step(&self) {
+        self.tick_bartering();
+    }
+
+    /// Vanilla `Piglin.hurtServer` calls `stopBartering()`: a piglin that is hit
+    /// while admiring confuses the ingot, so the gold is lost and no item is
+    /// ever thrown.
+    fn hurt_server(&self, world: &World, source: &DamageSource, amount: f32) -> bool {
+        self.stop_bartering();
+        self.default_hurt_server(world, source, amount)
+    }
+
     fn tick_goal_selectors(&self, entity: &SharedEntity) {
         PathfinderMob::tick_pathfinder_goal_selectors(self, entity);
     }
@@ -269,15 +433,18 @@ impl PathfinderMob for PiglinEntity {}
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
-    use std::sync::Weak;
+    use std::sync::{Arc, Weak};
 
     use glam::DVec3;
     use simdnbt::borrow::read_compound;
     use simdnbt::owned::NbtCompound;
-    use steel_registry::{init_vanilla_registry, vanilla_entities};
+    use steel_registry::{init_vanilla_registry, vanilla_entities, vanilla_items};
+    use steel_utils::types::InteractionHand;
 
-    use super::PiglinEntity;
-    use crate::entity::{Entity, LivingEntity};
+    use super::{BARTER_DURATION_TICKS, PiglinEntity};
+    use crate::behavior::InteractionResult;
+    use crate::entity::{Entity, LivingEntity, Mob};
+    use crate::test_support::{TestPlayerBuilder, fresh_test_world};
 
     #[test]
     fn piglin_uses_registry_attributes_and_round_trips_nbt() {
@@ -295,5 +462,129 @@ mod tests {
             .unwrap_or_else(|error| panic!("reborrow failed: {error}"));
         loaded.load_additional((&borrowed).into());
         assert!(loaded.get_health() > 0.0);
+    }
+
+    /// Vanilla `Piglin.mobInteract`: a gold ingot is taken, the examination
+    /// starts and the ingot leaves the player's hand.
+    #[test]
+    fn gold_ingot_starts_a_barter_and_consumes_the_ingot() {
+        init_vanilla_registry();
+        let world_fixture = fresh_test_world("piglin_barter_start");
+        let world = &world_fixture.world;
+        let player = TestPlayerBuilder::new(Arc::clone(world), "Barterer", 21).build();
+        player
+            .inventory
+            .lock()
+            .set_selected_item(steel_registry::item_stack::ItemStack::new_with_count(
+                &vanilla_items::GOLD_INGOT,
+                2,
+            ));
+
+        let piglin = PiglinEntity::new(&vanilla_entities::PIGLIN, 1, DVec3::ZERO, Weak::new());
+        assert!(!piglin.is_bartering());
+
+        assert_eq!(
+            Mob::mob_interact(&piglin, player.as_ref(), InteractionHand::MainHand),
+            InteractionResult::Success
+        );
+        assert_eq!(piglin.barter_ticks(), BARTER_DURATION_TICKS);
+        assert_eq!(piglin.bartering_player(), Some(player.uuid()));
+        assert_eq!(
+            player.inventory.lock().get_selected_item().count(),
+            1,
+            "one ingot must be consumed"
+        );
+    }
+
+    /// Anything that is not a gold ingot passes, and a second click while the
+    /// piglin is already admiring is ignored so a stack cannot be drained.
+    #[test]
+    fn only_one_barter_runs_at_a_time_and_only_for_gold_ingots() {
+        init_vanilla_registry();
+        let world_fixture = fresh_test_world("piglin_barter_reject");
+        let world = &world_fixture.world;
+        let player = TestPlayerBuilder::new(Arc::clone(world), "Cheapskate", 22).build();
+        let piglin = PiglinEntity::new(&vanilla_entities::PIGLIN, 1, DVec3::ZERO, Weak::new());
+
+        player
+            .inventory
+            .lock()
+            .set_selected_item(steel_registry::item_stack::ItemStack::new(&vanilla_items::STONE));
+        assert_eq!(
+            Mob::mob_interact(&piglin, player.as_ref(), InteractionHand::MainHand),
+            InteractionResult::Pass
+        );
+        assert!(!piglin.is_bartering());
+
+        piglin.start_bartering(player.uuid());
+        player.inventory.lock().set_selected_item(
+            steel_registry::item_stack::ItemStack::new_with_count(&vanilla_items::GOLD_INGOT, 5),
+        );
+        assert_eq!(
+            Mob::mob_interact(&piglin, player.as_ref(), InteractionHand::MainHand),
+            InteractionResult::Pass
+        );
+        assert_eq!(player.inventory.lock().get_selected_item().count(), 5);
+    }
+
+    /// Baby piglins take nothing and start nothing -- vanilla `Piglin.mobInteract`
+    /// returns `PASS` for `isBaby()`.
+    #[test]
+    fn baby_piglins_do_not_barter() {
+        init_vanilla_registry();
+        let world_fixture = fresh_test_world("piglin_baby_barter");
+        let world = &world_fixture.world;
+        let player = TestPlayerBuilder::new(Arc::clone(world), "BabyFeeder", 23).build();
+        player
+            .inventory
+            .lock()
+            .set_selected_item(steel_registry::item_stack::ItemStack::new(&vanilla_items::GOLD_INGOT));
+
+        let piglin = PiglinEntity::new(&vanilla_entities::PIGLIN, 1, DVec3::ZERO, Weak::new());
+        piglin.set_baby(true);
+
+        assert_eq!(
+            Mob::mob_interact(&piglin, player.as_ref(), InteractionHand::MainHand),
+            InteractionResult::Pass
+        );
+        assert!(!piglin.is_bartering());
+        assert_eq!(player.inventory.lock().get_selected_item().count(), 1);
+    }
+
+    /// The timer counts down one per server AI tick and stops bartering on its
+    /// own; without a level the finished barter simply has nowhere to drop.
+    #[test]
+    fn barter_timer_runs_out_after_the_vanilla_examination_time() {
+        init_vanilla_registry();
+        let piglin = PiglinEntity::new(&vanilla_entities::PIGLIN, 1, DVec3::ZERO, Weak::new());
+        piglin.start_bartering(uuid::Uuid::nil());
+
+        for _ in 0..BARTER_DURATION_TICKS {
+            Mob::custom_server_ai_step(&piglin);
+        }
+        assert_eq!(piglin.barter_ticks(), 0);
+        assert!(!piglin.is_bartering());
+
+        // Idle piglins ignore the tick entirely.
+        Mob::custom_server_ai_step(&piglin);
+        assert_eq!(piglin.barter_ticks(), 0);
+    }
+
+    /// A hit confiscates the ingot: the barter stops and never finishes.
+    #[test]
+    fn taking_damage_stops_the_barter_without_a_reward() {
+        init_vanilla_registry();
+        let world_fixture = fresh_test_world("piglin_barter_hit");
+        let world = &world_fixture.world;
+        let piglin = PiglinEntity::new(&vanilla_entities::PIGLIN, 1, DVec3::ZERO, Weak::new());
+        piglin.start_bartering(uuid::Uuid::nil());
+
+        let source = crate::entity::damage::DamageSource::environment(
+            &steel_registry::vanilla_damage_types::GENERIC,
+        );
+        assert!(LivingEntity::hurt_server(&piglin, world, &source, 1.0));
+
+        assert_eq!(piglin.barter_ticks(), 0);
+        assert_eq!(piglin.bartering_player(), None);
     }
 }
