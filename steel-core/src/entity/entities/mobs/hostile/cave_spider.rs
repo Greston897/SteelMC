@@ -6,9 +6,10 @@
 //! hostile target selector. Daylight burning is driven by the
 //! `minecraft:burn_in_daylight` entity type tag, not by this file.
 //!
-//! Deviations (deliberate, documented in `STATE-26.3-RU.md`):
-//! * the cave spider's poison bite is not applied yet (no per-hit effect hook
-//!   on `MeleeAttackGoal`), so a bite only deals its 2.0 attack damage.
+//! Vanilla `CaveSpider.doHurtTarget` also poisons the victim: `Poison` for
+//! `140 * 20` ticks (300 on hard) with amplifier `0` whenever the difficulty is
+//! not peaceful. That hook is `poison_bite` below, called from `do_hurt_target`
+//! after the target was actually hurt, so a missed swing cannot poison.
 
 use std::iter::empty;
 use std::sync::Weak;
@@ -21,7 +22,9 @@ use steel_protocol::packets::game::SoundSource;
 use steel_registry::entity_type::{EntityDimensions, EntityTypeRef};
 use steel_registry::sound_event::SoundEventRef;
 use steel_registry::vanilla_entity_data::CaveSpiderEntityData;
+use steel_registry::vanilla_mob_effects::POISON;
 use steel_registry::{sound_events, vanilla_attributes};
+use steel_utils::types::Difficulty;
 use steel_utils::locks::SyncMutex;
 use steel_utils::{BlockPos, BlockStateId, DowncastType, DowncastTypeKey};
 
@@ -32,13 +35,19 @@ use crate::entity::ai::goal::{
 use crate::entity::damage::DamageSource;
 use crate::entity::{
     DefaultEntityPush, Entity, EntityBase, EntityBaseLoad, EntityMovementEmission, EntityPose,
-    EntitySyncedData, LivingEntity, LivingEntityBase, Mob, MobBase, Monster, PathfinderMob,
-    SharedEntity, sync_dirty_mob_effects,
+    EntitySyncedData, LivingEntity, LivingEntityBase, Mob, MobBase, MobEffectInstance, Monster,
+    PathfinderMob, SharedEntity, sync_dirty_mob_effects,
 };
 use crate::physics::MoveResult;
 use crate::world::World;
 
 const DEFAULT_STEP_HEIGHT: f32 = 0.6;
+
+/// Vanilla `CaveSpider.doHurtTarget` poison duration on normal difficulty.
+pub const CAVE_SPIDER_POISON_TICKS: i32 = 140 * 20;
+
+/// Vanilla hard-difficulty poison duration (`300 * 20`).
+pub const CAVE_SPIDER_POISON_TICKS_HARD: i32 = 300 * 20;
 
 /// Vanilla `net.minecraft.world.entity.monster.CaveSpider`.
 #[entity_behavior(class = "CaveSpider")]
@@ -108,6 +117,18 @@ impl CaveSpiderEntity {
 
     fn update_dirty_mob_effect_entity_data(&self) {
         sync_dirty_mob_effects(&self.living_base, &self.entity_data);
+    }
+
+    /// Vanilla `CaveSpider.doHurtTarget`: poison the victim for `140 * 20`
+    /// ticks (`300 * 20` on hard) at amplifier `0`, and only when the
+    /// difficulty is not peaceful.
+    pub fn poison_bite(&self, world: &World, target: &SharedEntity) {
+        let duration = match world.difficulty() {
+            Difficulty::Peaceful => return,
+            Difficulty::Hard => CAVE_SPIDER_POISON_TICKS_HARD,
+            _ => CAVE_SPIDER_POISON_TICKS,
+        };
+        target.add_mob_effect(MobEffectInstance::simple(POISON, duration, 0));
     }
 }
 
@@ -240,6 +261,17 @@ impl Mob for CaveSpiderEntity {
         &self.mob_base
     }
 
+    /// Vanilla `CaveSpider.doHurtTarget`: after a successful bite, poison the
+    /// victim. Steel applies the same rule here instead of inside
+    /// `MeleeAttackGoal`, so every path that lands a melee hit gets the poison.
+    fn do_hurt_target(&self, entity: &SharedEntity, world: &World, target: &SharedEntity) -> bool {
+        let hurt = self.default_hurt_target(entity, world, target);
+        if hurt {
+            self.poison_bite(world, target);
+        }
+        hurt
+    }
+
     fn tick_goal_selectors(&self, entity: &SharedEntity) {
         PathfinderMob::tick_pathfinder_goal_selectors(self, entity);
     }
@@ -268,15 +300,18 @@ impl PathfinderMob for CaveSpiderEntity {}
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
-    use std::sync::Weak;
+    use std::sync::{Arc, Weak};
 
     use glam::DVec3;
     use simdnbt::borrow::read_compound;
     use simdnbt::owned::NbtCompound;
+    use steel_registry::vanilla_mob_effects::POISON;
     use steel_registry::{init_vanilla_registry, vanilla_entities};
+    use steel_utils::types::Difficulty;
 
-    use super::CaveSpiderEntity;
-    use crate::entity::{Entity, LivingEntity};
+    use super::{CAVE_SPIDER_POISON_TICKS, CAVE_SPIDER_POISON_TICKS_HARD, CaveSpiderEntity};
+    use crate::entity::{Entity, LivingEntity, SharedEntity};
+    use crate::test_support::fresh_test_world_with_difficulty;
 
     #[test]
     fn cave_spider_uses_registry_attributes_and_round_trips_nbt() {
@@ -296,5 +331,64 @@ mod tests {
             .unwrap_or_else(|error| panic!("reborrow failed: {error}"));
         loaded.load_additional((&borrowed).into());
         assert!(loaded.get_health() > 0.0);
+    }
+
+    /// Vanilla `CaveSpider.doHurtTarget`: poison for `140 * 20` ticks at
+    /// amplifier 0 on normal difficulty.
+    #[test]
+    fn poison_bite_uses_normal_duration_and_amplifier() {
+        init_vanilla_registry();
+        let fixture = fresh_test_world_with_difficulty("cave_spider_poison_normal", Difficulty::Normal);
+        let world = &fixture.world;
+        let spider = CaveSpiderEntity::new(&vanilla_entities::CAVE_SPIDER, 1, DVec3::ZERO, Weak::new());
+        let victim = CaveSpiderEntity::new(
+            &vanilla_entities::CAVE_SPIDER,
+            2,
+            DVec3::new(1.0, 0.0, 0.0),
+            Arc::downgrade(world),
+        );
+        let victim_entity: SharedEntity = Arc::new(victim);
+
+        spider.poison_bite(world, &victim_entity);
+
+        let effects = victim_entity.living_base().active_mob_effects();
+        assert_eq!(effects.len(), 1, "exactly one effect must be applied");
+        assert_eq!(effects[0].effect().key, POISON.key);
+        assert_eq!(effects[0].duration(), CAVE_SPIDER_POISON_TICKS);
+        assert_eq!(effects[0].amplifier(), 0);
+    }
+
+    /// Hard difficulty doubles the poison length; peaceful applies nothing.
+    #[test]
+    fn poison_bite_scales_with_difficulty_and_skips_peaceful() {
+        init_vanilla_registry();
+        for (difficulty, expected) in [
+            (Difficulty::Easy, Some(CAVE_SPIDER_POISON_TICKS)),
+            (Difficulty::Hard, Some(CAVE_SPIDER_POISON_TICKS_HARD)),
+            (Difficulty::Peaceful, None),
+        ] {
+            let key = format!("cave_spider_poison_{difficulty:?}");
+            let fixture = fresh_test_world_with_difficulty(key.as_str(), difficulty);
+            let world = &fixture.world;
+            let spider = CaveSpiderEntity::new(&vanilla_entities::CAVE_SPIDER, 1, DVec3::ZERO, Weak::new());
+            let victim = CaveSpiderEntity::new(
+                &vanilla_entities::CAVE_SPIDER,
+                2,
+                DVec3::new(1.0, 0.0, 0.0),
+                Arc::downgrade(world),
+            );
+            let victim_entity: SharedEntity = Arc::new(victim);
+
+            spider.poison_bite(world, &victim_entity);
+
+            let effects = victim_entity.living_base().active_mob_effects();
+            match expected {
+                Some(duration) => {
+                    assert_eq!(effects.len(), 1, "{difficulty:?} must poison");
+                    assert_eq!(effects[0].duration(), duration, "{difficulty:?}");
+                }
+                None => assert!(effects.is_empty(), "peaceful must not poison"),
+            }
+        }
     }
 }

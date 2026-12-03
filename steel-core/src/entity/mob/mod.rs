@@ -1611,11 +1611,26 @@ pub trait Mob: LivingEntity + Leashable {
         75.0
     }
 
-    /// Performs this mob's melee attack against `target`: computes weapon
-    /// damage and knockback, applies enchantment effects, and returns whether
-    /// the target was hurt.
+    /// Performs this mob's melee attack against `target`.
+    ///
+    /// Concrete mobs override this to add their own on-hit rules (the cave
+    /// spider's poison, for example) and call [`Self::default_hurt_target`] for
+    /// the vanilla body.
     #[must_use]
     fn do_hurt_target(&self, entity: &SharedEntity, world: &World, target: &SharedEntity) -> bool {
+        self.default_hurt_target(entity, world, target)
+    }
+
+    /// Runs the vanilla `Mob.doHurtTarget` body: computes weapon damage and
+    /// knockback, applies enchantment effects, and returns whether the target
+    /// was hurt.
+    #[must_use]
+    fn default_hurt_target(
+        &self,
+        entity: &SharedEntity,
+        world: &World,
+        target: &SharedEntity,
+    ) -> bool {
         let Some(attacker) = self.as_entity_event_source().as_living_entity() else {
             return false;
         };
