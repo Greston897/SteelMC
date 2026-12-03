@@ -15,6 +15,8 @@
 #[cfg(feature = "test-framework")]
 use std::collections::BTreeMap;
 
+use core::ptr;
+
 use steel_registry::blocks::BlockRef;
 #[cfg(feature = "test-framework")]
 use steel_registry::items::ItemRef;
@@ -200,7 +202,7 @@ fn behavior_dispatch_is_per_block_not_per_state() {
             .get_behavior_for_state(block.default_state())
             .expect("default state must resolve");
         assert!(
-            core::ptr::eq(from_block, from_state),
+            ptr::eq(from_block, from_state),
             "block and state dispatch disagree for {}",
             block.key
         );
