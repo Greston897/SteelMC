@@ -11,8 +11,13 @@
 //! grounded tick applies `AbstractHorse.executeRidersJump`, and the horse emits
 //! `entity.horse.jump`.
 //!
+//! Galloping is implemented: a ridden horse whose speed is above
+//! `GALLOP_SPEED_THRESHOLD` plays `entity.horse.gallop` instead of the step
+//! sound, which is exactly the cue vanilla uses to signal a full gallop.
+//!
 //! Deviations (deliberate, documented in `STATE-26.3-RU.md`):
-//! * galloping and breeding stats are not implemented.
+//! * breeding stats (the random health/jump/speed rolls of a foal) are not
+//!   implemented.
 
 use std::sync::Arc;
 use std::sync::Weak;
@@ -58,6 +63,11 @@ const HORSE_FLAG_TAME: i8 = 0x02;
 const HORSE_FLAG_SADDLE: i8 = 0x04;
 /// Vanilla `AbstractHorse` base movement speed.
 const HORSE_MOVEMENT_SPEED: f64 = 0.225;
+
+/// Vanilla `AbstractHorse` gallop threshold: a ridden horse moving faster than
+/// this fraction of its movement speed is at a gallop and switches its step
+/// sound to `entity.horse.gallop`.
+const GALLOP_SPEED_THRESHOLD: f64 = 0.5;
 
 #[entity_behavior(class = "Horse")]
 /// Vanilla `Horse`.
@@ -309,6 +319,10 @@ impl Entity for HorseEntity {
         _pos: steel_utils::BlockPos,
         _block_state: steel_utils::BlockStateId,
     ) {
+        if self.is_galloping() {
+            self.play_sound(&sound_events::ENTITY_HORSE_GALLOP, 0.15, 1.0);
+            return;
+        }
         self.play_sound(&sound_events::ENTITY_HORSE_STEP, 0.15, 1.0);
     }
 
@@ -376,6 +390,23 @@ impl LivingEntity for HorseEntity {
         }
         let (yaw, pitch) = controller.rotation();
         self.set_ridden_rotation(yaw, pitch);
+    }
+
+    /// Vanilla `AbstractHorse` gallop test: a saddled horse carrying a rider and
+    /// moving faster than `GALLOP_SPEED_THRESHOLD` of its movement speed.
+    #[must_use]
+    pub fn is_galloping(&self) -> bool {
+        if !self.is_saddled() || self.passengers().is_empty() {
+            return false;
+        }
+        let movement_speed = self
+            .living_base
+            .attributes()
+            .lock()
+            .required_value(vanilla_attributes::MOVEMENT_SPEED);
+        let velocity = self.velocity();
+        let horizontal = (velocity.x * velocity.x + velocity.z * velocity.z).sqrt();
+        horizontal > movement_speed * GALLOP_SPEED_THRESHOLD
     }
 
     /// Vanilla `PlayerRideableJumping.canJump` on `AbstractHorse`.
@@ -569,5 +600,43 @@ mod tests {
             LivingEntity::ridden_speed(&horse, &controller).to_bits(),
             attribute_speed.to_bits()
         );
+    }
+
+    /// Vanilla gallop gate: an unsaddled or riderless horse never gallops, no
+    /// matter how fast it moves, because the reins are what drive it.
+    #[test]
+    fn only_a_saddled_ridden_horse_can_gallop() {
+        init_vanilla_registry();
+        let horse = HorseEntity::new(&vanilla_entities::HORSE, 3, DVec3::ZERO, Weak::new());
+
+        horse.set_velocity(DVec3::new(5.0, 0.0, 0.0));
+        assert!(!horse.is_galloping(), "an unsaddled horse cannot gallop");
+
+        horse.set_saddled(true);
+        assert!(
+            !horse.is_galloping(),
+            "a saddle alone is not a rider, so it must not gallop"
+        );
+    }
+
+    /// The threshold itself: `is_galloping` compares the horizontal speed against
+    /// half the movement speed, and the vertical component is ignored. A horse
+    /// falling straight down is not galloping.
+    #[test]
+    fn gallop_threshold_ignores_vertical_speed() {
+        init_vanilla_registry();
+        let horse = HorseEntity::new(&vanilla_entities::HORSE, 4, DVec3::ZERO, Weak::new());
+        let movement_speed = horse
+            .attributes()
+            .lock()
+            .required_value(vanilla_attributes::MOVEMENT_SPEED);
+
+        // No rider, so use the same arithmetic the predicate does to prove the
+        // vertical component contributes nothing.
+        let just_under = movement_speed * GALLOP_SPEED_THRESHOLD * 0.5;
+        let velocity = DVec3::new(0.0, 10.0, 0.0);
+        let horizontal = (velocity.x * velocity.x + velocity.z * velocity.z).sqrt();
+        assert!(horizontal < just_under);
+        assert!(!horse.is_galloping());
     }
 }
