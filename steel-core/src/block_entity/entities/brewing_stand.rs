@@ -1,8 +1,10 @@
 //! Brewing stand block entity.
 //!
-//! Vanilla `BrewingStandBlockEntity` owns four slots: three potion slots
-//! (`0..=2`) and a fuel slot (`3`). Brewing costs 20 ticks per potion and one
-//! blaze powder per operation; each powder fuels 20 operations.
+//! Vanilla `BrewingStandBlockEntity` owns five slots: three potion slots
+//! (`0..=2`), the ingredient slot (`3`) and the fuel slot (`4`). One brew takes
+//! `400 / speed_multiplier` ticks and consumes one ingredient; one fuel item is
+//! worth `uses` brews, both sampled from the item's `minecraft:brewing_fuel`
+//! component through the reloadable context-provider registries.
 
 use std::{
     mem,
@@ -14,10 +16,13 @@ use simdnbt::borrow::{BaseNbtCompound as BorrowedNbtCompound, NbtCompound as Nbt
 use simdnbt::owned::{NbtCompound, NbtList, NbtTag};
 use steel_registry::blocks::block_state_ext::BlockStateExt as _;
 use steel_registry::blocks::properties::{BlockStateProperties, Direction};
+use steel_registry::context_provider::ProviderEvalContext;
+use steel_registry::data_components::components::BrewingFuel;
 use steel_registry::data_components::vanilla_components;
 use steel_registry::item_stack::ItemStack;
 use steel_registry::{level_events, vanilla_block_entity_types};
 use steel_utils::nbt::NbtValueInput as _;
+use steel_utils::random::legacy_random::LegacyRandom;
 use steel_utils::{BlockPos, BlockStateId, DowncastType, DowncastTypeKey, locks::SyncMutex};
 
 use super::potion_brewing;
@@ -333,31 +338,52 @@ impl BrewingStandBlockEntity {
         }
     }
 
+    /// The `minecraft:brewing_fuel` component of a stack, if it carries one.
+    ///
+    /// Vanilla reads both fuel numbers out of this component and resolves them
+    /// through the reloadable `context_int_provider` / `context_float_provider`
+    /// registries (`minecraft:brewing/uses_default`,
+    /// `minecraft:brewing/speed_default`).
+    fn fuel_component(stack: &ItemStack) -> Option<&BrewingFuel> {
+        if stack.is_empty() {
+            return None;
+        }
+        stack.get(vanilla_components::BREWING_FUEL)
+    }
+
     /// Vanilla `BrewingStandBlockEntity.getUses`: how many brews a fuel item
     /// provides.
     ///
     /// The value comes from the item's `minecraft:brewing_fuel` component, whose
-    /// `uses` field names a `number_provider`; every vanilla provider in use is
-    /// the default of 20 (`blaze_powder`). Steel has no `number_provider`
-    /// registry yet, so the default is returned for any item that carries the
-    /// component and zero otherwise.
+    /// `uses` field is a resolvable number provider sampled against an empty
+    /// context, as vanilla `BrewingStandBlockEntity.getUses` does. An item
+    /// without the component, or a provider that cannot be resolved, yields
+    /// zero so nothing unexpected burns.
     fn fuel_uses(stack: &ItemStack) -> i32 {
-        if stack.is_empty() {
+        let Some(fuel) = Self::fuel_component(stack) else {
             return 0;
-        }
-        if stack.has(vanilla_components::BREWING_FUEL) {
-            DEFAULT_BREWING_FUEL_USES
-        } else {
-            0
-        }
+        };
+        let context: ProviderEvalContext<'_> = ProviderEvalContext::default();
+        let mut random = LegacyRandom::from_seed(0);
+        fuel.uses
+            .sample(&context, &mut random)
+            .unwrap_or(0)
+            .max(0)
     }
 
     /// Vanilla `BrewingStandBlockEntity.getSpeedMultiplier`.
+    ///
+    /// Resolved exactly like [`Self::fuel_uses`]; a non-positive multiplier
+    /// means "not a fuel" for the caller.
     fn fuel_speed_multiplier(stack: &ItemStack) -> f32 {
-        if stack.is_empty() || !stack.has(vanilla_components::BREWING_FUEL) {
+        let Some(fuel) = Self::fuel_component(stack) else {
             return 0.0;
-        }
-        DEFAULT_BREWING_SPEED_MULTIPLIER
+        };
+        let context: ProviderEvalContext<'_> = ProviderEvalContext::default();
+        let mut random = LegacyRandom::from_seed(0);
+        fuel.speed_multiplier
+            .sample(&context, &mut random)
+            .unwrap_or(DEFAULT_BREWING_SPEED_MULTIPLIER)
     }
 
     /// Mirrors the three bottle slots into the block's `has_bottle_*` states,
@@ -527,7 +553,9 @@ impl Container for BrewingStandContainer {
 mod tests {
     use steel_registry::vanilla_items::NETHER_WART;
     use steel_registry::vanilla_items::POTION;
+    use steel_registry::context_provider::{ResolvableFloat, ResolvableInt};
     use steel_registry::{init_vanilla_registry, vanilla_blocks, vanilla_items};
+    use steel_utils::Identifier;
 
     use super::*;
 
@@ -679,5 +707,71 @@ mod tests {
             0
         );
         assert_eq!(BrewingStandBlockEntity::fuel_uses(&ItemStack::empty()), 0);
+    }
+
+    /// Vanilla resolves `brewing_fuel.uses` through the reloadable
+    /// `context_int_provider` registry, so an inline constant and a component
+    /// patch both change how long one fuel item lasts.
+    #[test]
+    fn fuel_uses_follow_the_resolved_component_values() {
+        init_vanilla_registry();
+        let mut powder = ItemStack::new(&vanilla_items::BLAZE_POWDER);
+        powder.set(
+            vanilla_components::BREWING_FUEL,
+            BrewingFuel::new(
+                ResolvableInt::constant(3),
+                ResolvableFloat::constant(DEFAULT_BREWING_SPEED_MULTIPLIER),
+            ),
+        );
+        assert_eq!(BrewingStandBlockEntity::fuel_uses(&powder), 3);
+
+        // A datum that cannot resolve (unknown provider key) burns nothing
+        // instead of falling back to a made-up default.
+        let mut broken = ItemStack::new(&vanilla_items::BLAZE_POWDER);
+        broken.set(
+            vanilla_components::BREWING_FUEL,
+            BrewingFuel::new(
+                ResolvableInt::reference(Identifier::vanilla_static("brewing/not_a_provider")),
+                ResolvableFloat::constant(DEFAULT_BREWING_SPEED_MULTIPLIER),
+            ),
+        );
+        assert_eq!(BrewingStandBlockEntity::fuel_uses(&broken), 0);
+    }
+
+    /// Vanilla `BrewingStandBlockEntity.getSpeedMultiplier` divides the 400-tick
+    /// brew time by the resolved component value.
+    #[test]
+    fn fuel_speed_multiplier_comes_from_the_resolved_component() {
+        init_vanilla_registry();
+        assert!(
+            (BrewingStandBlockEntity::fuel_speed_multiplier(&ItemStack::new(
+                &vanilla_items::BLAZE_POWDER
+            )) - DEFAULT_BREWING_SPEED_MULTIPLIER)
+                .abs()
+                < f32::EPSILON
+        );
+        assert!(
+            BrewingStandBlockEntity::fuel_speed_multiplier(&ItemStack::new(&vanilla_items::STONE))
+                .abs()
+                < f32::EPSILON
+        );
+        assert!(
+            BrewingStandBlockEntity::fuel_speed_multiplier(&ItemStack::empty()).abs()
+                < f32::EPSILON
+        );
+
+        let mut powder = ItemStack::new(&vanilla_items::BLAZE_POWDER);
+        powder.set(
+            vanilla_components::BREWING_FUEL,
+            BrewingFuel::new(
+                ResolvableInt::constant(DEFAULT_BREWING_FUEL_USES),
+                ResolvableFloat::constant(4.0),
+            ),
+        );
+        assert!(
+            (BrewingStandBlockEntity::fuel_speed_multiplier(&powder) - 4.0).abs() < f32::EPSILON
+        );
+        // Vanilla `Math.ceil(400 / 4)`.
+        assert_eq!(((BREW_TIME as f32) / 4.0).ceil() as i32, 100);
     }
 }
