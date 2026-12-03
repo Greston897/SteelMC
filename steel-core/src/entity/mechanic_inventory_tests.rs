@@ -84,7 +84,7 @@ fn elder_guardian_beam_mechanic_is_wired() {
         Weak::new(),
     );
     // Constructing the class is half the assertion: the beam tick and curse tick
-    // fields exist and are initialised. The numbers are pinned here.
+    // fields exist and are initialized. The numbers are pinned here.
     assert!(LivingEntity::get_health(&elder) > 0.0);
     assert_eq!(guardian::GUARDIAN_ATTACK_TIME, 80);
     const {
@@ -162,7 +162,7 @@ fn known_gap_villager_gossip_is_absent() {
     let _source = DamageSource::environment(&vanilla_damage_types::GENERIC);
 }
 
-/// Documented gap: piglins are always hostile -- gold armour does not pacify
+/// Documented gap: piglins are always hostile -- gold armor does not pacify
 /// them and they do not zombify. Bartering itself is implemented.
 #[test]
 fn known_gap_piglin_neutrality_is_absent() {
@@ -195,13 +195,13 @@ fn every_registered_entity_type_can_be_constructed_or_is_known_generic() {
 }
 
 /// The beamed damage type must be magic, matching vanilla `Guardian.hurtTarget`
-/// (`DamageSource.magic()`): the beam bypasses armour, which is what makes the
-/// guardian laser dangerous even to a fully armoured player.
+/// (`DamageSource.magic()`): the beam bypasses armor, which is what makes the
+/// guardian laser dangerous even to a fully armored player.
 #[test]
 fn elder_guardian_beam_uses_magic_damage() {
     let source = DamageSource::environment(&vanilla_damage_types::MAGIC);
     assert!(
         source.is(&vanilla_damage_type_tags::DamageTypeTag::BYPASSES_ARMOR),
-        "guardian beams must bypass armour, as vanilla `DamageSource.magic()` does"
+        "guardian beams must bypass armor, as vanilla `DamageSource.magic()` does"
     );
 }
