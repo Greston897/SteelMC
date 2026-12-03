@@ -500,8 +500,8 @@ impl LivingEntity for CamelEntity {
         self.set_dashing(true);
     }
 
-    /// Vanilla `Camel.executeRidersJump`: a 55-tick-cooldown dash that adds a
-    /// long horizontal leap on top of the vertical jump power.
+    /// Vanilla `Camel.executeRidersJump`: a `DASH_COOLDOWN_TICKS` dash that adds
+    /// a long horizontal leap on top of the vertical jump power.
     fn execute_riders_jump(&self, amount: f32, _ridden_input: DVec3) {
         let movement_speed = self
             .attributes()
@@ -522,7 +522,7 @@ impl LivingEntity for CamelEntity {
                 + DVec3::new(0.0, f64::from(1.4285_f32 * amount * jump_momentum), 0.0),
         );
         self.mark_velocity_sync();
-        self.set_dash_cooldown(55);
+        self.set_dash_cooldown(DASH_COOLDOWN_TICKS);
         self.set_dashing(true);
     }
 }
