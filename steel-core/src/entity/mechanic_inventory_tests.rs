@@ -24,6 +24,7 @@ use steel_registry::vanilla_damage_type_tags;
 use steel_registry::vanilla_damage_types;
 use steel_registry::{init_vanilla_registry, vanilla_entities};
 
+use crate::entity::LivingEntity;
 use crate::entity::damage::DamageSource;
 use crate::entity::entities::mobs::hostile::{
     CreakingEntity, ElderGuardianEntity, PiglinEntity, WardenEntity, guardian,
@@ -34,7 +35,6 @@ use crate::entity::entities::mobs::passive::{
 use crate::entity::entities::objects::projectiles::{
     SHULKER_BULLET_LEVITATION_AMPLIFIER, SHULKER_BULLET_LEVITATION_TICKS,
 };
-use crate::entity::LivingEntity;
 
 /// Camel sitting: vanilla `Camel.tick` sits a tamed camel after the timeout and
 /// stands it up as soon as a rider appears.
@@ -87,8 +87,10 @@ fn elder_guardian_beam_mechanic_is_wired() {
     // fields exist and are initialised. The numbers are pinned here.
     assert!(LivingEntity::get_health(&elder) > 0.0);
     assert_eq!(guardian::GUARDIAN_ATTACK_TIME, 80);
-    assert!(guardian::GUARDIAN_BEAM_DAMAGE > 0.0);
-    assert!(guardian::GUARDIAN_BEAM_RANGE_SQ > 0.0);
+    const {
+        assert!(guardian::GUARDIAN_BEAM_DAMAGE > 0.0);
+        assert!(guardian::GUARDIAN_BEAM_RANGE_SQ > 0.0);
+    };
 }
 
 /// Warden: attributes come from the registry and the class owns a sonic-boom
