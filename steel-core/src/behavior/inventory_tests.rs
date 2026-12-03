@@ -12,6 +12,7 @@
 //! are the ceiling, and the per-file tests are what pins the details.
 
 #[cfg(feature = "test-framework")]
+#[cfg(feature = "test-framework")]
 use std::collections::BTreeMap;
 
 use steel_registry::blocks::BlockRef;
@@ -199,7 +200,7 @@ fn behavior_dispatch_is_per_block_not_per_state() {
             .get_behavior_for_state(block.default_state())
             .expect("default state must resolve");
         assert!(
-            std::ptr::eq(from_block, from_state),
+            core::ptr::eq(from_block, from_state),
             "block and state dispatch disagree for {}",
             block.key
         );
