@@ -405,13 +405,10 @@ mod tests {
     use std::sync::Arc;
 
     use steel_registry::blocks::properties::BedPart;
-    use steel_registry::{init_vanilla_registry, vanilla_blocks};
-    use steel_utils::types::GameType;
-    use steel_utils::{BlockPos, ChunkPos, Direction};
-
-    use steel_registry::REGISTRY;
     use steel_registry::item_stack::ItemStack;
-    use steel_utils::types::InteractionHand;
+    use steel_registry::{REGISTRY, init_vanilla_registry, vanilla_blocks};
+    use steel_utils::types::{GameType, InteractionHand};
+    use steel_utils::{BlockPos, ChunkPos, Direction};
 
     use super::*;
     use crate::behavior::context::{BlockHitResult, PlacementOrientation, PlacementSource};
@@ -442,6 +439,34 @@ mod tests {
         (fixture, foot_pos)
     }
 
+    /// Player placement context looking horizontally, so the bed's `FACING`
+    /// comes from the yaw rather than from the clicked face.
+    fn bed_place_context<'a>(
+        world: &'a Arc<World>,
+        stack: &'a mut ItemStack,
+        foot_pos: BlockPos,
+    ) -> BlockPlaceContext<'a> {
+        let source = PlacementSource::direct(
+            None,
+            InteractionHand::MainHand,
+            stack,
+            PlacementOrientation::Player {
+                rotation: 0.0,
+                pitch: 0.0,
+            },
+            false,
+        );
+        let hit = BlockHitResult {
+            location: DVec3::new(4.5, 64.0, 4.5),
+            direction: Direction::Up,
+            block_pos: foot_pos,
+            miss: false,
+            inside: false,
+            world_border_hit: false,
+        };
+        BlockPlaceContext::new(world, source, &hit)
+    }
+
     /// Vanilla `BedBlock.getStateForPlacement`: the head position must be
     /// replaceable, otherwise the bed is not placed at all.
     #[test]
@@ -460,38 +485,21 @@ mod tests {
             UpdateFlags::UPDATE_ALL
         ));
 
-        let _player = TestPlayerBuilder::new(Arc::clone(world), "BedPlacer", 3).build();
         let mut stack = ItemStack::new(REGISTRY.items.by_block(&vanilla_blocks::RED_BED));
-        let source = PlacementSource::direct(
-            None,
-            InteractionHand::MainHand,
-            &mut stack,
-            PlacementOrientation::Player {
-                rotation: 0.0,
-                pitch: 0.0,
-            },
-            false,
-        );
-        let hit = BlockHitResult {
-            location: DVec3::new(4.5, 64.0, 4.5),
-            direction: Direction::Up,
-            block_pos: foot_pos,
-            miss: false,
-            inside: false,
-            world_border_hit: false,
-        };
-        let context = BlockPlaceContext::new(world, source, &hit);
-        assert!(
-            behavior.get_state_for_placement(&context).is_none(),
-            "stone head must block bed placement"
-        );
+        {
+            let context = bed_place_context(world, &mut stack, foot_pos);
+            assert!(
+                behavior.get_state_for_placement(&context).is_none(),
+                "stone head must block bed placement"
+            );
+        }
 
         assert!(world.set_block(
             head_pos,
             vanilla_blocks::AIR.default_state(),
             UpdateFlags::UPDATE_ALL
         ));
-        let context = BlockPlaceContext::new(world, source, &hit);
+        let context = bed_place_context(world, &mut stack, foot_pos);
         let placed = behavior
             .get_state_for_placement(&context)
             .expect("an empty head position must allow placement");
