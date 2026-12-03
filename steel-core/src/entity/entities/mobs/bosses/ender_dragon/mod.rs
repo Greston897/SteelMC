@@ -1737,8 +1737,8 @@ mod tests {
     fn dragon_immune_list_matches_the_vanilla_tag() {
         use std::collections::BTreeSet;
 
-        let tags: serde_json::Value =
-            serde_json::from_str(SYNCED_TAGS).expect("26_3_synced_tags.json must parse");
+        let tags: serde_json::Value = serde_json::from_str(SYNCED_TAGS)
+            .expect("26_3_synced_tags.json must parse");
         let expected: BTreeSet<String> = tags["registries"]["minecraft:block"]
             ["minecraft:dragon_immune"]
             .as_array()

@@ -461,7 +461,7 @@ mod tests {
 
         let warden = warden();
         let ambient = warden.ambient_sound().expect("warden must have an ambient");
-        let expected = steel_registry::sound_events::ENTITY_WARDEN_AMBIENT.key;
+        let expected = &steel_registry::sound_events::ENTITY_WARDEN_AMBIENT.key;
         assert_eq!(ambient.key.path.as_ref(), expected.path.as_ref());
     }
 }
