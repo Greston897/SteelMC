@@ -20,6 +20,7 @@
 use std::sync::Weak;
 
 use glam::DVec3;
+use steel_registry::vanilla_damage_type_tags;
 use steel_registry::vanilla_damage_types;
 use steel_registry::{init_vanilla_registry, vanilla_entities};
 
@@ -33,7 +34,7 @@ use crate::entity::entities::mobs::passive::{
 use crate::entity::entities::objects::projectiles::{
     SHULKER_BULLET_LEVITATION_AMPLIFIER, SHULKER_BULLET_LEVITATION_TICKS,
 };
-use crate::entity::{Entity, LivingEntity};
+use crate::entity::LivingEntity;
 
 /// Camel sitting: vanilla `Camel.tick` sits a tamed camel after the timeout and
 /// stands it up as soon as a rider appears.
@@ -45,7 +46,10 @@ fn camel_sit_mechanic_is_wired() {
 
     assert!(!camel.is_sitting());
     camel.sit_down(0);
-    assert!(camel.is_sitting(), "sit_down must switch to the sitting pose");
+    assert!(
+        camel.is_sitting(),
+        "sit_down must switch to the sitting pose"
+    );
 
     camel.stand_up(1);
     assert!(!camel.is_sitting(), "stand_up must return to standing");
@@ -61,7 +65,10 @@ fn horse_gallop_mechanic_is_wired() {
 
     horse.set_tamed(true);
     horse.set_saddled(true);
-    assert!(!horse.is_galloping(), "a saddled horse without a rider is idle");
+    assert!(
+        !horse.is_galloping(),
+        "a saddled horse without a rider is idle"
+    );
 }
 
 /// Elder guardian: the charging beam shares the ordinary guardian's numbers, so
@@ -186,9 +193,13 @@ fn every_registered_entity_type_can_be_constructed_or_is_known_generic() {
 }
 
 /// The beamed damage type must be magic, matching vanilla `Guardian.hurtTarget`
-/// (`DamageSource.magic()`); a plain generic hit would bypass armour.
+/// (`DamageSource.magic()`): the beam bypasses armour, which is what makes the
+/// guardian laser dangerous even to a fully armoured player.
 #[test]
 fn elder_guardian_beam_uses_magic_damage() {
-    let source = DamageSource::environment(&steel_registry::vanilla_damage_types::MAGIC);
-    assert!(source.is(&steel_registry::vanilla_damage_types::MAGIC));
+    let source = DamageSource::environment(&vanilla_damage_types::MAGIC);
+    assert!(
+        source.is(&vanilla_damage_type_tags::DamageTypeTag::BYPASSES_ARMOR),
+        "guardian beams must bypass armour, as vanilla `DamageSource.magic()` does"
+    );
 }
