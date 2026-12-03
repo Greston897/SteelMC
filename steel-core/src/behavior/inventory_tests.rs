@@ -11,9 +11,12 @@
 //! someone ported something*, not proof of vanilla behaviour; the numbers below
 //! are the ceiling, and the per-file tests are what pins the details.
 
+#[cfg(feature = "test-framework")]
 use std::collections::BTreeMap;
 
+#[cfg(feature = "test-framework")]
 use steel_registry::blocks::BlockRef;
+#[cfg(feature = "test-framework")]
 use steel_registry::items::ItemRef;
 use steel_registry::{REGISTRY, vanilla_blocks};
 
@@ -51,7 +54,7 @@ fn every_registered_block_and_item_has_a_behavior_slot() {
     for (_, block) in REGISTRY.blocks.iter() {
         // Indexing the registry with every registered block is the assertion:
         // a short behavior vector would panic here.
-        BLOCK_BEHAVIORS.get_behavior(block);
+        let _ = BLOCK_BEHAVIORS.get_behavior(block);
         if !BLOCK_BEHAVIORS.is_default_behavior(block) {
             ported += 1;
         }
@@ -62,7 +65,7 @@ fn every_registered_block_and_item_has_a_behavior_slot() {
     );
 
     for (_, item) in REGISTRY.items.iter() {
-        ITEM_BEHAVIORS.get_behavior(item);
+        let _ = ITEM_BEHAVIORS.get_behavior(item);
     }
 }
 
