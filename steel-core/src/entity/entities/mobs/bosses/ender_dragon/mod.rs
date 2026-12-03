@@ -1748,11 +1748,8 @@ mod tests {
             .expect("dragon_immune must be an array")
             .iter()
             .map(|entry| {
-                entry
-                    .as_str()
-                    .expect("tag member must be a string")
-                    .trim_start_matches("minecraft:")
-                    .to_owned()
+                let id = entry.as_str().expect("tag member must be a string");
+                id.trim_start_matches("minecraft:").to_owned()
             })
             .collect();
 
