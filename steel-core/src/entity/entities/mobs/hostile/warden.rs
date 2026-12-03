@@ -420,7 +420,10 @@ mod tests {
         assert!((SONIC_BOOM_HORIZONTAL_RANGE - 15.0).abs() < f64::EPSILON);
         assert!((SONIC_BOOM_VERTICAL_RANGE - 20.0).abs() < f64::EPSILON);
         assert!((SONIC_BOOM_MIN_RANGE_SQ - 16.0).abs() < f64::EPSILON);
-        const { assert!(SONIC_BOOM_MIN_RANGE_SQ < SONIC_BOOM_HORIZONTAL_RANGE.powi(2)) };
+        const {
+            let max = SONIC_BOOM_HORIZONTAL_RANGE * SONIC_BOOM_HORIZONTAL_RANGE;
+            assert!(SONIC_BOOM_MIN_RANGE_SQ < max)
+        };
     }
 
     /// A fresh warden starts with a 40-tick sonic-boom cooldown -- vanilla's
