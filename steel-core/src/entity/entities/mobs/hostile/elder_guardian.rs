@@ -456,11 +456,7 @@ mod tests {
         assert_eq!(guardian::GUARDIAN_ATTACK_TIME, 80);
         assert!((guardian::GUARDIAN_BEAM_RANGE_SQ - 256.0).abs() < f64::EPSILON);
         assert!((guardian::GUARDIAN_BEAM_DAMAGE - 2.0).abs() < f32::EPSILON);
-        const {
-            assert!(
-                guardian::GUARDIAN_ATTACK_TIME > 0
-            );
-        };
+        const { assert!(guardian::GUARDIAN_ATTACK_TIME > 0) };
     }
 
     /// A fresh elder guardian starts with both counters at zero, so the first
