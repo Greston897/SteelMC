@@ -135,7 +135,7 @@ MEASURED-STATUS получены по разным правилам, и ни о�
 | `block_entity/entities/sign.rs:95` | нет фильтрации текста |
 | `block_entity/entities/sculk_catalyst.rs:4` | нет «spender» для game-event, шрикер не потребляет |
 | `block_entity/entities/beehive.rs:126` | часть атрибутов среды и поведений пчёл отсутствует |
-| `behavior/items/armor_stand.rs:10` | компонент `minecraft:entity_data` не применяется к стойке |
+| `behavior/items/armor_stand.rs:10` | **УСТАРЕЛО** — стойка получает `custom_name`/`custom_data`/`entity_data` через общий `apply_item_stack_components` (как яйца спавна), `entity_data` применяется после дефолтов поворота; тест на `Small`/`Marker`/`ShowArms` |
 | `command/builtins/datapack.rs:9` | теги реестра не перезагружаются в рантайме |
 | `command/builtins/scoreboard.rs:5` | часть дерева команд скорборда отсутствует |
 | `command/builtins/loot.rs:7` | источники `mine` не моделируются |

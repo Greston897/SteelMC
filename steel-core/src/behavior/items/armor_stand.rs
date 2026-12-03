@@ -7,9 +7,10 @@
 //! `ENTITY_PLACE` at the stand's final position, the `ITEM_USED` statistic is
 //! awarded and exactly one item is consumed outside creative mode.
 //!
-//! Not yet applied from the stack: the `minecraft:entity_data` component (Steel
-//! has no generic "apply item stack config to a spawned entity" helper yet, see
-//! `STATE-26.3-RU.md`).
+//! The stack's `minecraft:custom_name`, `minecraft:custom_data` and
+//! `minecraft:entity_data` components are applied to the spawned stand with the
+//! same shared helper the spawn egg uses (`apply_item_stack_components`), so a
+//! component-tagged stand is configured exactly like a spawned mob.
 
 use std::sync::Arc;
 
@@ -25,7 +26,9 @@ use steel_utils::Direction;
 use crate::behavior::context::{InteractionResult, UseOnContext};
 use crate::behavior::item::ItemBehavior;
 use crate::entity::entities::ArmorStandEntity;
-use crate::entity::{Entity, LivingEntity, SharedEntity, next_entity_id};
+use crate::entity::{
+    Entity, LivingEntity, SharedEntity, apply_item_stack_components, next_entity_id,
+};
 use crate::world::game_event::GameEventContext;
 
 /// Number of yaw steps vanilla snaps a placed armor stand to.
@@ -84,11 +87,15 @@ impl ItemBehavior for ArmorStandItem {
         stand.set_rotation((yaw, 0.0));
         stand.set_y_head_rot(yaw);
         stand.set_y_body_rot(yaw);
-        if let Some(custom_name) = stack.custom_name() {
-            stand.set_custom_name(Some(custom_name.into_owned()));
-        }
 
         let entity: SharedEntity = Arc::new(stand);
+        // Vanilla applies the item stack's entity components to the freshly
+        // created stand; entity data may override the yaw set above, because it
+        // is applied after the placement defaults.
+        let is_operator = context.player.is_operator();
+        if let Err(error) = apply_item_stack_components(&entity, &stack, is_operator) {
+            log::warn!("Failed to apply armor stand entity data: {error:?}");
+        }
         if context.world.try_add_entity(entity).is_err() {
             return InteractionResult::Fail;
         }
@@ -125,11 +132,14 @@ mod tests {
     use std::sync::Arc;
 
     use glam::DVec3;
-    use steel_registry::data_components::vanilla_components::CUSTOM_NAME;
+    use steel_registry::data_components::components::{CustomData, EntityData};
+    use steel_registry::data_components::vanilla_components::{CUSTOM_NAME, ENTITY_DATA};
     use steel_registry::item_stack::ItemStack;
     use steel_registry::items::item::BlockHitResult;
+    use steel_registry::vanilla_entities::ARMOR_STAND;
     use steel_registry::{init_vanilla_registry, vanilla_blocks, vanilla_items};
     use steel_utils::Downcast as _;
+    use steel_utils::nbt::parse_snbt_compound;
     use steel_utils::types::{InteractionHand, UpdateFlags};
     use steel_utils::{BlockPos, ChunkPos, Direction, WorldAabb};
     use text_components::TextComponent;
@@ -308,5 +318,33 @@ mod tests {
             stand.custom_name(),
             Some(TextComponent::plain("Sir Stands"))
         );
+    }
+
+    /// Vanilla applies the stack's `minecraft:entity_data` component to the
+    /// spawned stand, so a tagged armor stand item yields a marker/small stand.
+    #[test]
+    fn placement_applies_the_entity_data_component() {
+        let (fixture, player, floor) = floor_fixture("armor_stand_place_entity_data");
+        let world = &fixture.world;
+
+        let custom_data = CustomData::try_from_compound(
+            parse_snbt_compound(r#"{Small:1b,Marker:1b,ShowArms:1b}"#).expect("valid entity data"),
+        )
+        .expect("valid custom data");
+        let mut stack = ItemStack::new(&vanilla_items::ARMOR_STAND);
+        stack.set(ENTITY_DATA, EntityData::new(&ARMOR_STAND, custom_data));
+        player.inventory.lock().set_selected_item(stack);
+
+        let mut context = place_context(world, &player, floor, Direction::Up);
+        assert_eq!(
+            ArmorStandItem.use_on(&mut context),
+            InteractionResult::Success
+        );
+
+        let stands = stands_in_world(world);
+        let stand = as_stand(stands.first().expect("a stand should have been placed"));
+        assert!(stand.is_small(), "Small:1b must be applied");
+        assert!(stand.is_marker(), "Marker:1b must be applied");
+        assert!(stand.show_arms(), "ShowArms:1b must be applied");
     }
 }
