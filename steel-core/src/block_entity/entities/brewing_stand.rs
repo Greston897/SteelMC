@@ -72,7 +72,9 @@ const SLOTS_FOR_SIDES: &[usize] = &[0, 1, 2, FUEL_SLOT];
 /// Vanilla `BrewingStandBlockEntity` default fuel uses.
 ///
 /// `blaze_powder` names `minecraft:brewing/uses_default`, which resolves to 20
-/// brews per item.
+/// brews per item. Production code resolves the number through the registry, so
+/// this constant only documents the expected value for tests.
+#[cfg(test)]
 pub const DEFAULT_BREWING_FUEL_USES: i32 = 20;
 
 /// Vanilla `minecraft:brewing/speed_default` — no speed change.
@@ -365,10 +367,7 @@ impl BrewingStandBlockEntity {
         };
         let context: ProviderEvalContext<'_> = ProviderEvalContext::default();
         let mut random = LegacyRandom::from_seed(0);
-        fuel.uses
-            .sample(&context, &mut random)
-            .unwrap_or(0)
-            .max(0)
+        fuel.uses.sample(&context, &mut random).unwrap_or(0).max(0)
     }
 
     /// Vanilla `BrewingStandBlockEntity.getSpeedMultiplier`.
@@ -551,9 +550,9 @@ impl Container for BrewingStandContainer {
 
 #[cfg(test)]
 mod tests {
+    use steel_registry::context_provider::{ResolvableFloat, ResolvableInt};
     use steel_registry::vanilla_items::NETHER_WART;
     use steel_registry::vanilla_items::POTION;
-    use steel_registry::context_provider::{ResolvableFloat, ResolvableInt};
     use steel_registry::{init_vanilla_registry, vanilla_blocks, vanilla_items};
     use steel_utils::Identifier;
 

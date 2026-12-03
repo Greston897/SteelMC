@@ -328,7 +328,7 @@ mod tests {
         let world = &fixture.world;
 
         let custom_data = CustomData::try_from_compound(
-            parse_snbt_compound(r#"{Small:1b,Marker:1b,ShowArms:1b}"#).expect("valid entity data"),
+            parse_snbt_compound(r"{Small:1b,Marker:1b,ShowArms:1b}").expect("valid entity data"),
         )
         .expect("valid custom data");
         let mut stack = ItemStack::new(&vanilla_items::ARMOR_STAND);
