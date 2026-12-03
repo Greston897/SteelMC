@@ -26,7 +26,6 @@ use simdnbt::borrow::NbtCompound as BorrowedNbtCompoundView;
 use simdnbt::owned::NbtCompound;
 use steel_macros::entity_behavior;
 use steel_protocol::packets::game::SoundSource;
-use steel_registry::item_stack::ItemStack;
 use steel_registry::loot_table::LootContext;
 use steel_registry::entity_type::{EntityDimensions, EntityTypeRef};
 use steel_registry::sound_event::SoundEventRef;
@@ -367,6 +366,14 @@ impl LivingEntity for PiglinEntity {
     fn ai_step(&self, entity: &SharedEntity) -> Option<MoveResult> {
         Monster::monster_ai_step(self, entity)
     }
+
+    /// Vanilla `Piglin.hurtServer` calls `stopBartering()`: a piglin that is hit
+    /// while admiring confuses the ingot, so the gold is lost and no item is
+    /// ever thrown.
+    fn hurt_server(&self, world: &World, source: &DamageSource, amount: f32) -> bool {
+        self.stop_bartering();
+        self.default_hurt_server(world, source, amount)
+    }
 }
 
 impl Mob for PiglinEntity {
@@ -395,14 +402,6 @@ impl Mob for PiglinEntity {
     /// Vanilla `Piglin.customServerAiStep` runs the barter timer every tick.
     fn custom_server_ai_step(&self) {
         self.tick_bartering();
-    }
-
-    /// Vanilla `Piglin.hurtServer` calls `stopBartering()`: a piglin that is hit
-    /// while admiring confuses the ingot, so the gold is lost and no item is
-    /// ever thrown.
-    fn hurt_server(&self, world: &World, source: &DamageSource, amount: f32) -> bool {
-        self.stop_bartering();
-        self.default_hurt_server(world, source, amount)
     }
 
     fn tick_goal_selectors(&self, entity: &SharedEntity) {
@@ -441,10 +440,16 @@ mod tests {
     use steel_registry::{init_vanilla_registry, vanilla_entities, vanilla_items};
     use steel_utils::types::InteractionHand;
 
+    use steel_registry::item_stack::ItemStack;
+
     use super::{BARTER_DURATION_TICKS, PiglinEntity};
     use crate::behavior::InteractionResult;
     use crate::entity::{Entity, LivingEntity, Mob};
     use crate::test_support::{TestPlayerBuilder, fresh_test_world};
+
+    fn stack_of(item: steel_registry::items::ItemRef, count: i32) -> ItemStack {
+        ItemStack::with_count(item, count)
+    }
 
     #[test]
     fn piglin_uses_registry_attributes_and_round_trips_nbt() {
@@ -475,10 +480,7 @@ mod tests {
         player
             .inventory
             .lock()
-            .set_selected_item(steel_registry::item_stack::ItemStack::new_with_count(
-                &vanilla_items::GOLD_INGOT,
-                2,
-            ));
+            .set_selected_item(stack_of(&vanilla_items::GOLD_INGOT, 2));
 
         let piglin = PiglinEntity::new(&vanilla_entities::PIGLIN, 1, DVec3::ZERO, Weak::new());
         assert!(!piglin.is_bartering());
@@ -517,9 +519,10 @@ mod tests {
         assert!(!piglin.is_bartering());
 
         piglin.start_bartering(player.uuid());
-        player.inventory.lock().set_selected_item(
-            steel_registry::item_stack::ItemStack::new_with_count(&vanilla_items::GOLD_INGOT, 5),
-        );
+        player
+            .inventory
+            .lock()
+            .set_selected_item(stack_of(&vanilla_items::GOLD_INGOT, 5));
         assert_eq!(
             Mob::mob_interact(&piglin, player.as_ref(), InteractionHand::MainHand),
             InteractionResult::Pass
