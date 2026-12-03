@@ -236,28 +236,27 @@ impl CamelEntity {
         self.base().pose() == EntityPose::Sitting
     }
 
-    /// Vanilla `Camel.sitDown`: switches to the sitting pose, stamps the pose
-    /// change tick and stops navigation.
-    pub fn sit_down(&self) {
+    /// Vanilla `Camel.sitDown`: switches to the sitting pose and stamps the pose
+    /// change tick.
+    pub fn sit_down(&self, game_time: i64) {
         self.set_pose(EntityPose::Sitting);
-        self.stamp_pose_change();
+        self.stamp_pose_change(game_time);
     }
 
-    /// Vanilla `Camel.standUp`: switches back to standing, stamps the pose change
-    /// tick and resumes navigation.
-    pub fn stand_up(&self) {
+    /// Vanilla `Camel.standUp`: switches back to standing and stamps the pose
+    /// change tick.
+    pub fn stand_up(&self, game_time: i64) {
         self.set_pose(EntityPose::Standing);
-        self.stamp_pose_change();
+        self.stamp_pose_change(game_time);
     }
 
-    /// Writes the current game time into `DATA_LAST_POSE_CHANGE_TICK`.
-    fn stamp_pose_change(&self) {
-        let tick = self.level().map_or(0, |world| world.game_time());
+    /// Writes `game_time` into `DATA_LAST_POSE_CHANGE_TICK`.
+    fn stamp_pose_change(&self, game_time: i64) {
         self.entity_data
             .lock()
             .camel_mut()
             .last_pose_change_tick
-            .set(tick);
+            .set(game_time);
     }
 
     /// Vanilla `Camel.tick` sit/stand rule.
@@ -274,14 +273,14 @@ impl CamelEntity {
 
         if self.is_sitting() {
             if has_rider {
-                self.stand_up();
+                self.stand_up(game_time);
                 self.play_pose_sound(true);
             }
             return;
         }
 
         if self.is_tamed() && !has_rider && since_pose_change > SIT_TIMEOUT_TICKS {
-            self.sit_down();
+            self.sit_down(game_time);
             self.play_pose_sound(false);
         }
     }
@@ -638,11 +637,11 @@ mod tests {
         let camel = camel();
 
         assert!(!camel.is_sitting());
-        camel.sit_down();
+        camel.sit_down(0);
         assert!(camel.is_sitting());
         assert_eq!(camel.pose(), EntityPose::Sitting);
 
-        camel.stand_up();
+        camel.stand_up(0);
         assert!(!camel.is_sitting());
         assert_eq!(camel.pose(), EntityPose::Standing);
     }
@@ -684,7 +683,7 @@ mod tests {
     fn sitting_camel_stands_up_when_mounted() {
         let camel = camel();
         camel.set_tamed(true);
-        camel.sit_down();
+        camel.sit_down(0);
         assert!(camel.is_sitting());
 
         // Inside the pose-change window nothing happens.
