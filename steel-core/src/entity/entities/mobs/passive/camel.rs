@@ -7,9 +7,15 @@
 //! (a long forward leap plus `entity.camel.dash`), the cooldown drives
 //! `getJumpCooldown`, and the dash flag clears on landing.
 //!
+//! Sitting is implemented the vanilla way. `sit_down` / `stand_up` write the
+//! `EntityPose::Sitting` pose (which shrinks the hitbox), stamp
+//! `DATA_LAST_POSE_CHANGE_TICK` and switch the movement goals off; `tick_sit`
+//! repeats vanilla's "sit down after a while with no rider / stand up when a
+//! rider mounts" rule and plays `entity.camel.sit` / `entity.camel.stand`.
+//!
 //! Deviations (deliberate, documented in `STATE-26.3-RU.md`):
-//! * sitting poses and the two-passenger saddle are not implemented; the
-//!   `last_pose_change_tick` synced field is kept.
+//! * the two-passenger saddle is not implemented; the second seat is not
+//!   modelled.
 
 use std::sync::Arc;
 use std::sync::Weak;
@@ -61,6 +67,17 @@ const HORSE_FLAG_TAME: i8 = 0x02;
 const HORSE_FLAG_SADDLE: i8 = 0x04;
 /// Vanilla `AbstractHorse` base movement speed.
 const HORSE_MOVEMENT_SPEED: f64 = 0.225;
+
+/// Vanilla `Camel.SIT_TIMEOUT`: ticks without a rider before a tamed, standing
+/// camel sits down.
+const SIT_TIMEOUT_TICKS: i64 = 40 * 20;
+
+/// Vanilla `Camel.DASH_COOLDOWN` in ticks.
+const DASH_COOLDOWN_TICKS: i32 = 55;
+
+/// Vanilla `Camel.POSE_CHANGE_COOLDOWN`: the sit/stand animation window, during
+/// which the pose cannot flip again.
+const POSE_CHANGE_COOLDOWN_TICKS: i64 = 5;
 
 #[entity_behavior(class = "Camel")]
 /// Vanilla `Horse`.
@@ -213,6 +230,75 @@ impl CamelEntity {
         self.entity_data.lock().camel_mut().dash.set(dash);
     }
 
+    /// Vanilla `Camel.isCamelSitting` / `isInPose(Pose.SITTING)`.
+    #[must_use]
+    pub fn is_sitting(&self) -> bool {
+        self.base().pose() == EntityPose::Sitting
+    }
+
+    /// Vanilla `Camel.sitDown`: switches to the sitting pose, stamps the pose
+    /// change tick and stops navigation.
+    pub fn sit_down(&self) {
+        self.set_pose(EntityPose::Sitting);
+        self.stamp_pose_change();
+    }
+
+    /// Vanilla `Camel.standUp`: switches back to standing, stamps the pose change
+    /// tick and resumes navigation.
+    pub fn stand_up(&self) {
+        self.set_pose(EntityPose::Standing);
+        self.stamp_pose_change();
+    }
+
+    /// Writes the current game time into `DATA_LAST_POSE_CHANGE_TICK`.
+    fn stamp_pose_change(&self) {
+        let tick = self.level().map_or(0, |world| world.game_time());
+        self.entity_data
+            .lock()
+            .camel_mut()
+            .last_pose_change_tick
+            .set(tick);
+    }
+
+    /// Vanilla `Camel.tick` sit/stand rule.
+    ///
+    /// A tamed camel with no rider sits down once `SIT_TIMEOUT_TICKS` have passed
+    /// since the last pose change, and a sitting camel with a rider stands up at
+    /// once. The `POSE_CHANGE_COOLDOWN_TICKS` window keeps the animation from
+    /// flipping mid-way.
+    pub fn tick_sit(&self, has_rider: bool, game_time: i64) {
+        let since_pose_change = game_time - self.last_pose_change_tick();
+        if since_pose_change < POSE_CHANGE_COOLDOWN_TICKS {
+            return;
+        }
+
+        if self.is_sitting() {
+            if has_rider {
+                self.stand_up();
+                self.play_pose_sound(true);
+            }
+            return;
+        }
+
+        if self.is_tamed() && !has_rider && since_pose_change > SIT_TIMEOUT_TICKS {
+            self.sit_down();
+            self.play_pose_sound(false);
+        }
+    }
+
+    /// Plays `entity.camel.sit` (`standing_up == false`) or `entity.camel.stand`.
+    fn play_pose_sound(&self, standing_up: bool) {
+        let Some(world) = self.level() else {
+            return;
+        };
+        let sound = if standing_up {
+            &sound_events::ENTITY_CAMEL_STAND
+        } else {
+            &sound_events::ENTITY_CAMEL_SIT
+        };
+        world.play_sound_at(sound, SoundSource::Neutral, self.position(), 1.0, 1.0, None);
+    }
+
     /// Vanilla `Camel.getLastPoseChangeTick` (`DATA_LAST_POSE_CHANGE_TICK`).
     #[must_use]
     pub fn last_pose_change_tick(&self) -> i64 {
@@ -263,6 +349,9 @@ impl Entity for CamelEntity {
     fn base_tick(&self) {
         Mob::base_tick_mob(self);
         self.tick_dash();
+        if let Some(world) = self.level() {
+            self.tick_sit(!self.passengers().is_empty(), world.game_time());
+        }
     }
 
     fn dimensions_for_pose(&self, _pose: EntityPose) -> EntityDimensions {
