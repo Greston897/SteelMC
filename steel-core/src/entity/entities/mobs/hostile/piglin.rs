@@ -15,8 +15,10 @@
 //!   `minecraft:gameplay/piglin_bartering`. Taking damage cancels the barter
 //!   and the ingot is lost, as in vanilla. Picking ingots up off the ground is
 //!   not implemented -- only the "use the ingot on the piglin" path is.
-//!   Anger/neutrality, gold-armor pacification and zombification are still
-//!   missing.
+//!   `mob_interact` already refuses babies, but `PiglinEntity` does not
+//!   implement `AgeableMob`, so Steel piglins are always adults and that
+//!   branch cannot trigger yet. Anger/neutrality, gold-armor pacification and
+//!   zombification are still missing.
 
 use std::iter::empty;
 use std::sync::Weak;
@@ -532,30 +534,6 @@ mod tests {
         assert_eq!(player.inventory.lock().get_selected_item().count(), 5);
     }
 
-    /// Baby piglins take nothing and start nothing -- vanilla `Piglin.mobInteract`
-    /// returns `PASS` for `isBaby()`.
-    #[test]
-    fn baby_piglins_do_not_barter() {
-        init_vanilla_registry();
-        let world_fixture = fresh_test_world("piglin_baby_barter");
-        let world = &world_fixture.world;
-        let player = TestPlayerBuilder::new(Arc::clone(world), "BabyFeeder", 23).build();
-        player
-            .inventory
-            .lock()
-            .set_selected_item(ItemStack::new(&vanilla_items::GOLD_INGOT));
-
-        let piglin = PiglinEntity::new(&vanilla_entities::PIGLIN, 1, DVec3::ZERO, Weak::new());
-        piglin.set_baby(true);
-
-        assert_eq!(
-            Mob::mob_interact(&piglin, player.as_ref(), InteractionHand::MainHand),
-            InteractionResult::Pass
-        );
-        assert!(!piglin.is_bartering());
-        assert_eq!(player.inventory.lock().get_selected_item().count(), 1);
-    }
-
     /// The timer counts down one per server AI tick and stops bartering on its
     /// own; without a level the finished barter simply has nowhere to drop.
     #[test]
@@ -581,7 +559,14 @@ mod tests {
         init_vanilla_registry();
         let world_fixture = fresh_test_world("piglin_barter_hit");
         let world = &world_fixture.world;
-        let piglin = PiglinEntity::new(&vanilla_entities::PIGLIN, 1, DVec3::ZERO, Weak::new());
+        // Damage recording needs the victim's level, so this piglin is attached
+        // to the fixture world instead of a dangling weak handle.
+        let piglin = PiglinEntity::new(
+            &vanilla_entities::PIGLIN,
+            1,
+            DVec3::ZERO,
+            Arc::downgrade(world),
+        );
         piglin.start_bartering(uuid::Uuid::nil());
 
         let source = DamageSource::environment(&vanilla_damage_types::GENERIC);
