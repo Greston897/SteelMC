@@ -257,7 +257,7 @@ fn motion_constants_match_vanilla() {
 fn explosion_power_defaults_to_four_and_caps_at_128() {
     assert!((DEFAULT_EXPLOSION_POWER - 4.0).abs() < f32::EPSILON);
     assert!((MAX_EXPLOSION_POWER - 128.0).abs() < f32::EPSILON);
-    assert!(MAX_EXPLOSION_POWER > DEFAULT_EXPLOSION_POWER);
+    const { assert!(MAX_EXPLOSION_POWER > DEFAULT_EXPLOSION_POWER) };
 }
 
 /// `get_random_short_fuse` is the chain-reaction fuse: one eighth of the

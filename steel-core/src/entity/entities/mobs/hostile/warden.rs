@@ -406,7 +406,7 @@ mod tests {
         assert_eq!(WARDEN_DARKNESS_INTERVAL, 6);
         assert_eq!(WARDEN_DARKNESS_DURATION, 260);
         assert!((WARDEN_DARKNESS_RADIUS - 20.0).abs() < f64::EPSILON);
-        assert!(WARDEN_DARKNESS_DURATION > WARDEN_DARKNESS_INTERVAL);
+        const { assert!(WARDEN_DARKNESS_DURATION > WARDEN_DARKNESS_INTERVAL) };
     }
 
     /// Vanilla `SonicBoom`: 100-tick cooldown, 10 damage, 15 blocks horizontal and
@@ -420,9 +420,12 @@ mod tests {
         assert!((SONIC_BOOM_HORIZONTAL_RANGE - 15.0).abs() < f64::EPSILON);
         assert!((SONIC_BOOM_VERTICAL_RANGE - 20.0).abs() < f64::EPSILON);
         assert!((SONIC_BOOM_MIN_RANGE_SQ - 16.0).abs() < f64::EPSILON);
-        assert!(
-            SONIC_BOOM_MIN_RANGE_SQ < SONIC_BOOM_HORIZONTAL_RANGE * SONIC_BOOM_HORIZONTAL_RANGE
-        );
+        const {
+            assert!(
+                SONIC_BOOM_MIN_RANGE_SQ
+                    < SONIC_BOOM_HORIZONTAL_RANGE * SONIC_BOOM_HORIZONTAL_RANGE
+            )
+        };
     }
 
     /// A fresh warden starts with a 40-tick sonic-boom cooldown -- vanilla's
