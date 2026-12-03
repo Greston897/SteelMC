@@ -86,7 +86,7 @@ MEASURED-STATUS получены по разным правилам, и ни о�
 |---|---|
 | `hostile/elder_guardian.rs` | проклятие «Копание» реализовано: 1200-тиковый интервал, радиус 50, `Mining Fatigue III` на 6000 тиков, событие клиента |
 | `hostile/warden.rs` | призыв через шрикер реализован, но живёт в `block_entity/entities/sculk_catalyst.rs` (`WardenSpawnTracker`, `try_summon_warden`) |
-| `hostile/creaking.rs` | «застывает под взглядом» реализовано в `custom_server_ai_step`; отсутствует только растворение на свету |
+| `hostile/creaking.rs` | «застывает под взглядом» реализовано в `custom_server_ai_step`; рассветное исчезновение делает `creaking_heart.rs` (`server_tick`: при `desired_state != Awake` связанный крикинг умирает `GENERIC_KILL`, как в ванили, где крикинг существует только пока сердце `Awake`) |
 | `hostile/creeper.rs` | молния → заряженный крипер работает (`set_powered`) |
 | `block_entity/entities/beacon.rs` | луч маяка реализован |
 | `hostile/guardian.rs` | лазерный луч реализован (`beam_ticks`, `GUARDIAN_ATTACK_TIME`) |
@@ -103,9 +103,9 @@ MEASURED-STATUS получены по разным правилам, и ни о�
 |---|---|
 | `bosses/ender_dragon/mod.rs:124` | **ПОДТВЕРЖДЕНО** — тега `dragon_immune` нет в сгенерированных данных, список пишется вручную (и в нём не хватало `test_block`/`test_instance_block`; исправлено, теперь список сверяется тестом с `26_3_synced_tags.json`) |
 | `bosses/ender_dragon/mod.rs:1344` | нет part-сущностей: дракон должен быть сам по себе «выбираемым», а не через суб-энтити |
-| `hostile/elder_guardian.rs:7` | **ЧАСТИЧНО** — проклятие «Копание» есть; лазерного луча у elder guardian нет (у обычного `guardian.rs` он есть) |
+| `hostile/elder_guardian.rs:7` | **УСТАРЕЛО** — и проклятие, и лазерный луч есть; луч делит константы с `guardian.rs` (`tick_guardian_beam`, заряд 80 тиков, радиус 16, урон 2.0) |
 | `hostile/warden.rs:4` | **УСТАРЕЛО** — призыв реализован в `sculk_catalyst.rs` |
-| `hostile/creaking.rs:5` | **ЧАСТИЧНО** — «застывает под взглядом» есть, нет растворения на свету |
+| `hostile/creaking.rs:5` | **УСТАРЕЛО** — «застывает под взглядом» есть, а исчезновение на свету делает `creaking_heart.rs::server_tick` (сердце перестаёт быть `Awake` днём → связанный крикинг умирает; спавн с яйца/`/summon` без сердца в ванили и не исчезает) |
 | `hostile/creeper.rs:15` | **УСТАРЕЛО** — заряженный крипер работает (`set_powered`) |
 | `hostile/iron_golem.rs:6` | нет подношения мака, нет трещин-оверлея |
 | `hostile/piglin.rs:12` | **ПОДТВЕРЖДЕНО** — бартера нет (`barter` встречается только в прозе шапки) |
