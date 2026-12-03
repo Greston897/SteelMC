@@ -24,8 +24,8 @@ use steel_registry::sound_event::SoundEventRef;
 use steel_registry::vanilla_entity_data::CaveSpiderEntityData;
 use steel_registry::vanilla_mob_effects::POISON;
 use steel_registry::{sound_events, vanilla_attributes};
-use steel_utils::types::Difficulty;
 use steel_utils::locks::SyncMutex;
+use steel_utils::types::Difficulty;
 use steel_utils::{BlockPos, BlockStateId, DowncastType, DowncastTypeKey};
 
 use crate::entity::ai::goal::{
@@ -128,7 +128,10 @@ impl CaveSpiderEntity {
             Difficulty::Hard => CAVE_SPIDER_POISON_TICKS_HARD,
             _ => CAVE_SPIDER_POISON_TICKS,
         };
-        target.add_mob_effect(MobEffectInstance::simple(POISON, duration, 0));
+        let Some(victim) = target.as_living_entity() else {
+            return;
+        };
+        victim.add_mob_effect(MobEffectInstance::simple(POISON, duration, 0));
     }
 }
 
@@ -338,9 +341,11 @@ mod tests {
     #[test]
     fn poison_bite_uses_normal_duration_and_amplifier() {
         init_vanilla_registry();
-        let fixture = fresh_test_world_with_difficulty("cave_spider_poison_normal", Difficulty::Normal);
+        let fixture =
+            fresh_test_world_with_difficulty("cave_spider_poison_normal", Difficulty::Normal);
         let world = &fixture.world;
-        let spider = CaveSpiderEntity::new(&vanilla_entities::CAVE_SPIDER, 1, DVec3::ZERO, Weak::new());
+        let spider =
+            CaveSpiderEntity::new(&vanilla_entities::CAVE_SPIDER, 1, DVec3::ZERO, Weak::new());
         let victim = CaveSpiderEntity::new(
             &vanilla_entities::CAVE_SPIDER,
             2,
@@ -351,7 +356,11 @@ mod tests {
 
         spider.poison_bite(world, &victim_entity);
 
-        let effects = victim_entity.living_base().active_mob_effects();
+        let effects = victim_entity
+            .as_living_entity()
+            .expect("the victim is a living entity")
+            .living_base()
+            .active_mob_effects();
         assert_eq!(effects.len(), 1, "exactly one effect must be applied");
         assert_eq!(effects[0].effect().key, POISON.key);
         assert_eq!(effects[0].duration(), CAVE_SPIDER_POISON_TICKS);
@@ -370,7 +379,12 @@ mod tests {
             let key = format!("cave_spider_poison_{difficulty:?}");
             let fixture = fresh_test_world_with_difficulty(key.as_str(), difficulty);
             let world = &fixture.world;
-            let spider = CaveSpiderEntity::new(&vanilla_entities::CAVE_SPIDER, 1, DVec3::ZERO, Weak::new());
+            let spider = CaveSpiderEntity::new(
+                &vanilla_entities::CAVE_SPIDER,
+                1,
+                DVec3::ZERO,
+                Weak::new(),
+            );
             let victim = CaveSpiderEntity::new(
                 &vanilla_entities::CAVE_SPIDER,
                 2,
@@ -381,7 +395,11 @@ mod tests {
 
             spider.poison_bite(world, &victim_entity);
 
-            let effects = victim_entity.living_base().active_mob_effects();
+            let effects = victim_entity
+                .as_living_entity()
+                .expect("the victim is a living entity")
+                .living_base()
+                .active_mob_effects();
             match expected {
                 Some(duration) => {
                     assert_eq!(effects.len(), 1, "{difficulty:?} must poison");
