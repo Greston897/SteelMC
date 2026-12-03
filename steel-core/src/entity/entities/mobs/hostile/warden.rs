@@ -422,7 +422,7 @@ mod tests {
         assert!((SONIC_BOOM_MIN_RANGE_SQ - 16.0).abs() < f64::EPSILON);
         const {
             let max = SONIC_BOOM_HORIZONTAL_RANGE * SONIC_BOOM_HORIZONTAL_RANGE;
-            assert!(SONIC_BOOM_MIN_RANGE_SQ < max)
+            assert!(SONIC_BOOM_MIN_RANGE_SQ < max);
         };
     }
 
