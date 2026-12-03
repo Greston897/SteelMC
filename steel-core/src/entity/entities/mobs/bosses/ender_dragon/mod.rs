@@ -1590,6 +1590,10 @@ mod tests {
     use super::phases::ALL_DRAGON_PHASES;
     use super::{DRAGON_IMMUNE_BLOCKS, DragonPhase, EnderDragonEntity};
 
+    /// The synced vanilla tag dump, used as the authoritative `dragon_immune` list.
+    const SYNCED_TAGS: &str =
+        include_str!("../../../../../../test_assets/26_3_synced_tags.json");
+
     fn dragon() -> EnderDragonEntity {
         init_vanilla_registry();
         EnderDragonEntity::new(&vanilla_entities::ENDER_DRAGON, 1, DVec3::ZERO, Weak::new())
@@ -1734,9 +1738,6 @@ mod tests {
     fn dragon_immune_list_matches_the_vanilla_tag() {
         use std::collections::BTreeSet;
 
-        const SYNCED_TAGS: &str = include_str!(
-            "../../../../../../test_assets/26_3_synced_tags.json"
-        );
         let tags: serde_json::Value =
             serde_json::from_str(SYNCED_TAGS).expect("26_3_synced_tags.json must parse");
         let expected: BTreeSet<String> = tags["registries"]["minecraft:block"]
