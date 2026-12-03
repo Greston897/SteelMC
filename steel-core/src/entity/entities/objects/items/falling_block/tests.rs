@@ -185,3 +185,119 @@ fn falling_block_persistence_and_spawn_data_preserve_the_carried_state() {
     assert_eq!(entity.spawn_data(), i32::from(block_state.0));
     assert_eq!(entity.start_pos(), BlockPos::new(1, 72, -3));
 }
+
+/// Vanilla `FallingBlockEntity` defaults: no impact damage until
+/// `setHurtsEntities` is called, gravity 0.04, and the landed-bounce constants
+/// (`0.7` horizontal drag, `-0.5` vertical bounce).
+#[test]
+fn physics_and_damage_defaults_match_vanilla() {
+    assert!((DEFAULT_FALL_DAMAGE_PER_DISTANCE - 0.0).abs() < f32::EPSILON);
+    assert_eq!(DEFAULT_MAX_FALL_DAMAGE, 40);
+    assert!((DEFAULT_GRAVITY - 0.04).abs() < f64::EPSILON);
+    assert!((LANDED_HORIZONTAL_DRAG - 0.7).abs() < f64::EPSILON);
+    assert!((LANDED_VERTICAL_BOUNCE + 0.5).abs() < f64::EPSILON);
+}
+
+/// A falling block is not a valid attack target, never emits movement for
+/// clients, blocks building and cannot be picked: all four are vanilla flag
+/// overrides that a silent flip would change client prediction.
+#[test]
+fn entity_flag_overrides_match_vanilla() {
+    let fixture = falling_test_world("falling_block_flags");
+    let entity = start_falling(
+        &fixture.world,
+        BlockPos::new(8, 64, 8),
+        vanilla_blocks::SAND.default_state(),
+    );
+
+    assert!(entity.blocks_building());
+    assert!(!entity.attackable());
+    assert!(entity.is_pickable());
+    assert_eq!(entity.movement_emission(), EntityMovementEmission::None);
+}
+
+/// `spawn_data` is the carried state id packed into an i32 -- the client uses it
+/// to build the falling-block render entity before the first tick.
+#[test]
+fn spawn_data_packs_the_carried_block_state() {
+    let fixture = falling_test_world("falling_block_spawn_data");
+    let state = vanilla_blocks::GRAVEL.default_state();
+    let entity = start_falling(&fixture.world, BlockPos::new(8, 64, 8), state);
+
+    assert_eq!(entity.spawn_data(), i32::from(state.0));
+    assert_eq!(entity.block_state(), state);
+}
+
+/// Vanilla `FallingBlockEntity.fall` keeps the *unwaterlogged* state and leaves
+/// the world block holding the fluid, so a waterlogged falling block becomes a
+/// dry block plus a water source.
+#[test]
+fn fall_strips_waterlogged_and_leaves_the_fluid_behind() {
+    let fixture = falling_test_world("falling_block_waterlogged");
+    let pos = BlockPos::new(8, 64, 8);
+    let waterlogged = vanilla_blocks::SAND
+        .default_state()
+        .set_value(&BlockStateProperties::WATERLOGGED, true);
+
+    let entity = start_falling(&fixture.world, pos, waterlogged);
+
+    assert_eq!(
+        entity
+            .block_state()
+            .try_get_value(&BlockStateProperties::WATERLOGGED),
+        Some(false),
+        "the carried state must be dry"
+    );
+    assert_eq!(
+        fixture.world.get_block_state(pos).get_block(),
+        &vanilla_blocks::WATER,
+        "the source block must keep the fluid"
+    );
+}
+
+/// Impact damage is opt-in: with the default flag `cause_fall_damage` must not
+/// touch anything, and `set_hurts_entities` must be the only switch that flips it.
+#[test]
+fn impact_damage_is_opt_in() {
+    let fixture = falling_test_world("falling_block_damage_opt_in");
+    let entity = start_falling(
+        &fixture.world,
+        BlockPos::new(8, 64, 8),
+        vanilla_blocks::SAND.default_state(),
+    );
+
+    let source = DamageSource::direct(
+        &vanilla_damage_types::FALLING_BLOCK,
+        Arc::<FallingBlockEntity>::clone(&entity),
+    );
+    assert!(
+        !Arc::clone(&entity).cause_fall_damage(5.0, 1.0, &source),
+        "impact damage must stay off by default"
+    );
+
+    entity.set_hurts_entities(2.0, 40);
+    assert!(
+        !Arc::clone(&entity).cause_fall_damage(5.0, 1.0, &source),
+        "cause_fall_damage reports hurt-but-not-killed as false"
+    );
+}
+
+/// A fall of one block or less deals no damage: vanilla subtracts the first
+/// block from the distance and clamps at zero.
+#[test]
+fn falls_shorter_than_one_block_do_no_damage() {
+    let fixture = falling_test_world("falling_block_short_fall");
+    let entity = start_falling(
+        &fixture.world,
+        BlockPos::new(8, 64, 8),
+        vanilla_blocks::SAND.default_state(),
+    );
+    entity.set_hurts_entities(2.0, 40);
+
+    let source = DamageSource::direct(
+        &vanilla_damage_types::FALLING_BLOCK,
+        Arc::<FallingBlockEntity>::clone(&entity),
+    );
+    assert!(!Arc::clone(&entity).cause_fall_damage(1.0, 1.0, &source));
+    assert!(!Arc::clone(&entity).cause_fall_damage(0.5, 1.0, &source));
+}
