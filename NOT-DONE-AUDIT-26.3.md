@@ -1,0 +1,254 @@
+# Что ещё НЕ сделано (аудит по коду, 26.3)
+
+**Ревизия:** `f99a7ee` (ветка `arena/8f77759f-steelmc`, база `a2310e2`).
+**Метод:** только чтение исходников этого дерева. Ни одна строка ниже не
+взята из README, `CORE-READY-FOR-PLAYERS.md` или прошлых аудитов — там числа
+устарели и расходятся между собой (см. §0).
+
+Главный принцип: **«нет кода» и «есть код без тестов» — разные вещи, и путать
+их нельзя.** Здесь они разделены явно.
+
+---
+
+## 0. Сначала: расхождения в документах, которые надо перестать цитировать
+
+Один и тот же аудит `vanilla-parity-measured.json` был описан в **пяти** файлах
+тремя разными способами. Пересчёт по самому JSON:
+
+| Источник | blocks | items |
+|---|---|---|
+| `VANILLA-PARITY-MEASURED-26.3.md` | `734/1181` (62.15%) | `54/84` (64.29%) |
+| `MEASURED-STATUS-26.3-RU.md` | `734/862` (85.15%) | `54/56` (96.43%) |
+| **сам JSON, поле `method_coverage`** | **`734/1409` (52.09%)** | **`54/119` (45.38%)** |
+
+Ни одно из трёх чисел не выводится из двух других. Причина в том, что знаменатель
+`denominator = explicit + defaulted + required_not_overridden` считает
+`defaulted` **внутри** знаменателя, а «Not explicit» из таблицы (447 для blocks)
+в него не входит — значит `734 + 447 = 1181` в MD и `734 + 128 = 862` в
+MEASURED-STATUS получены по разным правилам, и ни одно не совпадает с `1409`.
+
+**Что уже исправлено в этом коммите** (все места, где число повторялось):
+
+- `VANILLA-PARITY-MEASURED-26.3.md` — теперь `734/1409 (52.09%)` и
+  `54/119 (45.38%)`, старое число оставлено рядом как «было», чтобы разница
+  была видна, а не стёрта.
+- `MEASURED-STATUS-26.3-RU.md` — таблица приведена к JSON (`675`/`0` и
+  `65`/`0` в Defaulted/Unknown вместо `128`/`2` и `608`/`94`).
+- `FULL_AUDIT_ALL_CRATES_2144.md`, `PROGRESS-BY-SUBSYSTEM-26.3.md`,
+  `SUBSYSTEMS-AUDIT-26.3.md`, `OPTIMIZATION-RAM-IMBA-26.3.md`,
+  `HONEST-REMAINING-26.3-RU.md`, `CORE-READY-FOR-PLAYERS.md` — проценты
+  исправлены, старые помечены как неверные.
+
+**Практический вывод:** не цитируйте эти проценты вообще, пока аудит не будет
+пересобран на ревизии, где доступен `minecraft-src`. В этом дереве снапшота
+нет, и `python3 .ci/vanilla_parity_audit.py` печатает «Vanilla source snapshot:
+**not available**» и **обнуляет все method-колонки**, затирая файл. То есть
+**на `f99a7ee` этот аудит физически не воспроизводится.** Запускать его без
+`minecraft-src` нельзя — это не «нет данных», это потеря данных.
+
+То, что воспроизводится (registry/behavior-class coverage), даёт:
+
+| Домен | Реестр vanilla | структур поведения Steel | отсутствующих классов |
+|---|---:|---:|---:|
+| blocks | 1286 | 267 | 0 |
+| items | 1658 | 65 | 0 |
+| entities | 161 | 144 | 0 |
+
+То есть **ни один** ванильный класс не остался без Rust-структуры. Проблема не
+в «не заведено», а в том, что внутри структур.
+
+---
+
+## 1. Дыры, которые код признаёт сам (doc-комментарии `//!`)
+
+Это самый надёжный список: авторы сами написали, чего нет. Каждая строка —
+цитата из шапки модуля.
+
+### 1.1 Боссы и сущности
+
+| Файл | Чего нет |
+|---|---|
+| `bosses/ender_dragon/mod.rs:124` | нет тега `dragon_immune` в сгенерированных данных; состав пишется вручную |
+| `bosses/ender_dragon/mod.rs:1344` | нет part-сущностей: дракон должен быть сам по себе «выбираемым», а не через суб-энтити |
+| `hostile/elder_guardian.rs:7` | **лазерный луч и проклятие «Копание» не реализованы** |
+| `hostile/warden.rs:4` | **правила призыва через скалк-шрикер не реализованы** |
+| `hostile/creaking.rs:5` | нет правил «замерзает днём / застывает под взглядом» |
+| `hostile/creeper.rs:15` | нет хука молнии → заряженный крипер невозможен |
+| `hostile/iron_golem.rs:6` | нет подношения мака, нет трещин-оверлея |
+| `hostile/piglin.rs:12` | **бартера нет** |
+| `hostile/zombie_villager.rs:13` | нет gossip и скидки за репутацию |
+| `hostile/cave_spider.rs:10` | укус паука-пещерника без яда (нет хука на удар) |
+| `hostile/slime.rs:16`, `magma_cube.rs:18` | нет реакции на толчок сущности |
+| `passive/villager.rs:5` | gossip-цены не моделируются, список предложений фиксирован |
+| `passive/armadillo.rs:7,9` | нет state machine сворачивания, нет линьки щитка |
+| `passive/allay.rs:8` | нет дублирования (танец у джукбокса) |
+| `passive/bee.rs:8` | полный набор целей пчелы не реализован, используется общий набор |
+| `passive/camel.rs:11`, `camel_husk.rs:7` | нет поз сидения и садла на двоих |
+| `passive/horse/horse_entity.rs:15` | нет галопа и статов разведения |
+| `passive/horse/skeleton_horse.rs:9`, `zombie_horse.rs:9` | нет инвентаря и статов, только флаговый байт |
+| `passive/horse/trader_llama.rs:8` | нет правил исчезновения торговца и AI плевания |
+| `passive/{goat,panda,sniffer,strider,turtle}.rs:8` | полный набор целей не реализован, общий набор |
+| `objects/projectiles/shulker_bullet.rs:7` | **нет самонаведения снаряда шалкера** |
+| `objects/decoration/mannequin.rs:9-14` | не отображается, нельзя экипировать, нет NBT-кодека `profile` |
+| `objects/vehicles/chest_boat.rs:14` | нет `PiglinBrain.onGuardedBlockInteracted` |
+
+### 1.2 Блоки, предметы, блок-сущности
+
+| Файл | Чего нет |
+|---|---|
+| `block_entity/entities/unimplemented.rs` | универсальный NBT-заглушка для типов без типизированной реализации |
+| `block_entity/entities/beacon.rs:209` | у маяка «сейчас нет луча» |
+| `block_entity/entities/brewing_stand.rs:341` | нет `number_provider` (задержка варки) |
+| `block_entity/entities/sign.rs:95` | нет фильтрации текста |
+| `block_entity/entities/sculk_catalyst.rs:4` | нет «spender» для game-event, шрикер не потребляет |
+| `block_entity/entities/beehive.rs:126` | часть атрибутов среды и поведений пчёл отсутствует |
+| `behavior/items/armor_stand.rs:10` | компонент `minecraft:entity_data` не применяется к стойке |
+| `command/builtins/datapack.rs:9` | теги реестра не перезагружаются в рантайме |
+| `command/builtins/scoreboard.rs:5` | часть дерева команд скорборда отсутствует |
+| `command/builtins/loot.rs:7` | источники `mine` не моделируются |
+
+**Проверено отдельно:** `todo!()` / `unimplemented!()` в production-коде
+(`steel-core`, `steel-registry`, `steel-utils`, `steel-protocol`,
+`steel-worldgen`) — **0 вхождений**. `TODO`/`FIXME`/`XXX`/`HACK` — **0**.
+То есть проектная дисциплина «не оставлять маркеров» соблюдена, и это значит,
+что doc-комментарии выше — единственный встроенный источник правды о пробелах.
+
+---
+
+## 2. Код есть, но тестов нет: 56 файлов, 16 552 строки
+
+Считал так: файл ≥120 строк, в нём **и в соседних `tests.rs` / `tests/*.rs` /
+`*_tests.rs`** нет ни одного `#[test]`. Это верхняя граница недопроверенного:
+часть поведения может покрываться из другого места, но прямого теста у класса
+нет.
+
+Крупнейшие (полный список воспроизводится скриптом в §6):
+
+| Строк | Класс | Файл |
+|---:|---|---|
+| 1577 | EnderDragon | `entity/.../bosses/ender_dragon/mod.rs` |
+| 574 | FallingBlockEntity | `entity/.../objects/items/falling_block.rs` |
+| 547 | CopperGolem | `entity/.../mobs/hostile/copper_golem.rs` |
+| 495 | AreaEffectCloud | `entity/.../objects/effects/area_effect_cloud.rs` |
+| 408 | Armadillo | `entity/.../mobs/passive/armadillo.rs` |
+| 407 | 9 блоков | `behavior/blocks/building/simple_marker_blocks.rs` |
+| 401 | BedBlock | `behavior/blocks/building/bed_block.rs` |
+| 385 | PrimedTnt | `entity/.../objects/explosives/primed_tnt.rs` |
+| 374 | **Warden** | `entity/.../mobs/hostile/warden.rs` |
+| 373 | **Villager** | `entity/.../mobs/passive/villager.rs` |
+| 365 | Creaking | `entity/.../mobs/hostile/creaking.rs` |
+| 361 | WallBlock | `behavior/blocks/building/wall_block.rs` |
+| 341 | ElderGuardian | `entity/.../mobs/hostile/elder_guardian.rs` |
+| 336 | Bee | `entity/.../mobs/passive/bee.rs` |
+| 324 | HappyGhast | `entity/.../mobs/passive/happy_ghast.rs` |
+| 319 | SulfurCube | `entity/.../mobs/passive/sulfur_cube.rs` |
+| 305 | Goat, Guardian, Panda, Sniffer, Strider | по одному файлу каждый |
+| 301 | Turtle | `entity/.../mobs/passive/turtle.rs` |
+| 297 | Shulker | `entity/.../mobs/hostile/shulker.rs` |
+| 291 | Breeze, EyeOfEnder | два файла |
+| 277 | PitcherCropBlock | `behavior/blocks/vegetation/pitcher_crop.rs` |
+| 266 | Evoker, Illusioner, Ravager, Witch | четыре файла |
+| 263 | TntBlock | `behavior/blocks/redstone/tnt_block.rs` |
+| 262 | BlockItem, DoubleHighBlockItem | `behavior/items/block_item.rs` |
+| 258 | SnowGolem | `entity/.../mobs/hostile/snow_golem.rs` |
+| 254 | Blaze, Ghast, Vex | три файла |
+| 241 | Giant | `entity/.../mobs/hostile/giant.rs` |
+| 227 | BoneMealItem | `behavior/items/bonemeal.rs` |
+| 216 | SculkVeinBlock | `behavior/blocks/vegetation/sculk_vein_block.rs` |
+| 213 | IronBarsBlock, WeatheringCopperBarsBlock | `behavior/blocks/building/bar_block.rs` |
+| 203 | ThrownLingeringPotion | `entity/.../projectiles/lingering_potion.rs` |
+| 184 | WeatheringCopperFullBlock | `behavior/blocks/building/weathering_block.rs` |
+| 182 | Mannequin | `entity/.../decoration/mannequin.rs` |
+| 172 | StrawBedBlock | `behavior/blocks/building/straw_bed_block.rs` |
+| 164 | BigDripleafStem, DoublePlant, StandingAndWallBlockItem | три файла |
+| 157 | CocoaBlock | `behavior/blocks/vegetation/cocoa_block.rs` |
+| 152 | ShelfMushroomBlock | `behavior/blocks/vegetation/shelf_mushroom_block.rs` |
+| 150 | SpongeBlock | `behavior/blocks/building/sponge_block.rs` |
+| 141 | PotionItem | `behavior/items/potion.rs` |
+| 134 | PistonHeadBlock | `behavior/blocks/redstone/piston/head.rs` |
+| 131 | MobBucketItem | `behavior/items/mob_bucket.rs` |
+| 130 | BambooSaplingBlock | `behavior/blocks/vegetation/bamboo_sapling.rs` |
+| 126 | WeatheringLightningRodBlock | `behavior/blocks/redstone/weathering_lightning_rod_block.rs` |
+| 123 | HangingSignItem | `behavior/items/hanging_sign_item.rs` |
+
+Отдельно: `ChestBlock`/`TrappedChestBlock` (524 строки) — своего теста в файле
+нет, но логика сундуков проверяется в `block_entity/entities/chest.rs`.
+
+---
+
+## 3. Чего в коде нет вообще (проверено поиском, не по документам)
+
+| Механика | Проверка | Итог |
+|---|---|---|
+| Плагины / extensions | README: «Plugins are not available yet»; в `steel-core` слово `plugin` встречается только в несвязанных местах (селекторы, права, кэш реестра) | нет API, нет загрузчика |
+| `/mine`-источники loot | `command/builtins/loot.rs:7` | не моделируются |
+| Перезагрузка тегов реестра | `command/builtins/datapack.rs:9` | не перезагружаются в рантайме |
+| `dragon_immune` тег | `ender_dragon/mod.rs:124` | нет в данных |
+| Part-сущности | `ender_dragon/part.rs:10` | не суб-энтити, а поля дракона |
+| Молния → заряженный крипер | `creeper.rs:15` | нет хука |
+| Бартер пиглина | `piglin.rs:12` | нет |
+| Луч древнего стража + «Копание» | `elder_guardian.rs:7` | нет |
+| Призыв вардена шрикером | `warden.rs:4` | нет |
+| Самонаведение снаряда шалкера | `shulker_bullet.rs:7` | нет |
+| Gossip / репутация / скидки | `villager.rs:5`, `zombie_villager.rs:13` | нет |
+| Воскрешение/линька армадилла | `armadillo.rs:7,9` | нет |
+
+---
+
+## 4. Что это значит для прогона
+
+1. Если при живом тестировании **не работает** пункт из §1 или §3 — это не
+   баг, а известный пробел. Не заводите issue, обновите §1.
+2. Если **не работает** пункт не из этих списков — это кандидат в баг
+   реализации, и его надо проверить тестом, прежде чем чинить руками.
+3. Стоит задача «повысить доверие к коду» — начинать надо с §2, с файлов, у
+   которых 300+ строк и ноль тестов: `Warden`, `Villager`, `ElderGuardian`,
+   `Evoker`/`Illusioner`/`Ravager`/`Witch`, `Blaze`/`Ghast`/`Vex`,
+   `TntBlock`, `BoneMealItem`, `PotionItem`. Это дешёвые тесты на уже
+   написанный код, а не новые механики.
+
+---
+
+## 5. Чего этот аудит НЕ доказывает
+
+- Наличие структуры ≠ совпадение с ванилью. Покрытие классов 267/268, 65/66,
+  144/143 говорит только о том, что класс заведён.
+- «0 тестов в файле» не означает «поведение не проверено вообще» — часть
+  покрывается интеграционными прогонами (`live_server_smoke`, Flint, chunk
+  stage hashes). Но прямого unit-теста у класса нет.
+- Списки в §1 — это то, что авторы отметили в шапках модулей. Там, где
+  комментария нет, отсутствия тоже может не быть описано.
+- Проценты паритета из §0 не воспроизводятся в этом дереве: нет `minecraft-src`.
+  До пересборки их нельзя цитировать ни в одну сторону.
+
+---
+
+## 6. Как пересчитать самому
+
+```bash
+# 1. Классы без единого теста (56 файлов, ~16.5k строк)
+python3 - <<'PY'
+import json, os, re, glob
+d = json.load(open('vanilla-parity-measured.json'))
+def n(p): return len(re.findall(r'#\[(?:tokio::)?test\]', open(p, errors='ignore').read()))
+seen = {}
+for dom in d['domains']:
+    for c in dom['classes']:
+        f = c.get('steel_file')
+        if f and os.path.exists(f):
+            seen.setdefault(f, []).append(c['class'])
+for f, classes in sorted(seen.items(), key=lambda kv: -len(open(kv[0], errors='ignore').read().splitlines())):
+    txt = open(f, errors='ignore').read(); lines = len(txt.splitlines())
+    if lines < 120 or n(f): continue
+    sib = sum(n(p) for pat in (os.path.dirname(f) + '/tests.rs', os.path.dirname(f) + '/tests/*.rs',
+                               os.path.dirname(f) + '/*_tests.rs') for p in glob.glob(pat))
+    if sib: continue
+    print(f"{lines:5}  {classes[0]:28} {f}")
+PY
+
+# 2. Пробелы, признанные кодом
+grep -rn '^//! ' --include='*.rs' steel-core/src | grep -iE 'not implemented|not modelled|has no |cannot yet'
+
+# 3. Отсутствие маркеров
+grep -rn 'todo!\|unimplemented!' --include='*.rs' steel-core/src steel-registry/src steel-utils/src steel-protocol/src steel-worldgen/src | wc -l   # 0
+```

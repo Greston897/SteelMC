@@ -37,8 +37,10 @@
 | Предметы | 1658 | 66 | 65 | 0 | 54 | 2 | 94 | 7 |
 | Сущности | 161 | 143 | 144 | 0 | 273 | 0 | 2429 | 28 |
 
-- **Блоки**: 734/862 отображённых server-relevant методов ванилы переопределены явно (85.15%); 128 используют дефолт тела трейта.
-- **Предметы**: 54/56 отображённых методов переопределены явно (96.43%); 2 используют дефолт.
+- **Блоки**: 734/1409 отображённых server-relevant методов ванилы переопределены явно (**52.09%**); 675 используют дефолт тела трейта.
+  ⚠️ Стоявшее здесь `734/862 (85.15%)` неверно: тул считает знаменатель как `explicit + defaulted + required_not_overridden` = 1409. Разбор — `NOT-DONE-AUDIT-26.3.md` §0.
+- **Предметы**: 54/119 отображённых методов переопределены явно (**45.38%**); 65 используют дефолт.
+  ⚠️ Стоявшее здесь `54/56 (96.43%)` неверно: знаменатель тула 119. Разбор — `NOT-DONE-AUDIT-26.3.md` §0.
 - **Сущности**: 273 явных метода; 2429 не имеют имени в маппинге; 28 клиент-only.
 - `explicit` = наличие кода, не доказательство корректности поведения.
 
@@ -74,7 +76,7 @@
 ## Подсистема: Предметы (items)
 
 ### Реализовано
-65 из 66 ванильных классов предметов имеют行为-структуры. 54/56 методов переопределены явно (96.43%).
+65 из 66 ванильных классов предметов имеют行为-структуры. 54/119 методов переопределены явно (45.38%); см. поправку выше.
 
 Реализовано: `block_item`, `bow`, `crossbow`, `trident`, `mace`, `shield`, `fishing_rod`, `flint_and_steel`, `bucket`, `potion`, `throwable_potion`, `tipped_arrow`, `firework_rocket`, `ender_pearl`, `ender_eye`, `egg`, `snowball`, `splash_potion`, `lingering_potion`, `honeycomb`, `ink_sac`, `dye`, `bonemeal`, `brush`, `bundle`, `book_and_quill`, `writable_book`, `written_book`, `map`, `filled_map`, `empty_map`, `compass`, `spyglass`, `name_tag`, `spawn_egg`, `lead`, `shears`, `food_on_a_stick`, `experience_bottle`, `disc_fragment`, `music_disc`, `player_head`, `smithing_template`, `netherite_upgrade_template`, `armor_trim_template`, `orbitals` и др.
 

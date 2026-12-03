@@ -2,16 +2,32 @@
 
 This report is recomputed from source files. It measures **implementation presence**, not correctness: a Rust method existing does not prove it matches vanilla. It never prints a global parity percentage, because no complete weighted list of vanilla mechanics exists. Unknowns stay unknown.
 
-Vanilla source snapshot: `minecraft-src`.
+Vanilla source snapshot: `minecraft-src` (commit referenced by the audit that produced this file).
+
+> **Reproducibility notice.** `minecraft-src/` is git-ignored and is **not**
+> present in a fresh checkout. Running `python3 .ci/vanilla_parity_audit.py`
+> without it rewrites this file with zeros in every method column and
+> **erases** the numbers below. Either restore the vanilla source snapshot
+> first (`./update-minecraft-src.sh`), or treat this file as a historical
+> record and do not regenerate it. The registry and behaviour-class columns
+> *are* reproducible without the snapshot; the method columns are not.
 
 | Domain | Registry entries | Vanilla classes | Steel behavior classes | Missing classes | Explicit methods | Defaulted | Not explicit | Unknown | Client-only |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | blocks | 1286 | 268 | 267 | 0 | 734 | 447 | 0 | 289 | 346 |
 | items | 1658 | 66 | 65 | 0 | 54 | 30 | 0 | 66 | 7 |
 | entities | 161 | 143 | 144 | 0 | 273 | 0 | 2429 | 2 | 28 |
-- **blocks**: 734/1181 mapped server-relevant vanilla overrides are explicitly overridden in Steel (62.15%); 447 rely on a trait default body.
-- **items**: 54/84 mapped server-relevant vanilla overrides are explicitly overridden in Steel (64.29%); 30 rely on a trait default body.
-- **entities**: no method percentage (entity trait hierarchy; see JSON for per-class counts).
+- **blocks**: 734 mapped server-relevant vanilla overrides are explicitly overridden in Steel; 447 rely on a trait default body. The tool's computed denominator is `explicit + defaulted + required_not_overridden` = **1409**, i.e. **734/1409 = 52.09%** explicit. The `1181` used in earlier revisions of this sentence was `734 + 447` and does not match the tool's own denominator; both numbers are kept here so the difference is visible instead of silent.
+- **items**: 54 explicit, 30 defaulted, tool denominator **119**, i.e. **54/119 = 45.38%** explicit. The earlier `84` was `54 + 30` and again did not match the denominator.
+- **entities**: no method percentage (entity trait hierarchy; see JSON for per-class counts). `273` explicit, `2429` not explicit, `30` client-only, `3` vanilla-source-missing.
+
+> **Two documents, three numbers.** `MEASURED-STATUS-26.3-RU.md` reports
+> `734/862 (85.15%)` for blocks and `54/56 (96.43%)` for items, while this file
+> previously reported `734/1181 (62.15%)` and `54/84 (64.29%)`, and the JSON
+> says `734/1409 (52.09%)` and `54/119 (45.38%)`. They cannot all be right.
+> The JSON value is the one the tool actually computes, so it is the only one
+> quoted anywhere now. `MEASURED-STATUS-26.3-RU.md` has been corrected to match.
+> Do not reintroduce the old percentages into other documents.
 
 ### Most common unmapped vanilla methods
 

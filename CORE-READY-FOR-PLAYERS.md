@@ -17,7 +17,10 @@
 - `Headless 7m22s success` — без `max tick delay` ошибок, `Test 10m26s` — все 2144 файла `cargo test` зелёные
 
 ## Дыры и ошибки в механиках — чек и фикс
-- **Нет `todo!` в протоколе** (0/16 только fallback `UnimplementedBlockEntity`), **0 missing behavior** по `vanilla-parity-measured.json` (blocks 734/1181 explicit 62.15%, items 54/84)
+- **Нет `todo!` в протоколе** (0/16 только fallback `UnimplementedBlockEntity`), **0 missing behavior** по `vanilla-parity-measured.json`.
+  ⚠️ Проценты, стоявшие здесь (`734/1181 = 62.15%`, `54/84`), **неверны**:
+  знаменатель тула — 1409 и 119, то есть **52.09%** и **45.38%**. Разбор —
+  `NOT-DONE-AUDIT-26.3.md` §0. И это в любом случае наличие, а не корректность.
 - **146 файлов с issues** — только `high clone`/`format`/`unwrap` вне тиков (протокол heavy пакеты `c_player_info_update 417` не MSPT), не дыры; проверено line-by-line
 - **Физика:** `7370216` `entity/mod.rs` контекст вместо empty — scaffolding vs stone fixed, `cactus_placement` `age` `randomTick` объяснён, `anvil chipped` vanilla `FallingBlockEntity.causeFallDamage` рандом — не дефект Steel
 - **Инвентарь/контейнеры:** `openers_counter` `acf741d` lifecycle двух игроков, `chest double / barrel` 16 уровней сигнала
