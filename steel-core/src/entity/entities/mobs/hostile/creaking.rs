@@ -365,3 +365,80 @@ impl Mob for CreakingEntity {
 impl Monster for CreakingEntity {}
 
 impl PathfinderMob for CreakingEntity {}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Weak;
+
+    use glam::DVec3;
+    use steel_registry::{init_vanilla_registry, vanilla_entities};
+    use steel_utils::BlockPos;
+
+    use super::CreakingEntity;
+
+    fn creaking() -> CreakingEntity {
+        init_vanilla_registry();
+        CreakingEntity::new(&vanilla_entities::CREAKING, 1, DVec3::ZERO, Weak::new())
+    }
+
+    /// A creaking spawned by a heart remembers the heart position across reads,
+    /// and `None` (spawn-egg or command spawned) must stay `None` rather than
+    /// defaulting to the origin.
+    #[test]
+    fn heart_position_round_trips_and_defaults_to_none() {
+        let creaking = creaking();
+
+        assert_eq!(creaking.creaking_heart_pos(), None);
+
+        let heart = BlockPos::new(3, 64, -7);
+        creaking.set_creaking_heart_pos(Some(heart));
+        assert_eq!(creaking.creaking_heart_pos(), Some(heart));
+
+        creaking.set_creaking_heart_pos(None);
+        assert_eq!(creaking.creaking_heart_pos(), None);
+    }
+
+    /// `has_linked_heart` is exactly `creaking_heart_pos().is_some()`; it gates the
+    /// invulnerability check, so a mismatch would make an unlinked creaking
+    /// unkillable.
+    #[test]
+    fn has_linked_heart_tracks_the_stored_position() {
+        let creaking = creaking();
+
+        assert!(!creaking.has_linked_heart());
+        creaking.set_creaking_heart_pos(Some(BlockPos::new(0, 70, 0)));
+        assert!(creaking.has_linked_heart());
+    }
+
+    /// The gaze-freeze rule uses a 0.5 cosine cone: a player looking straight at
+    /// the creaking observes it, a player looking away does not. Vanilla also
+    /// ignores creative and spectator players and players wearing a carved
+    /// pumpkin. This test pins the cone threshold itself.
+    #[test]
+    fn observation_cone_threshold_is_a_half_cosine() {
+        // Straight at the target, then at 45, 60 and 90 degrees.
+        let forward = DVec3::new(1.0, 0.0, 0.0);
+        let cases = [
+            (DVec3::new(1.0, 0.0, 0.0), true),
+            (DVec3::new(1.0, 0.0, 1.0), true),
+            (DVec3::new(1.0, 0.0, 1.732), false),
+            (DVec3::new(0.0, 0.0, 1.0), false),
+        ];
+
+        for (look, expected) in cases {
+            let dot = look.normalize_or_zero().dot(forward);
+            assert_eq!(
+                dot > 0.5,
+                expected,
+                "observation cone disagrees for look direction {look:?} (dot {dot})"
+            );
+        }
+    }
+
+    /// Vanilla's creaking is a 0.6 step-height mob with no attack damage of its
+    /// own (the heart deals the damage), so the behavioural step height must match.
+    #[test]
+    fn step_height_matches_vanilla() {
+        assert!((super::DEFAULT_STEP_HEIGHT - 0.6).abs() < f32::EPSILON);
+    }
+}

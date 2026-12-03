@@ -425,19 +425,21 @@ mod tests {
         );
     }
 
-    /// A fresh warden has its cooldown at zero (the first beam may fire at once)
-    /// and its darkness counter at zero, so the first pulse lands 6 ticks in.
+    /// A fresh warden starts with a 40-tick sonic-boom cooldown -- vanilla's
+    /// `SonicBoom` `nextUseTick` is set on spawn, so the first beam cannot fire
+    /// on the very first tick -- and a zero darkness counter, so the first pulse
+    /// lands 6 ticks in.
     #[test]
-    fn fresh_warden_starts_with_its_counters_at_zero() {
+    fn fresh_warden_starts_with_its_counters_set() {
         let warden = warden();
 
-        assert_eq!(*warden.sonic_boom_cooldown.lock(), 0);
+        assert_eq!(*warden.sonic_boom_cooldown.lock(), 40);
         assert_eq!(*warden.darkness_pulse_ticks.lock(), 0);
     }
 
     /// `custom_server_ai_step` is the only place that advances the darkness
-    /// counter. With no world the step must be a no-op rather than a panic, and
-    /// it must not tick the counter -- the counter only moves once a world exists.
+    /// counter. With no world it returns before touching either counter, so a
+    /// warden in an unloaded chunk neither pulses darkness nor burns its cooldown.
     #[test]
     fn ai_step_without_a_world_is_a_no_op() {
         use crate::entity::Mob as _;
@@ -447,7 +449,7 @@ mod tests {
         warden.custom_server_ai_step();
         warden.custom_server_ai_step();
 
-        assert_eq!(*warden.sonic_boom_cooldown.lock(), 0);
+        assert_eq!(*warden.sonic_boom_cooldown.lock(), 40);
         assert_eq!(*warden.darkness_pulse_ticks.lock(), 0);
     }
 
