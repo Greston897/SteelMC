@@ -400,7 +400,7 @@ mod tests {
 
     use super::{
         CURSE_AMPLIFIER, CURSE_DURATION_TICKS, CURSE_INTERVAL_TICKS, CURSE_RADIUS,
-        ElderGuardianEntity,
+        ElderGuardianEntity, guardian,
     };
 
     fn guardian() -> ElderGuardianEntity {
