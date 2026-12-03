@@ -26,6 +26,8 @@
 
 pub mod block;
 pub mod blocks;
+#[cfg(test)]
+mod inventory_tests;
 mod consume_effect;
 mod context;
 pub mod fluid;
