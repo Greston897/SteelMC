@@ -13,7 +13,6 @@
 
 use std::collections::BTreeMap;
 
-use steel_registry::RegistryExt;
 use steel_registry::blocks::BlockRef;
 use steel_registry::{REGISTRY, vanilla_blocks};
 
@@ -170,11 +169,11 @@ fn behavior_dispatch_is_per_block_not_per_state() {
     init_behaviors();
 
     for block in [
-        vanilla_blocks::CHEST,
-        vanilla_blocks::OAK_STAIRS,
-        vanilla_blocks::OAK_FENCE,
-        vanilla_blocks::WHEAT,
-        vanilla_blocks::PISTON,
+        &vanilla_blocks::CHEST,
+        &vanilla_blocks::OAK_STAIRS,
+        &vanilla_blocks::OAK_FENCE,
+        &vanilla_blocks::WHEAT,
+        &vanilla_blocks::PISTON,
     ] {
         let default = block.default_state();
         let behavior = BLOCK_BEHAVIORS.get_behavior_for_state(default);
@@ -215,36 +214,36 @@ fn capability_traits_are_reported_for_vanilla_blocks() {
     };
 
     // Vanilla: sand, gravel, concrete powder and anvils fall.
-    assert!(fallable(vanilla_blocks::SAND), "sand must be fallable");
-    assert!(fallable(vanilla_blocks::GRAVEL), "gravel must be fallable");
+    assert!(fallable(&vanilla_blocks::SAND), "sand must be fallable");
+    assert!(fallable(&vanilla_blocks::GRAVEL), "gravel must be fallable");
     assert!(
-        fallable(vanilla_blocks::RED_CONCRETE_POWDER),
+        fallable(&vanilla_blocks::RED_CONCRETE_POWDER),
         "concrete powder must be fallable"
     );
     assert!(
-        !fallable(vanilla_blocks::STONE),
+        !fallable(&vanilla_blocks::STONE),
         "stone must not be fallable"
     );
 
     // Rails.
-    assert!(rail(vanilla_blocks::RAIL), "rail must report as a rail");
+    assert!(rail(&vanilla_blocks::RAIL), "rail must report as a rail");
     assert!(
-        rail(vanilla_blocks::POWERED_RAIL),
+        rail(&vanilla_blocks::POWERED_RAIL),
         "powered rail must report as a rail"
     );
-    assert!(!rail(vanilla_blocks::STONE), "stone is not a rail");
+    assert!(!rail(&vanilla_blocks::STONE), "stone is not a rail");
 
     // Bonemeal targets.
     assert!(
-        bonemealable(vanilla_blocks::WHEAT),
+        bonemealable(&vanilla_blocks::WHEAT),
         "wheat must accept bonemeal"
     );
     assert!(
-        bonemealable(vanilla_blocks::OAK_SAPLING),
+        bonemealable(&vanilla_blocks::OAK_SAPLING),
         "saplings must accept bonemeal"
     );
     assert!(
-        !bonemealable(vanilla_blocks::STONE),
+        !bonemealable(&vanilla_blocks::STONE),
         "stone must not accept bonemeal"
     );
 }
@@ -256,14 +255,14 @@ fn capability_traits_are_reported_for_vanilla_blocks() {
 fn structural_predicates_match_vanilla() {
     init_behaviors();
 
-    let bed = BLOCK_BEHAVIORS.get_behavior(vanilla_blocks::RED_BED);
+    let bed = BLOCK_BEHAVIORS.get_behavior(&vanilla_blocks::RED_BED);
     assert!(bed.is_bed(), "red bed must report as a bed");
     assert!(
-        !BLOCK_BEHAVIORS.get_behavior(vanilla_blocks::STONE).is_bed(),
+        !BLOCK_BEHAVIORS.get_behavior(&vanilla_blocks::STONE).is_bed(),
         "stone must not report as a bed"
     );
 
-    for diode in [vanilla_blocks::REPEATER, vanilla_blocks::COMPARATOR] {
+    for diode in [&vanilla_blocks::REPEATER, &vanilla_blocks::COMPARATOR] {
         assert!(
             BLOCK_BEHAVIORS.get_behavior(diode).is_diode(),
             "{} must report as a diode",
@@ -271,7 +270,7 @@ fn structural_predicates_match_vanilla() {
         );
     }
     assert!(
-        !BLOCK_BEHAVIORS.get_behavior(vanilla_blocks::STONE).is_diode(),
+        !BLOCK_BEHAVIORS.get_behavior(&vanilla_blocks::STONE).is_diode(),
         "stone must not report as a diode"
     );
 }
