@@ -28,6 +28,7 @@ pub mod block;
 pub mod blocks;
 #[cfg(test)]
 mod coverage_inventory_tests;
+#[cfg(test)]
 mod inventory_tests;
 
 mod consume_effect;

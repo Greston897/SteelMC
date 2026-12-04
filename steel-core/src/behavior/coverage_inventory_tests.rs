@@ -15,8 +15,11 @@
 //! vanilla mechanic has no code path here at all". Partial work is reported as
 //! `Partial` with the missing half named in the note.
 
-use crate::behavior::{BLOCK_BEHAVIORS, ITEM_BEHAVIORS, init_behaviors};
+use std::path::Path;
+
 use steel_registry::REGISTRY;
+
+use crate::behavior::{BLOCK_BEHAVIORS, ITEM_BEHAVIORS, init_behaviors};
 
 /// How complete a vanilla mechanic is in Steel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,7 +137,6 @@ pub(crate) const COVERAGE: &[Entry] = &[
         status: Status::Missing,
         note: "gold armour never pacifies a piglin and piglins never zombify",
     },
-
     // ---- blocks ----
     Entry {
         name: "Bed pair removal",
@@ -172,7 +174,6 @@ pub(crate) const COVERAGE: &[Entry] = &[
         status: Status::Implemented,
         note: "front/back slots, waxing, colour and glow; server-side text filtering is missing",
     },
-
     // ---- block entities ----
     Entry {
         name: "Beacon beam",
@@ -198,7 +199,6 @@ pub(crate) const COVERAGE: &[Entry] = &[
         status: Status::Partial,
         note: "bees leave and enter, but part of the ambient attributes are not modelled",
     },
-
     // ---- items ----
     Entry {
         name: "Mob buckets",
@@ -218,7 +218,6 @@ pub(crate) const COVERAGE: &[Entry] = &[
         status: Status::Implemented,
         note: "custom name, custom data and entity data applied after the default pose",
     },
-
     // ---- commands / data ----
     Entry {
         name: "Loot give",
@@ -351,7 +350,7 @@ fn ledger_statuses_are_complete() {
 /// cannot leave the audit pointing at nothing.
 #[test]
 fn ledger_locations_exist_on_disk() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     for entry in COVERAGE {
         let path = root.join(entry.location);
         assert!(
