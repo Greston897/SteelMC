@@ -15,7 +15,7 @@ use steel_registry::item_stack::ItemStack;
 use steel_registry::{sound_events, vanilla_entities};
 
 use crate::entity::conversion::{AfterConversion, ConversionParams, ConversionType, convert_to};
-use crate::entity::{Entity, LivingEntity, Mob, SharedEntity};
+use crate::entity::{LivingEntity, Mob, SharedEntity};
 use crate::world::World;
 
 /// Smallest vanilla cube size (`AbstractCubeMob.MIN_SIZE`).
@@ -148,10 +148,9 @@ pub(crate) fn hurt_touching_iron_golems<C>(
         return;
     }
 
-    let candidates = world
-        .get_entities_in_aabb_matching(&cube.bounding_box(), |entity| {
-            entity.entity_type() == &vanilla_entities::IRON_GOLEM
-        });
+    let candidates = world.get_entities_in_aabb_matching(&cube.bounding_box(), |entity| {
+        entity.entity_type() == &vanilla_entities::IRON_GOLEM
+    });
     if candidates.is_empty() {
         return;
     }

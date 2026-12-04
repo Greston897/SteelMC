@@ -525,8 +525,8 @@ mod tests {
     use simdnbt::borrow::read_compound;
     use simdnbt::owned::NbtCompound;
     use steel_registry::{init_vanilla_registry, vanilla_attributes, vanilla_entities};
-    use steel_utils::ChunkPos;
     use steel_utils::nbt::NbtValueInput as _;
+    use steel_utils::{ChunkPos, Downcast as _};
 
     use super::MagmaCubeEntity;
     use crate::bootstrap::init_globals;

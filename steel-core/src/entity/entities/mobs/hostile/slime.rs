@@ -681,7 +681,12 @@ mod tests {
         let golem = spawn_golem(world, DVec3::new(8.5, 65.0, 8.5));
 
         // A size-two slime hits for two, exactly like vanilla.
-        let slime = spawn_cube(world, &vanilla_entities::SLIME, DVec3::new(8.5, 65.0, 8.5), 2);
+        let slime = spawn_cube(
+            world,
+            &vanilla_entities::SLIME,
+            DVec3::new(8.5, 65.0, 8.5),
+            2,
+        );
         Mob::mob_server_ai_step(
             slime
                 .downcast_ref::<SlimeEntity>()
@@ -697,7 +702,12 @@ mod tests {
 
         // A tiny slime never deals contact damage, so the golem keeps its health.
         let before = golem_living.get_health();
-        let tiny = spawn_cube(world, &vanilla_entities::SLIME, DVec3::new(8.5, 65.0, 8.5), 1);
+        let tiny = spawn_cube(
+            world,
+            &vanilla_entities::SLIME,
+            DVec3::new(8.5, 65.0, 8.5),
+            1,
+        );
         Mob::mob_server_ai_step(
             tiny.downcast_ref::<SlimeEntity>()
                 .expect("slime is concrete"),
@@ -719,7 +729,12 @@ mod tests {
         let golem_living = golem.as_living_entity().expect("iron golems are living");
         let before = golem_living.get_health();
 
-        let slime = spawn_cube(world, &vanilla_entities::SLIME, DVec3::new(8.5, 65.0, 8.5), 4);
+        let slime = spawn_cube(
+            world,
+            &vanilla_entities::SLIME,
+            DVec3::new(8.5, 65.0, 8.5),
+            4,
+        );
         Mob::mob_server_ai_step(
             slime
                 .downcast_ref::<SlimeEntity>()
@@ -729,7 +744,12 @@ mod tests {
         assert!((golem_living.get_health() - before).abs() < 1e-4);
 
         // NoAI: the cube is not effective AI, so `canDealDamage` is false.
-        let no_ai = spawn_cube(world, &vanilla_entities::SLIME, DVec3::new(8.5, 65.0, 8.5), 4);
+        let no_ai = spawn_cube(
+            world,
+            &vanilla_entities::SLIME,
+            DVec3::new(8.5, 65.0, 8.5),
+            4,
+        );
         let no_ai_slime = no_ai
             .downcast_ref::<SlimeEntity>()
             .expect("slime is concrete");
