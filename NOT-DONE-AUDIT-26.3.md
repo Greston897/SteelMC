@@ -156,7 +156,17 @@ MEASURED-STATUS получены по разным правилам, и ни о�
 > `objects/items/falling_block.rs` (+6), `hostile/cave_spider.rs` (+2, яд),
 > `hostile/slime.rs`/`magma_cube.rs` (+3, контакт по голему),
 > `behavior/blocks/building/bed_block.rs` (+6), `.../wall_block.rs` (+6),
-> `.../simple_marker_blocks.rs` (+6), `behavior/items/mob_bucket.rs` (+3).
+> `.../simple_marker_blocks.rs` (+6), `behavior/items/mob_bucket.rs` (+3),
+> `.../bar_block.rs` (+6, соединения и pathfinding), `.../sponge_block.rs` (+4,
+> впитывание воды), `behavior/items/hanging_sign_item.rs` (+4, крепление
+> навесных табличек).
+>
+> Добавлен машинно-проверяемый тест-инвентарь: `behavior/coverage_inventory_tests.rs`
+> (33 строки «механика → есть / частично / нет» + измерение покрытия блоков и
+> предметов классами поведения) и сгенерированная из него страница
+> `VANILLA-COVERAGE-INVENTORY.md` (`.ci/coverage_inventory.py`). Тесты
+> `ledger_rows_are_complete`, `ledger_statuses_are_complete` и
+> `ledger_locations_exist_on_disk` не дают странице разойтись с кодом.
 > Ниже — исходная выборка на момент аудита; актуальное число
 > пересчитывается скриптом из §6.
 
