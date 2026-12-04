@@ -280,7 +280,7 @@ mod tests {
         );
         assert_eq!(
             BowItem.get_use_animation(&ItemStack::new(&vanilla_items::BOW)),
-            crate::behavior::ItemUseAnimation::Bow
+            ItemUseAnimation::Bow
         );
     }
 

@@ -240,7 +240,7 @@ fn spawn_data_clamps_position_and_refreshes_old_transform() {
 fn a_hit_spends_absorption_only_once() {
     init_vanilla_registry();
     let world = test_world();
-    let entity = LivingFluidTestEntity::new_in_world(0.0, 0.0, true, &world);
+    let entity = LivingFluidTestEntity::new_in_world(0.0, 0.0, true, world);
     entity
         .attributes()
         .lock()
@@ -249,7 +249,7 @@ fn a_hit_spends_absorption_only_once() {
     entity.set_health(20.0);
 
     let source = DamageSource::environment(&vanilla_damage_types::GENERIC);
-    assert!(entity.hurt(&world, &source, 2.0));
+    assert!(entity.hurt(world, &source, 2.0));
 
     assert_eq!(entity.get_health().to_bits(), 20.0_f32.to_bits());
     assert_eq!(
