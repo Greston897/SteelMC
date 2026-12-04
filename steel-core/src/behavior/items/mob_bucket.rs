@@ -129,3 +129,88 @@ impl ItemBehavior for MobBucketItem {
         InteractionResult::Success
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use steel_registry::item_stack::ItemStack;
+    use steel_registry::items::ItemRef;
+    use steel_registry::{init_vanilla_registry, sound_events, vanilla_entities, vanilla_items};
+
+    use super::MobBucketItem;
+
+    fn stack(item: &ItemRef) -> ItemStack {
+        ItemStack::new(item)
+    }
+
+    /// Vanilla `MobBucketItem` maps every bucket item to exactly one entity type.
+    #[test]
+    fn every_mob_bucket_maps_to_its_entity() {
+        init_vanilla_registry();
+        for (item, entity) in [
+            (&vanilla_items::COD_BUCKET, &vanilla_entities::COD),
+            (&vanilla_items::SALMON_BUCKET, &vanilla_entities::SALMON),
+            (
+                &vanilla_items::TROPICAL_FISH_BUCKET,
+                &vanilla_entities::TROPICAL_FISH,
+            ),
+            (
+                &vanilla_items::PUFFERFISH_BUCKET,
+                &vanilla_entities::PUFFERFISH,
+            ),
+            (&vanilla_items::AXOLOTL_BUCKET, &vanilla_entities::AXOLOTL),
+            (&vanilla_items::TADPOLE_BUCKET, &vanilla_entities::TADPOLE),
+            (
+                &vanilla_items::SULFUR_CUBE_BUCKET,
+                &vanilla_entities::SULFUR_CUBE,
+            ),
+        ] {
+            assert_eq!(
+                MobBucketItem::entity_type_for_item(&stack(item)),
+                Some(entity),
+                "{} must carry {}",
+                item.key,
+                entity.key
+            );
+        }
+    }
+
+    /// A plain bucket is not a mob bucket, so the release path never runs for it.
+    #[test]
+    fn a_water_bucket_carries_no_mob() {
+        init_vanilla_registry();
+        assert!(MobBucketItem::entity_type_for_item(&stack(vanilla_items::WATER_BUCKET)).is_none());
+        assert!(MobBucketItem::entity_type_for_item(&stack(vanilla_items::BUCKET)).is_none());
+    }
+
+    /// Vanilla `MobBucketItem.playEmptySound`: axolotl, tadpole and sulfur cube
+    /// have their own sounds, every fish shares the generic one.
+    #[test]
+    fn release_sounds_follow_vanilla() {
+        init_vanilla_registry();
+        assert_eq!(
+            MobBucketItem::empty_sound_for_item(&stack(vanilla_items::AXOLOTL_BUCKET)).key,
+            sound_events::ITEM_BUCKET_EMPTY_AXOLOTL.key
+        );
+        assert_eq!(
+            MobBucketItem::empty_sound_for_item(&stack(vanilla_items::TADPOLE_BUCKET)).key,
+            sound_events::ITEM_BUCKET_EMPTY_TADPOLE.key
+        );
+        assert_eq!(
+            MobBucketItem::empty_sound_for_item(&stack(vanilla_items::SULFUR_CUBE_BUCKET)).key,
+            sound_events::ITEM_BUCKET_EMPTY_SULFUR_CUBE.key
+        );
+        for item in [
+            &vanilla_items::COD_BUCKET,
+            &vanilla_items::SALMON_BUCKET,
+            &vanilla_items::TROPICAL_FISH_BUCKET,
+            &vanilla_items::PUFFERFISH_BUCKET,
+        ] {
+            assert_eq!(
+                MobBucketItem::empty_sound_for_item(&stack(item)).key,
+                sound_events::ITEM_BUCKET_EMPTY_FISH.key,
+                "{} releases with the fish sound",
+                item.key
+            );
+        }
+    }
+}
