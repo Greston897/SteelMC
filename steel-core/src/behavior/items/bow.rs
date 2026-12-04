@@ -210,8 +210,8 @@ mod tests {
     use steel_registry::{init_vanilla_registry, vanilla_items};
 
     use super::{BowItem, MAX_DRAW_TICKS};
-    use crate::behavior::ItemBehavior as _;
     use crate::behavior::items::ArrowItem;
+    use crate::behavior::{ItemBehavior as _, ItemUseAnimation};
     use crate::entity::entities::ArrowPickup;
 
     #[test]
