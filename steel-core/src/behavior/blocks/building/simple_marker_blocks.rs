@@ -405,3 +405,260 @@ impl BlockBehavior for TestInstanceBlock {
         InteractionResult::Success
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use steel_registry::blocks::properties::TestBlockMode;
+    use steel_registry::{
+        REGISTRY, init_vanilla_registry, vanilla_block_entity_types, vanilla_blocks,
+    };
+    use steel_utils::types::{GameType, InteractionHand, UpdateFlags};
+    use steel_utils::{BlockPos, ChunkPos, Direction};
+
+    use super::*;
+    use crate::behavior::context::{PlacementOrientation, PlacementSource};
+    use crate::behavior::InventoryAccess;
+    use crate::behavior::init_behaviors;
+    use crate::test_support::{TestPlayerBuilder, fresh_test_world, insert_ready_full_chunk};
+
+    /// Vanilla `CryingObsidianBlock` is the only plain block that allows a
+    /// respawn anchor to be charged: it answers `isPossibleToRespawnInThis`.
+    #[test]
+    fn only_crying_obsidian_is_a_respawn_block_among_the_markers() {
+        init_vanilla_registry();
+        let state = vanilla_blocks::CRYING_OBSIDIAN.default_state();
+        assert!(CryingObsidianBlock::new(&vanilla_blocks::CRYING_OBSIDIAN)
+            .is_possible_to_respawn_in_this(state));
+        assert!(!AirBlock::new(&vanilla_blocks::AIR)
+            .is_possible_to_respawn_in_this(vanilla_blocks::AIR.default_state()));
+        assert!(!TransparentBlock::new(&vanilla_blocks::GLASS)
+            .is_possible_to_respawn_in_this(vanilla_blocks::GLASS.default_state()));
+    }
+
+    /// Vanilla marker blocks place their own default state, whatever the item
+    /// says.
+    #[test]
+    fn marker_blocks_place_their_default_state() {
+        init_vanilla_registry();
+        init_behaviors();
+        let fixture = fresh_test_world("marker_placement");
+        let world = &fixture.world;
+        insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+        let pos = BlockPos::new(8, 64, 8);
+        let hit = BlockHitResult {
+            location: glam::DVec3::new(8.5, 64.0, 8.5),
+            direction: Direction::Up,
+            block_pos: pos,
+            miss: false,
+            inside: false,
+            world_border_hit: false,
+        };
+        let mut stack = ItemStack::new(REGISTRY.items.by_block(&vanilla_blocks::GLASS));
+        let source = PlacementSource::direct(
+            None,
+            InteractionHand::MainHand,
+            &mut stack,
+            PlacementOrientation::Player {
+                rotation: 0.0,
+                pitch: 0.0,
+            },
+            false,
+        );
+        let context = BlockPlaceContext::new(world, source, &hit);
+
+        for (name, placed) in [
+            (
+                "air",
+                AirBlock::new(&vanilla_blocks::AIR).get_state_for_placement(&context),
+            ),
+            (
+                "structure_void",
+                StructureVoidBlock::new(&vanilla_blocks::STRUCTURE_VOID)
+                    .get_state_for_placement(&context),
+            ),
+            (
+                "tinted_glass",
+                TintedGlassBlock::new(&vanilla_blocks::TINTED_GLASS)
+                    .get_state_for_placement(&context),
+            ),
+        ] {
+            assert!(placed.is_some(), "{name} must place");
+        }
+        assert_eq!(
+            TransparentBlock::new(&vanilla_blocks::GLASS).get_state_for_placement(&context),
+            Some(vanilla_blocks::GLASS.default_state())
+        );
+    }
+
+    /// Vanilla `LightBlock.useWithoutItem`: every use steps the level down and
+    /// the block stops responding at level zero.
+    #[test]
+    fn light_block_steps_its_level_down() {
+        init_vanilla_registry();
+        init_behaviors();
+        let fixture = fresh_test_world("light_block_level");
+        let world = &fixture.world;
+        insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+        let pos = BlockPos::new(8, 64, 8);
+        let state = vanilla_blocks::LIGHT
+            .default_state()
+            .set_value(&BlockStateProperties::LEVEL, 2);
+        assert!(world.set_block(pos, state, UpdateFlags::UPDATE_NONE));
+
+        let player = TestPlayerBuilder::new(Arc::clone(world), "LightUser", 7).build();
+        let mut access = InventoryAccess::new(Arc::clone(&player.inventory), InteractionHand::MainHand);
+        let behavior = LightBlock::new(&vanilla_blocks::LIGHT);
+        let hit = BlockHitResult {
+            location: glam::DVec3::new(8.5, 64.5, 8.5),
+            direction: Direction::Up,
+            block_pos: pos,
+            miss: false,
+            inside: false,
+            world_border_hit: false,
+        };
+
+        assert_eq!(
+            behavior.use_without_item(state, world, pos, &player, &hit, &mut access),
+            InteractionResult::Success
+        );
+        let stepped = world.get_block_state(pos);
+        assert_eq!(stepped.get_value(&BlockStateProperties::LEVEL), 1);
+
+        let zero = state.set_value(&BlockStateProperties::LEVEL, 0);
+        assert!(world.set_block(pos, zero, UpdateFlags::UPDATE_NONE));
+        assert_eq!(
+            behavior.use_without_item(zero, world, pos, &player, &hit, &mut access),
+            InteractionResult::Pass,
+            "a level-zero light block is inert"
+        );
+    }
+
+    /// Vanilla `TestBlock.useWithoutItem`: the editor needs both a game master
+    /// and a block entity, everything else passes through.
+    #[test]
+    fn test_block_editor_requires_a_game_master_and_a_block_entity() {
+        init_vanilla_registry();
+        init_behaviors();
+        let fixture = fresh_test_world("test_block_editor");
+        let world = &fixture.world;
+        insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+        let pos = BlockPos::new(8, 64, 8);
+        let state = vanilla_blocks::TEST_BLOCK.default_state();
+        assert!(world.set_block(pos, state, UpdateFlags::UPDATE_NONE));
+
+        let player = TestPlayerBuilder::new(Arc::clone(world), "Tester", 9).build();
+        assert!(player.set_game_mode(GameType::Creative));
+        let behavior = TestBlock::new(&vanilla_blocks::TEST_BLOCK);
+        let hit = BlockHitResult {
+            location: glam::DVec3::new(8.5, 64.5, 8.5),
+            direction: Direction::Up,
+            block_pos: pos,
+            miss: false,
+            inside: false,
+            world_border_hit: false,
+        };
+        let mut access = InventoryAccess::new(Arc::clone(&player.inventory), InteractionHand::MainHand);
+
+        // No block entity yet: vanilla returns PASS.
+        assert_eq!(
+            behavior.use_without_item(state, world, pos, &player, &hit, &mut access),
+            InteractionResult::Pass
+        );
+
+        let entity = Arc::new(TestBlockEntity::new(Arc::downgrade(world), pos, state));
+        assert!(world.set_block_entity(entity));
+
+        // Creative but not an operator: `canUseGameMasterBlocks` is false.
+        assert_eq!(
+            behavior.use_without_item(state, world, pos, &player, &hit, &mut access),
+            InteractionResult::Pass
+        );
+    }
+
+    /// Vanilla `TestBlock.getSignal`: only a powered `START` block outputs.
+    #[test]
+    fn only_a_powered_start_test_block_emits_signal() {
+        init_vanilla_registry();
+        init_behaviors();
+        let fixture = fresh_test_world("test_block_signal");
+        let world = &fixture.world;
+        insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+        let pos = BlockPos::new(8, 64, 8);
+        let start = vanilla_blocks::TEST_BLOCK
+            .default_state()
+            .set_value(&BlockStateProperties::TEST_BLOCK_MODE, TestBlockMode::Start);
+        assert!(world.set_block(pos, start, UpdateFlags::UPDATE_NONE));
+
+        let behavior = TestBlock::new(&vanilla_blocks::TEST_BLOCK);
+        assert_eq!(
+            behavior.get_own_signal(start, world, pos, SignalQueryContext::DEFAULT),
+            0,
+            "an unpowered start block emits nothing"
+        );
+
+        let entity = Arc::new(TestBlockEntity::new(Arc::downgrade(world), pos, start));
+        entity.set_powered(true);
+        assert!(world.set_block_entity(entity));
+        assert_eq!(
+            behavior.get_own_signal(start, world, pos, SignalQueryContext::DEFAULT),
+            MAX_REDSTONE_SIGNAL
+        );
+
+        let log = start.set_value(
+            &BlockStateProperties::TEST_BLOCK_MODE,
+            TestBlockMode::Log,
+        );
+        assert!(world.set_block(pos, log, UpdateFlags::UPDATE_NONE));
+        assert_eq!(
+            behavior.get_own_signal(log, world, pos, SignalQueryContext::DEFAULT),
+            MIN_REDSTONE_SIGNAL,
+            "non-start test blocks never output"
+        );
+    }
+
+    /// Vanilla `TestBlock.getCloneItemStack`: the picked stack carries the
+    /// current `mode` in its `minecraft:block_state` component.
+    #[test]
+    fn picking_a_test_block_keeps_its_mode() {
+        init_vanilla_registry();
+        let state = vanilla_blocks::TEST_BLOCK
+            .default_state()
+            .set_value(&BlockStateProperties::TEST_BLOCK_MODE, TestBlockMode::Fail);
+        let stack = TestBlock::new(&vanilla_blocks::TEST_BLOCK)
+            .get_clone_item_stack(&vanilla_blocks::TEST_BLOCK, state, None, false)
+            .expect("a test block is pickable");
+        use steel_registry::data_components::vanilla_components::BLOCK_STATE;
+        assert_eq!(
+            stack.get(BLOCK_STATE).and_then(|properties| properties.get("mode")),
+            Some("fail")
+        );
+    }
+
+    /// Vanilla `TestInstanceBlock` shares the test block's block entity and its
+    /// game-master gate.
+    #[test]
+    fn test_instance_block_creates_its_block_entity() {
+        init_vanilla_registry();
+        init_behaviors();
+        let fixture = fresh_test_world("test_instance_block");
+        let world = &fixture.world;
+        insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+        let pos = BlockPos::new(8, 64, 8);
+        let state = vanilla_blocks::TEST_INSTANCE_BLOCK.default_state();
+        let behavior = TestInstanceBlock::new(&vanilla_blocks::TEST_INSTANCE_BLOCK);
+        let created = behavior.new_block_entity(Arc::downgrade(world), pos, state);
+        match created {
+            BlockEntityCreation::Created(entity) => {
+                assert_eq!(
+                    entity.get_type(),
+                    &vanilla_block_entity_types::TEST_INSTANCE_BLOCK
+                );
+            }
+            BlockEntityCreation::NoEntity | BlockEntityCreation::Unimplemented => {
+                panic!("test instance block must create its block entity")
+            }
+        }
+    }
+}
