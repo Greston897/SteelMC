@@ -456,11 +456,10 @@ mod tests {
     #[test]
     fn the_sonic_boom_charges_before_it_fires() {
         assert_eq!(SONIC_CHARGE_TICKS, 35);
-        assert!(
-            SONIC_CHARGE_TICKS > 0,
-            "a zero charge would make the boom instant again"
-        );
-        assert!(SONIC_BOOM_COOLDOWN_TICKS > SONIC_CHARGE_TICKS);
+        const {
+            assert!(SONIC_CHARGE_TICKS > 0);
+            assert!(SONIC_BOOM_COOLDOWN_TICKS > SONIC_CHARGE_TICKS);
+        }
         assert!(
             (SONIC_BOOM_MIN_MELEE_GAP - 4.0).abs() < f64::EPSILON,
             "the warden must not beam a target that is already in melee reach"

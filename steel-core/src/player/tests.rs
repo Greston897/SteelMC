@@ -1352,12 +1352,11 @@ fn equipping_player_target_uses_inventory_equipment_storage() {
 /// `iron 2/6/5/2`, `diamond 3/8/6/3`, `netherite 3/8/6/3`, turtle helmet `2`),
 /// and the full sets must add up to the vanilla totals. An armour piece that
 /// silently stops contributing is a live balance bug, not a cosmetic one.
-#[test]
-fn every_armour_set_contributes_its_vanilla_armour_points() {
-    init_vanilla_registry();
-
-    // (set name, [helmet, chestplate, leggings, boots], per-piece armour points)
-    let sets: [(&str, [ItemRef; 4], [f64; 4]); 6] = [
+/// Vanilla 26.3 armour sets and the `minecraft:armor` points each piece adds:
+/// leather `1/3/2/1`, golden `2/5/3/1`, chainmail `2/5/4/1`,
+/// iron `2/6/5/2`, diamond `3/8/6/3`, netherite `3/8/6/3`.
+fn vanilla_armour_sets() -> [(&'static str, [ItemRef; 4], [f64; 4]); 6] {
+    [
         (
             "leather",
             [
@@ -1419,52 +1418,15 @@ fn every_armour_set_contributes_its_vanilla_armour_points() {
             [3.0, 8.0, 6.0, 3.0],
         ),
     ];
-    let slots = [
-        EquipmentSlot::Head,
-        EquipmentSlot::Chest,
-        EquipmentSlot::Legs,
-        EquipmentSlot::Feet,
-    ];
+}
 
-    for (set_name, items, expected) in sets {
-        let player = test_player(Arc::clone(test_world()));
-        let base_armor = player
-            .attributes()
-            .lock()
-            .required_value(vanilla_attributes::ARMOR);
-
-        let mut expected_total = 0.0_f64;
-        for (index, item) in items.iter().enumerate() {
-            let item_name = item.key.to_string();
-            let stack = ItemStack::new(item);
-            let modifiers = stack
-                .get_attribute_modifiers()
-                .unwrap_or_else(|| panic!("{item_name} must declare attribute modifiers"));
-            assert_eq!(
-                modifiers.compute(vanilla_attributes::ARMOR, 0.0, slots[index]),
-                expected[index],
-                "{item_name} must contribute {} armour points",
-                expected[index]
-            );
-
-            player
-                .living_base()
-                .equipment()
-                .lock()
-                .set(slots[index], stack);
-            expected_total += expected[index];
-        }
-
-        LivingEntity::detect_equipment_updates(player.as_ref());
-        assert_eq!(
-            player
-                .attributes()
-                .lock()
-                .required_value(vanilla_attributes::ARMOR)
-                .to_bits(),
-            (base_armor + expected_total).to_bits(),
-            "the full {set_name} set must reach the player's armour attribute"
-        );
+#[test]
+fn every_armour_set_contributes_its_vanilla_armour_points() {
+    init_vanilla_registry();
+    let sets = vanilla_armour_sets();
+    let set_count = sets.len();
+    for set_index in 0..set_count {
+        assert_armour_set_reaches_the_player(set_index);
     }
 
     // The single-piece sets vanilla ships in 26.3: the turtle shell is two
@@ -1484,6 +1446,56 @@ fn every_armour_set_contributes_its_vanilla_armour_points() {
             .expect("wolf armour must declare attribute modifiers")
             .compute(vanilla_attributes::ARMOR, 0.0, EquipmentSlot::Body),
         11.0
+    );
+}
+
+/// Wears one vanilla set on a fresh player and asserts both the per-piece
+/// `minecraft:armor` modifiers and the total that reaches the armour attribute.
+fn assert_armour_set_reaches_the_player(set_index: usize) {
+    let (set_name, items, expected) = vanilla_armour_sets()[set_index];
+    let slots = [
+        EquipmentSlot::Head,
+        EquipmentSlot::Chest,
+        EquipmentSlot::Legs,
+        EquipmentSlot::Feet,
+    ];
+    let player = test_player(Arc::clone(test_world()));
+    let base_armor = player
+        .attributes()
+        .lock()
+        .required_value(vanilla_attributes::ARMOR);
+
+    let mut expected_total = 0.0_f64;
+    for (index, item) in items.iter().enumerate() {
+        let item_name = item.key.to_string();
+        let stack = ItemStack::new(item);
+        let modifiers = stack
+            .get_attribute_modifiers()
+            .unwrap_or_else(|| panic!("{item_name} must declare attribute modifiers"));
+        assert_eq!(
+            modifiers.compute(vanilla_attributes::ARMOR, 0.0, slots[index]),
+            expected[index],
+            "{item_name} must contribute {} armour points",
+            expected[index]
+        );
+
+        player
+            .living_base()
+            .equipment()
+            .lock()
+            .set(slots[index], stack);
+        expected_total += expected[index];
+    }
+
+    LivingEntity::detect_equipment_updates(player.as_ref());
+    assert_eq!(
+        player
+            .attributes()
+            .lock()
+            .required_value(vanilla_attributes::ARMOR)
+            .to_bits(),
+        (base_armor + expected_total).to_bits(),
+        "the full {set_name} set must reach the player's armour attribute"
     );
 }
 

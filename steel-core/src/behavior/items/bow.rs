@@ -243,6 +243,7 @@ mod tests {
         use steel_utils::types::InteractionHand;
 
         use crate::behavior::{InteractionResult as Result, UseItemContext, init_behaviors};
+        use crate::entity::LivingEntity as _;
         use crate::test_support::{TestPlayerBuilder, fresh_test_world};
 
         init_vanilla_registry();
@@ -270,7 +271,7 @@ mod tests {
         );
         assert_eq!(BowItem.use_item(&mut context), Result::Consume);
         assert_eq!(
-            crate::entity::LivingEntity::living_base(player.as_ref())
+            player.living_base()
                 .active_item_use()
                 .map(|active| active.remaining_ticks()),
             Some(MAX_DRAW_TICKS),
@@ -291,6 +292,7 @@ mod tests {
         use steel_utils::types::InteractionHand;
 
         use crate::behavior::{InteractionResult as Result, UseItemContext, init_behaviors};
+        use crate::entity::LivingEntity as _;
         use crate::test_support::{TestPlayerBuilder, fresh_test_world};
 
         init_vanilla_registry();
@@ -310,7 +312,7 @@ mod tests {
         );
         assert_eq!(BowItem.use_item(&mut context), Result::Fail);
         assert!(
-            crate::entity::LivingEntity::living_base(player.as_ref())
+            player.living_base()
                 .active_item_use()
                 .is_none()
         );
