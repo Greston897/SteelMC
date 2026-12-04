@@ -48,6 +48,7 @@ use steel_registry::blocks::properties::{BlockStateProperties, Direction};
 use steel_registry::data_component_predicate::DataComponentMatchers;
 use steel_registry::data_components::vanilla_components::{CAN_BREAK, EQUIPPABLE};
 use steel_registry::data_components::{AdventureModePredicate, BlockPredicate};
+use steel_registry::items::ItemRef;
 use steel_registry::packets::play::{
     C_REMOVE_ENTITIES, C_SET_CHUNK_CACHE_RADIUS, C_SET_DEFAULT_SPAWN_POSITION,
     C_SET_SIMULATION_DISTANCE,
@@ -1342,6 +1343,147 @@ fn equipping_player_target_uses_inventory_equipment_storage() {
             slot: EquipmentSlot::Head,
             item_stack: helmet,
         }]
+    );
+}
+
+/// Every vanilla armour piece must actually give its armour points to the
+/// wearer. The values are the vanilla `minecraft:armor` attribute modifiers from
+/// `26.3` (`leather 1/3/2/1`, `golden 2/5/3/1`, `chainmail 2/5/4/1`,
+/// `iron 2/6/5/2`, `diamond 3/8/6/3`, `netherite 3/8/6/3`, turtle helmet `2`),
+/// and the full sets must add up to the vanilla totals. An armour piece that
+/// silently stops contributing is a live balance bug, not a cosmetic one.
+#[test]
+fn every_armour_set_contributes_its_vanilla_armour_points() {
+    init_vanilla_registry();
+
+    // (set name, [helmet, chestplate, leggings, boots], per-piece armour points)
+    let sets: [(&str, [ItemRef; 4], [f64; 4]); 6] = [
+        (
+            "leather",
+            [
+                &vanilla_items::LEATHER_HELMET,
+                &vanilla_items::LEATHER_CHESTPLATE,
+                &vanilla_items::LEATHER_LEGGINGS,
+                &vanilla_items::LEATHER_BOOTS,
+            ],
+            [1.0, 3.0, 2.0, 1.0],
+        ),
+        (
+            "golden",
+            [
+                &vanilla_items::GOLDEN_HELMET,
+                &vanilla_items::GOLDEN_CHESTPLATE,
+                &vanilla_items::GOLDEN_LEGGINGS,
+                &vanilla_items::GOLDEN_BOOTS,
+            ],
+            [2.0, 5.0, 3.0, 1.0],
+        ),
+        (
+            "chainmail",
+            [
+                &vanilla_items::CHAINMAIL_HELMET,
+                &vanilla_items::CHAINMAIL_CHESTPLATE,
+                &vanilla_items::CHAINMAIL_LEGGINGS,
+                &vanilla_items::CHAINMAIL_BOOTS,
+            ],
+            [2.0, 5.0, 4.0, 1.0],
+        ),
+        (
+            "iron",
+            [
+                &vanilla_items::IRON_HELMET,
+                &vanilla_items::IRON_CHESTPLATE,
+                &vanilla_items::IRON_LEGGINGS,
+                &vanilla_items::IRON_BOOTS,
+            ],
+            [2.0, 6.0, 5.0, 2.0],
+        ),
+        (
+            "diamond",
+            [
+                &vanilla_items::DIAMOND_HELMET,
+                &vanilla_items::DIAMOND_CHESTPLATE,
+                &vanilla_items::DIAMOND_LEGGINGS,
+                &vanilla_items::DIAMOND_BOOTS,
+            ],
+            [3.0, 8.0, 6.0, 3.0],
+        ),
+        (
+            "netherite",
+            [
+                &vanilla_items::NETHERITE_HELMET,
+                &vanilla_items::NETHERITE_CHESTPLATE,
+                &vanilla_items::NETHERITE_LEGGINGS,
+                &vanilla_items::NETHERITE_BOOTS,
+            ],
+            [3.0, 8.0, 6.0, 3.0],
+        ),
+    ];
+    let slots = [
+        EquipmentSlot::Head,
+        EquipmentSlot::Chest,
+        EquipmentSlot::Legs,
+        EquipmentSlot::Feet,
+    ];
+
+    for (set_name, items, expected) in sets {
+        let player = test_player(Arc::clone(test_world()));
+        let base_armor = player
+            .attributes()
+            .lock()
+            .required_value(vanilla_attributes::ARMOR);
+
+        let mut expected_total = 0.0_f64;
+        for (index, item) in items.iter().enumerate() {
+            let item_name = item.key.to_string();
+            let stack = ItemStack::new(item);
+            let modifiers = stack
+                .get_attribute_modifiers()
+                .unwrap_or_else(|| panic!("{item_name} must declare attribute modifiers"));
+            assert_eq!(
+                modifiers.compute(vanilla_attributes::ARMOR, 0.0, slots[index]),
+                expected[index],
+                "{item_name} must contribute {} armour points",
+                expected[index]
+            );
+
+            player
+                .living_base()
+                .equipment()
+                .lock()
+                .set(slots[index], stack);
+            expected_total += expected[index];
+        }
+
+        LivingEntity::detect_equipment_updates(player.as_ref());
+        assert_eq!(
+            player
+                .attributes()
+                .lock()
+                .required_value(vanilla_attributes::ARMOR)
+                .to_bits(),
+            (base_armor + expected_total).to_bits(),
+            "the full {set_name} set must reach the player's armour attribute"
+        );
+    }
+
+    // The single-piece sets vanilla ships in 26.3: the turtle shell is two
+    // armour points, and the wolf body armour is eleven.
+    let turtle = ItemStack::new(&vanilla_items::TURTLE_HELMET);
+    assert_eq!(
+        turtle
+            .get_attribute_modifiers()
+            .expect("turtle helmet must declare attribute modifiers")
+            .compute(vanilla_attributes::ARMOR, 0.0, EquipmentSlot::Head),
+        2.0
+    );
+    let wolf_armor = ItemStack::new(&vanilla_items::WOLF_ARMOR);
+    assert_eq!(
+        wolf_armor
+            .get_attribute_modifiers()
+            .expect("wolf armour must declare attribute modifiers")
+            .compute(vanilla_attributes::ARMOR, 0.0, EquipmentSlot::Body),
+        11.0
     );
 }
 

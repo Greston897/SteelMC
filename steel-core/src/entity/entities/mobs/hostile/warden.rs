@@ -56,8 +56,11 @@ pub struct WardenEntity {
     /// Ticks since the last darkness pulse, matching vanilla
     /// `Warden.tendrilAnimation` bookkeeping.
     darkness_pulse_ticks: SyncMutex<i32>,
-    /// Remaining cooldown ticks before vanilla `SonicBoom` (100t cooldown) can fire again.
+    /// Remaining cooldown ticks before vanilla `SonicBoom` (100t cooldown) can
+    /// start charging again.
     sonic_boom_cooldown: SyncMutex<i32>,
+    /// Vanilla `Warden.sonicBoomCharge`: ticks the boom has been charging.
+    sonic_boom_charge: SyncMutex<i32>,
 }
 
 // SAFETY: This key is owned by Steel and uniquely identifies `WardenEntity`.
@@ -115,11 +118,40 @@ impl WardenEntity {
             entity_data: SyncMutex::new(entity_data),
             darkness_pulse_ticks: SyncMutex::new(0),
             sonic_boom_cooldown: SyncMutex::new(40),
+            sonic_boom_charge: SyncMutex::new(0),
         }
     }
 
     fn update_dirty_mob_effect_entity_data(&self) {
         sync_dirty_mob_effects(&self.living_base, &self.entity_data);
+    }
+
+    /// Vanilla `Warden` `SonicBoom` hit: 10 damage, half vertical and 2.5
+    /// horizontal knockback scaled by the target's knockback resistance, and the
+    /// `entity.warden.sonic_boom` sound. Called only once the 35-tick charge
+    /// completes, never on a free-running timer.
+    fn fire_sonic_boom(&self, world: &Arc<World>, target: &SharedEntity, direction: DVec3) {
+        self.play_sound(&sound_events::ENTITY_WARDEN_SONIC_BOOM, 3.0, 1.0);
+        let source = DamageSource::environment(&SONIC_BOOM);
+        if !target.hurt(world, &source, SONIC_BOOM_DAMAGE) {
+            return;
+        }
+        let kb_resist = target.as_living_entity().map_or(0.0, |living| {
+            living
+                .attributes()
+                .lock()
+                .get_value(vanilla_attributes::KNOCKBACK_RESISTANCE)
+                .unwrap_or(0.0)
+        });
+        let vertical_scale = 0.5 * (1.0 - kb_resist);
+        let horizontal_scale = 2.5 * (1.0 - kb_resist);
+        let dir = direction.normalize_or_zero();
+        let velocity = target.velocity();
+        target.set_velocity(DVec3::new(
+            velocity.x + dir.x * horizontal_scale,
+            velocity.y + dir.y * vertical_scale,
+            velocity.z + dir.z * horizontal_scale,
+        ));
     }
 }
 
@@ -256,11 +288,19 @@ const WARDEN_DARKNESS_RADIUS: f64 = 20.0;
 /// Vanilla darkness effect length per pulse, in ticks.
 const WARDEN_DARKNESS_DURATION: i32 = 260;
 
-/// Vanilla `SonicBoom` ranged attack geometry, damage, and cooldown (100 ticks).
+/// Vanilla `Warden.canUseNonMeleeAttack` gate: the sonic boom is *not* on a
+/// free-running cooldown. Vanilla charges it for `SONIC_CHARGE_TICKS`, fires
+/// once, then waits `SONIC_BOOM_COOLDOWN_TICKS`. Treating the cooldown as the
+/// only timer turns the warden into a beam turret that fires every 100 ticks
+/// forever, which is far stronger than vanilla.
+const SONIC_CHARGE_TICKS: i32 = 35;
 const SONIC_BOOM_COOLDOWN_TICKS: i32 = 100;
+/// Vanilla `Warden` melee reach used to decide between melee and the boom.
+const SONIC_BOOM_MIN_MELEE_GAP: f64 = 4.0;
 const SONIC_BOOM_HORIZONTAL_RANGE: f64 = 15.0;
 const SONIC_BOOM_VERTICAL_RANGE: f64 = 20.0;
-const SONIC_BOOM_MIN_RANGE_SQ: f64 = 16.0;
+const SONIC_BOOM_MIN_RANGE_SQ: f64 =
+    SONIC_BOOM_MIN_MELEE_GAP * SONIC_BOOM_MIN_MELEE_GAP;
 const SONIC_BOOM_DAMAGE: f32 = 10.0;
 
 impl Mob for WardenEntity {
@@ -281,13 +321,19 @@ impl Mob for WardenEntity {
         };
 
         // Tick & fire vanilla `SonicBoom` against the current target.
+        //
+        // Vanilla order: `sonicBoomCharge` grows only while the target is in
+        // reach but out of melee distance; the boom fires when the charge
+        // completes and only then does `sonicBoomCooldown` start. Both timers
+        // reset when the target leaves the cone or closes to melee range, so a
+        // target that walks up to the warden is never beamed. Treating the
+        // cooldown alone as the timer turns the warden into a turret.
+        let mut boom_vector = None;
         {
             let mut cd = self.sonic_boom_cooldown.lock();
             if *cd > 0 {
                 *cd -= 1;
-            } else if let Some(target) = self.target()
-                && target.is_alive()
-            {
+            } else if let Some(target) = self.target().filter(|target| target.is_alive()) {
                 let origin = self.position();
                 let target_pos = target.position();
                 let dx = target_pos.x - origin.x;
@@ -295,33 +341,25 @@ impl Mob for WardenEntity {
                 let dz = target_pos.z - origin.z;
                 let horiz_sq = dx * dx + dz * dz;
                 let dist_sq = horiz_sq + dy * dy;
-                if dist_sq >= SONIC_BOOM_MIN_RANGE_SQ
+                let in_cone = dist_sq >= SONIC_BOOM_MIN_MELEE_GAP * SONIC_BOOM_MIN_MELEE_GAP
                     && horiz_sq <= SONIC_BOOM_HORIZONTAL_RANGE * SONIC_BOOM_HORIZONTAL_RANGE
-                    && dy.abs() <= SONIC_BOOM_VERTICAL_RANGE
-                {
-                    *cd = SONIC_BOOM_COOLDOWN_TICKS;
-                    drop(cd);
-                    self.play_sound(&sound_events::ENTITY_WARDEN_SONIC_BOOM, 3.0, 1.0);
-                    let source = DamageSource::environment(&SONIC_BOOM);
-                    if target.hurt(&world, &source, SONIC_BOOM_DAMAGE) {
-                        let kb_resist = target.as_living_entity().map_or(0.0, |l| {
-                            l.attributes()
-                                .lock()
-                                .get_value(vanilla_attributes::KNOCKBACK_RESISTANCE)
-                                .unwrap_or(0.0)
-                        });
-                        let v_scale = 0.5 * (1.0 - kb_resist);
-                        let h_scale = 2.5 * (1.0 - kb_resist);
-                        let dir = DVec3::new(dx, dy, dz).normalize_or_zero();
-                        let vel = target.velocity();
-                        target.set_velocity(DVec3::new(
-                            vel.x + dir.x * h_scale,
-                            vel.y + dir.y * v_scale,
-                            vel.z + dir.z * h_scale,
-                        ));
+                    && dy.abs() <= SONIC_BOOM_VERTICAL_RANGE;
+                if !in_cone {
+                    *self.sonic_boom_charge.lock() = 0;
+                } else {
+                    let mut charge = self.sonic_boom_charge.lock();
+                    *charge += 1;
+                    if *charge >= SONIC_CHARGE_TICKS {
+                        *charge = 0;
+                        drop(charge);
+                        *cd = SONIC_BOOM_COOLDOWN_TICKS;
+                        boom_vector = Some((DVec3::new(dx, dy, dz), target));
                     }
                 }
             }
+        }
+        if let Some((direction, target)) = boom_vector {
+            self.fire_sonic_boom(&world, &target, direction);
         }
 
         let mut ticks = self.darkness_pulse_ticks.lock();
@@ -388,8 +426,9 @@ mod tests {
 
     use super::{
         SONIC_BOOM_COOLDOWN_TICKS, SONIC_BOOM_DAMAGE, SONIC_BOOM_HORIZONTAL_RANGE,
-        SONIC_BOOM_MIN_RANGE_SQ, SONIC_BOOM_VERTICAL_RANGE, WARDEN_DARKNESS_DURATION,
-        WARDEN_DARKNESS_INTERVAL, WARDEN_DARKNESS_RADIUS, WardenEntity,
+        SONIC_BOOM_MIN_MELEE_GAP, SONIC_BOOM_MIN_RANGE_SQ, SONIC_BOOM_VERTICAL_RANGE,
+        SONIC_CHARGE_TICKS, WARDEN_DARKNESS_DURATION, WARDEN_DARKNESS_INTERVAL,
+        WARDEN_DARKNESS_RADIUS, WardenEntity,
     };
 
     fn warden() -> WardenEntity {
@@ -407,6 +446,34 @@ mod tests {
         assert_eq!(WARDEN_DARKNESS_DURATION, 260);
         assert!((WARDEN_DARKNESS_RADIUS - 20.0).abs() < f64::EPSILON);
         const { assert!(WARDEN_DARKNESS_DURATION > WARDEN_DARKNESS_INTERVAL) };
+    }
+
+    /// Vanilla `Warden` never fires the boom on a free-running timer: it charges
+    /// for 35 ticks first, and the charge is dropped whenever the target leaves
+    /// the cone or closes to melee distance. Without the charge phase the warden
+    /// beamed every 100 ticks forever, which is much stronger than vanilla and
+    /// was reported as "the warden is too strong".
+    #[test]
+    fn the_sonic_boom_charges_before_it_fires() {
+        assert_eq!(SONIC_CHARGE_TICKS, 35);
+        assert!(
+            SONIC_CHARGE_TICKS > 0,
+            "a zero charge would make the boom instant again"
+        );
+        assert!(SONIC_BOOM_COOLDOWN_TICKS > SONIC_CHARGE_TICKS);
+        assert!(
+            (SONIC_BOOM_MIN_MELEE_GAP - 4.0).abs() < f64::EPSILON,
+            "the warden must not beam a target that is already in melee reach"
+        );
+    }
+
+    /// The boom timers start at vanilla values: full cooldown available soon
+    /// after spawning, and no charge banked.
+    #[test]
+    fn the_sonic_boom_timers_start_in_vanilla_state() {
+        let warden = warden();
+        assert_eq!(*warden.sonic_boom_charge.lock(), 0);
+        assert_eq!(*warden.sonic_boom_cooldown.lock(), 40);
     }
 
     /// Vanilla `SonicBoom`: 100-tick cooldown, 10 damage, 15 blocks horizontal and

@@ -120,6 +120,18 @@ pub(crate) const COVERAGE: &[Entry] = &[
         note: "bartering rolls the loot table; picking a bartered item up from the ground is missing",
     },
     Entry {
+        name: "Skeleton bow cadence",
+        location: "entity/entities/mobs/hostile/skeleton.rs",
+        status: Status::Implemented,
+        note: "the skeleton holds a bow and fires one arrow per 20 ticks; no bow, no shot",
+    },
+    Entry {
+        name: "Warden sonic boom charge",
+        location: "entity/entities/mobs/hostile/warden.rs",
+        status: Status::Implemented,
+        note: "35-tick charge before the boom, reset when the target closes to melee range",
+    },
+    Entry {
         name: "Iron golem offering a flower",
         location: "entity/entities/mobs/hostile/iron_golem.rs",
         status: Status::Missing,
@@ -200,6 +212,18 @@ pub(crate) const COVERAGE: &[Entry] = &[
         note: "bees leave and enter, but part of the ambient attributes are not modelled",
     },
     // ---- items ----
+    Entry {
+        name: "Bow draw and release",
+        location: "behavior/items/bow.rs",
+        status: Status::Implemented,
+        note: "use starts the 72000-tick draw, release applies the vanilla power curve",
+    },
+    Entry {
+        name: "Armour protection values",
+        location: "player/tests.rs",
+        status: Status::Implemented,
+        note: "every vanilla set reaches the player's armour attribute; leather 7 through netherite 20",
+    },
     Entry {
         name: "Mob buckets",
         location: "behavior/items/mob_bucket.rs",

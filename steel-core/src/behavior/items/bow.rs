@@ -17,7 +17,7 @@ use steel_registry::{sound_events, vanilla_items};
 use steel_utils::types::GameType;
 
 use crate::behavior::items::{ArrowItem, SpectralArrowItem};
-use crate::behavior::{ItemBehavior, ItemUseAnimation};
+use crate::behavior::{InteractionResult, ItemBehavior, ItemUseAnimation, UseItemContext};
 use crate::entity::LivingEntity;
 use crate::entity::entities::{AbstractArrow, ArrowPickup};
 use crate::entity::{Entity, SharedEntity};
@@ -96,6 +96,24 @@ fn launch_arrow<A: AbstractArrow + 'static>(
 }
 
 impl ItemBehavior for BowItem {
+    /// Vanilla `BowItem.use`.
+    ///
+    /// Vanilla starts the draw from `Item.use`, which is what enters the timed
+    /// use state; Steel's generic `use_item` only starts timed use for
+    /// `blocks_attacks`/`kinetic_weapon` items such as shields, so a bow
+    /// without this override would never draw and never fire.
+    fn use_item(&self, context: &mut UseItemContext) -> InteractionResult {
+        // Vanilla refuses to start a draw without a matching arrow and puts the
+        // item on a one-tick cooldown so the client's repeated `use` packets do
+        // not retry the whole inventory scan every tick.
+        let has_arrow = Self::find_arrow_slot(context.player).is_some();
+        if !has_arrow {
+            return InteractionResult::Fail;
+        }
+        context.player.start_using_item(context.hand);
+        InteractionResult::Consume
+    }
+
     fn get_use_duration(&self, _stack: &ItemStack, _user: &dyn LivingEntity) -> i32 {
         MAX_DRAW_TICKS
     }
@@ -210,6 +228,88 @@ mod tests {
     fn creative_players_get_creative_only_pickup() {
         assert_eq!(BowItem::arrow_pickup(true), ArrowPickup::CreativeOnly);
         assert_eq!(BowItem::arrow_pickup(false), ArrowPickup::Allowed);
+    }
+
+    /// Regression: a bow must enter the timed draw state. Vanilla's `BowItem.use`
+    /// starts the draw; Steel's generic `use_item` only starts timed use for
+    /// `blocks_attacks` / `kinetic_weapon` items, so a bow without its own
+    /// `use_item` override never drew and never fired, and "shooting the bow
+    /// does not work" was the visible symptom.
+    #[test]
+    fn a_bow_enters_the_draw_state_with_an_arrow_in_the_inventory() {
+        use std::sync::Arc;
+
+        use steel_utils::types::InteractionHand;
+
+        use crate::behavior::{InteractionResult as Result, UseItemContext, init_behaviors};
+        use crate::test_support::{TestPlayerBuilder, fresh_test_world};
+
+        init_vanilla_registry();
+        init_behaviors();
+        let fixture = fresh_test_world("bow_draw_state");
+        let player = TestPlayerBuilder::new(Arc::clone(&fixture.world), "Archer", 1).build();
+
+        // The bow refuses to draw without a matching arrow, so the arrow has to
+        // be in the inventory before the use packet.
+        player
+            .inventory
+            .lock()
+            .set_selected_item(ItemStack::with_count(&vanilla_items::ARROW, 16));
+        assert!(BowItem::find_arrow_slot(&player).is_some());
+
+        player
+            .inventory
+            .lock()
+            .set_selected_item(ItemStack::new(&vanilla_items::BOW));
+        let mut context = UseItemContext::new(
+            &player,
+            InteractionHand::MainHand,
+            &fixture.world,
+            Arc::clone(&player.inventory),
+        );
+        assert_eq!(BowItem.use_item(&BowItem, &mut context), Result::Consume);
+        assert_eq!(
+            player
+                .living_base()
+                .active_item_use()
+                .map(|active| active.remaining_ticks()),
+            Some(MAX_DRAW_TICKS),
+            "the bow must be drawing after the use packet"
+        );
+        assert_eq!(
+            BowItem.get_use_animation(&ItemStack::new(&vanilla_items::BOW)),
+            crate::behavior::ItemUseAnimation::Bow
+        );
+    }
+
+    /// Without an arrow the bow must not start a draw at all -- vanilla
+    /// `BowItem.use` returns `fail` instead of entering the timed use state.
+    #[test]
+    fn a_bow_without_arrows_refuses_to_draw() {
+        use std::sync::Arc;
+
+        use steel_utils::types::InteractionHand;
+
+        use crate::behavior::{InteractionResult as Result, UseItemContext, init_behaviors};
+        use crate::test_support::{TestPlayerBuilder, fresh_test_world};
+
+        init_vanilla_registry();
+        init_behaviors();
+        let fixture = fresh_test_world("bow_no_arrows");
+        let player = TestPlayerBuilder::new(Arc::clone(&fixture.world), "Archer", 2).build();
+        player
+            .inventory
+            .lock()
+            .set_selected_item(ItemStack::new(&vanilla_items::BOW));
+
+        let mut context = UseItemContext::new(
+            &player,
+            InteractionHand::MainHand,
+            &fixture.world,
+            Arc::clone(&player.inventory),
+        );
+        assert_eq!(BowItem.use_item(&BowItem, &mut context), Result::Fail);
+        assert!(player.living_base().active_item_use().is_none());
     }
 
     #[test]

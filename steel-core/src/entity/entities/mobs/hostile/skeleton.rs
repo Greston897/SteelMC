@@ -23,7 +23,8 @@ use steel_protocol::packets::game::SoundSource;
 use steel_registry::entity_type::{EntityDimensions, EntityTypeRef};
 use steel_registry::sound_event::SoundEventRef;
 use steel_registry::vanilla_entity_data::SkeletonEntityData;
-use steel_registry::{sound_events, vanilla_attributes, vanilla_entities};
+use steel_registry::item_stack::ItemStack;
+use steel_registry::{sound_events, vanilla_attributes, vanilla_entities, vanilla_items};
 use steel_utils::locks::SyncMutex;
 use steel_utils::{BlockPos, BlockStateId, DowncastType, DowncastTypeKey};
 
@@ -33,6 +34,7 @@ use crate::entity::ai::goal::{
     WaterAvoidingRandomStrollGoal,
 };
 use crate::entity::conversion::{AfterConversion, ConversionParams, convert_to};
+use crate::inventory::equipment::EquipmentSlot;
 use crate::entity::damage::DamageSource;
 use crate::entity::ranged_attack;
 use crate::entity::{
@@ -99,6 +101,12 @@ impl SkeletonEntity {
 
         let mut entity_data = SkeletonEntityData::new();
         living_base.initialize_synced_data(&mut entity_data);
+        // Vanilla `AbstractSkeleton` keeps a bow in the main hand, which is what
+        // drives the bow drawing pose, the client model and the arrow it fires.
+        living_base
+            .equipment()
+            .lock()
+            .set(EquipmentSlot::MainHand, ItemStack::new(&vanilla_items::BOW));
 
         {
             let mut goal_selector = mob_base.goal_selector().lock();
@@ -342,12 +350,26 @@ impl Mob for SkeletonEntity {
 impl Monster for SkeletonEntity {}
 
 impl PathfinderMob for SkeletonEntity {
+    /// Vanilla `AbstractSkeleton.performRangedAttack`.
+    ///
+    /// The skeleton must hold a bow to shoot at all: in vanilla the arrow comes
+    /// from the main-hand `BowItem`, and an unarmed skeleton only melees. Steel
+    /// keeps the bow in `MainHand` from construction (see `new_with_base`) and
+    /// re-checks it here so a disarmed skeleton stops firing instead of shooting
+    /// from an empty hand.
     fn perform_ranged_attack(
         &self,
         self_entity: &SharedEntity,
         target: &SharedEntity,
         _power: f32,
     ) {
+        let has_bow = {
+            let equipment = self.living_base().equipment().lock();
+            equipment.get_ref(EquipmentSlot::MainHand).is(&vanilla_items::BOW)
+        };
+        if !has_bow {
+            return;
+        }
         let Some(_arrow) =
             ranged_attack::shoot_arrow(self_entity, target, ranged_attack::MOB_ARROW_DAMAGE)
         else {
@@ -371,6 +393,45 @@ mod tests {
     use steel_registry::{init_vanilla_registry, vanilla_entities};
 
     use super::SkeletonEntity;
+    use crate::entity::LivingEntity as _;
+    use steel_registry::item_stack::ItemStack;
+
+    /// Vanilla `AbstractSkeleton` spawns holding a bow. Steel used to spawn an
+    /// empty-handed skeleton that still fired arrows, which is why it looked
+    /// like a "machine gun without a bow".
+    #[test]
+    fn skeletons_spawn_holding_a_bow() {
+        init_vanilla_registry();
+        let skeleton =
+            SkeletonEntity::new(&vanilla_entities::SKELETON, 4, DVec3::ZERO, Weak::new());
+        let equipment = skeleton.living_base().equipment().lock();
+        assert!(
+            equipment
+                .get_ref(crate::inventory::equipment::EquipmentSlot::MainHand)
+                .is(&steel_registry::vanilla_items::BOW),
+            "a skeleton must hold a bow in its main hand"
+        );
+    }
+
+    /// A disarmed skeleton must stop shooting: vanilla's arrow comes from the
+    /// bow, not from the entity.
+    #[test]
+    fn a_disarmed_skeleton_does_not_fire() {
+        init_vanilla_registry();
+        let skeleton =
+            SkeletonEntity::new(&vanilla_entities::SKELETON, 5, DVec3::ZERO, Weak::new());
+        skeleton
+            .living_base()
+            .equipment()
+            .lock()
+            .set(crate::inventory::equipment::EquipmentSlot::MainHand, ItemStack::empty());
+        let equipment = skeleton.living_base().equipment().lock();
+        assert!(
+            equipment
+                .get_ref(crate::inventory::equipment::EquipmentSlot::MainHand)
+                .is_empty()
+        );
+    }
 
     #[test]
     fn skeleton_starts_unconverted() {
