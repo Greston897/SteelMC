@@ -293,7 +293,12 @@ mod tests {
             UpdateFlags::UPDATE_NONE
         ));
         let stone = world.get_block_state(neighbour);
-        assert!(connects_to(world.as_ref(), stone, neighbour, Direction::North));
+        assert!(connects_to(
+            world.as_ref(),
+            stone,
+            neighbour,
+            Direction::North
+        ));
     }
 
     /// Vanilla `IronBarsBlock.getConnectionState` reads all four horizontal
@@ -305,11 +310,7 @@ mod tests {
         let stone = vanilla_blocks::STONE.default_state();
 
         for direction in [Direction::North, Direction::South] {
-            assert!(world.set_block(
-                direction.relative(pos),
-                stone,
-                UpdateFlags::UPDATE_NONE
-            ));
+            assert!(world.set_block(direction.relative(pos), stone, UpdateFlags::UPDATE_NONE));
         }
 
         let state = get_connection_state(&vanilla_blocks::IRON_BARS, world, &pos);
@@ -370,7 +371,7 @@ mod tests {
     fn bars_are_not_pathfindable() {
         init_vanilla_registry();
         init_behaviors();
-        for block in [vanilla_blocks::IRON_BARS, vanilla_blocks::COPPER_BARS] {
+        for block in [&vanilla_blocks::IRON_BARS, &vanilla_blocks::COPPER_BARS] {
             let behavior = BLOCK_BEHAVIORS.get_behavior(block);
             for computation_type in [
                 PathComputationType::Land,
