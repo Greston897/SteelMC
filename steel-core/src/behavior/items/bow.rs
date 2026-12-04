@@ -209,7 +209,8 @@ mod tests {
     use steel_registry::item_stack::ItemStack;
     use steel_registry::{init_vanilla_registry, vanilla_items};
 
-    use super::BowItem;
+    use super::{BowItem, MAX_DRAW_TICKS};
+    use crate::behavior::ItemBehavior as _;
     use crate::behavior::items::ArrowItem;
     use crate::entity::entities::ArrowPickup;
 
@@ -241,9 +242,7 @@ mod tests {
 
         use steel_utils::types::InteractionHand;
 
-        use crate::behavior::{
-            InteractionResult as Result, ItemUseAnimation, UseItemContext, init_behaviors,
-        };
+        use crate::behavior::{InteractionResult as Result, UseItemContext, init_behaviors};
         use crate::test_support::{TestPlayerBuilder, fresh_test_world};
 
         init_vanilla_registry();
@@ -271,8 +270,7 @@ mod tests {
         );
         assert_eq!(BowItem.use_item(&BowItem, &mut context), Result::Consume);
         assert_eq!(
-            player
-                .living_base()
+            crate::entity::LivingEntity::living_base(player.as_ref())
                 .active_item_use()
                 .map(|active| active.remaining_ticks()),
             Some(MAX_DRAW_TICKS),
@@ -280,7 +278,7 @@ mod tests {
         );
         assert_eq!(
             BowItem.get_use_animation(&ItemStack::new(&vanilla_items::BOW)),
-            ItemUseAnimation::Bow
+            crate::behavior::ItemUseAnimation::Bow
         );
     }
 
@@ -292,9 +290,7 @@ mod tests {
 
         use steel_utils::types::InteractionHand;
 
-        use crate::behavior::{
-            InteractionResult as Result, ItemUseAnimation, UseItemContext, init_behaviors,
-        };
+        use crate::behavior::{InteractionResult as Result, UseItemContext, init_behaviors};
         use crate::test_support::{TestPlayerBuilder, fresh_test_world};
 
         init_vanilla_registry();
@@ -313,7 +309,11 @@ mod tests {
             Arc::clone(&player.inventory),
         );
         assert_eq!(BowItem.use_item(&BowItem, &mut context), Result::Fail);
-        assert!(player.living_base().active_item_use().is_none());
+        assert!(
+            crate::entity::LivingEntity::living_base(player.as_ref())
+                .active_item_use()
+                .is_none()
+        );
     }
 
     #[test]

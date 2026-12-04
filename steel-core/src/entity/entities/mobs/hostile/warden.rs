@@ -13,7 +13,7 @@
 //! dimensions come from the extracted `entities.json`.
 //!
 use std::iter::empty;
-use std::sync::Weak;
+use std::sync::{Arc, Weak};
 
 use crate::entity::MobEffectInstance;
 use glam::DVec3;
