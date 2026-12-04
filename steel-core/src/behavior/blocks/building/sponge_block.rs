@@ -151,7 +151,6 @@ impl BlockBehavior for SpongeBlock {
 
 #[cfg(test)]
 mod tests {
-    use steel_registry::blocks::block_state_ext::BlockStateExt as _;
     use steel_registry::{init_vanilla_registry, vanilla_blocks};
     use steel_utils::types::UpdateFlags;
     use steel_utils::{BlockPos, ChunkPos};
@@ -202,7 +201,10 @@ mod tests {
             false,
         );
 
-        assert_eq!(world.get_block_state(pos).get_block(), &vanilla_blocks::WET_SPONGE);
+        assert_eq!(
+            world.get_block_state(pos).get_block(),
+            &vanilla_blocks::WET_SPONGE
+        );
         for neighbour in neighbours {
             assert_ne!(
                 world.get_block_state(neighbour).get_block(),
@@ -232,7 +234,10 @@ mod tests {
             vanilla_blocks::AIR.default_state(),
             false,
         );
-        assert_eq!(world.get_block_state(pos).get_block(), &vanilla_blocks::SPONGE);
+        assert_eq!(
+            world.get_block_state(pos).get_block(),
+            &vanilla_blocks::SPONGE
+        );
     }
 
     /// Vanilla `SpongeBlock` only eats kelp and seagrass, never other plants
@@ -279,6 +284,9 @@ mod tests {
             &vanilla_blocks::STONE,
             false,
         );
-        assert_eq!(world.get_block_state(pos).get_block(), &vanilla_blocks::WET_SPONGE);
+        assert_eq!(
+            world.get_block_state(pos).get_block(),
+            &vanilla_blocks::WET_SPONGE
+        );
     }
 }
