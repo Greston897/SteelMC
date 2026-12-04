@@ -1417,14 +1417,13 @@ fn vanilla_armour_sets() -> [(&'static str, [ItemRef; 4], [f64; 4]); 6] {
             ],
             [3.0, 8.0, 6.0, 3.0],
         ),
-    ];
+    ]
 }
 
 #[test]
 fn every_armour_set_contributes_its_vanilla_armour_points() {
     init_vanilla_registry();
-    let sets = vanilla_armour_sets();
-    let set_count = sets.len();
+    let set_count = vanilla_armour_sets().len();
     for set_index in 0..set_count {
         assert_armour_set_reaches_the_player(set_index);
     }
