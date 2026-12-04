@@ -484,17 +484,18 @@ mod tests {
         );
 
         // Vanilla checks the tall-straight case before the override, so even a
-        // fence gate above a straight tall run keeps the post down.
+        // `#minecraft:wall_post_override` block above a straight tall run keeps
+        // the post down.
         assert!(
             !should_raise_post(
                 straight,
-                vanilla_blocks::OAK_FENCE_GATE.default_state(),
+                vanilla_blocks::TORCH.default_state(),
                 empty
             ),
             "a straight tall run drops the post even under an override"
         );
 
-        // On a low straight run the override decides: a fence gate above is in
+        // On a low straight run the override decides: a torch above is in
         // `#minecraft:wall_post_override` and raises the post.
         let low_run = vanilla_blocks::COBBLESTONE_WALL
             .default_state()
@@ -507,7 +508,7 @@ mod tests {
         assert!(
             should_raise_post(
                 low_run,
-                vanilla_blocks::OAK_FENCE_GATE.default_state(),
+                vanilla_blocks::TORCH.default_state(),
                 empty
             ),
             "a wall post override above raises the post"
