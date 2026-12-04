@@ -153,8 +153,12 @@ MEASURED-STATUS получены по разным правилам, и ни о�
 > Обновление 2026-12-02: из списка закрыты `bosses/ender_dragon/mod.rs`
 > (+8 тестов), `hostile/elder_guardian.rs` (+3), `hostile/warden.rs` (+5),
 > `hostile/creaking.rs` (+4), `objects/explosives/primed_tnt.rs` (+5),
-> `objects/items/falling_block.rs` (+6). Ниже — исходная выборка на момент
-> аудита; актуальное число пересчитывается скриптом из §6.
+> `objects/items/falling_block.rs` (+6), `hostile/cave_spider.rs` (+2, яд),
+> `hostile/slime.rs`/`magma_cube.rs` (+3, контакт по голему),
+> `behavior/blocks/building/bed_block.rs` (+6), `.../wall_block.rs` (+6),
+> `.../simple_marker_blocks.rs` (+6), `behavior/items/mob_bucket.rs` (+3).
+> Ниже — исходная выборка на момент аудита; актуальное число
+> пересчитывается скриптом из §6.
 
 Считал так: файл ≥120 строк, в нём **и в соседних `tests.rs` / `tests/*.rs` /
 `*_tests.rs`** нет ни одного `#[test]`. Это верхняя граница недопроверенного:
