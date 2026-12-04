@@ -111,7 +111,7 @@ MEASURED-STATUS получены по разным правилам, и ни о�
 | `hostile/piglin.rs:12` | **УСТАРЕЛО** — бартер есть (`mob_interact` + `barter_ticks`): золотой слиток, 120 тиков рассматривания, бросок одного ролла `gameplay/piglin_bartering` в сторону игрока, отмена от удара. Нет: подбора слитков с земли, нейтральности/золотой брони, зомбификации, детёнышей (`AgeableMob` не реализован) |
 | `hostile/zombie_villager.rs:13` | нет gossip и скидки за репутацию |
 | `hostile/cave_spider.rs:10` | **УСТАРЕЛО** — яд есть: `Mob::do_hurt_target` стал хуком, `CaveSpiderEntity::do_hurt_target` травит только при прошедшем ударе, `poison` amplifier 0 на 140 с (normal/easy) или 300 с (hard), на Peaceful — нет; 2 теста |
-| `hostile/slime.rs:16`, `magma_cube.rs:18` | нет реакции на толчок сущности |
+| `hostile/slime.rs:16`, `magma_cube.rs:18` | **УСТАРЕЛО (частично)** — контактный урон по железному голему есть: `cube_mob::hurt_touching_iron_golems` повторяет ванильные проверки `AbstractCubeMob.push`/`dealDamage` (жив, команды, дистанция удара, линия видимости, звук только при прошедшем уроне) и вызывается из `server_ai_step`, потому что пуш-путь Steel сообщает контакты только толкаемой сущности, а куб не pushable; 3 теста. Осталось: сам хук `push` (нужен `Entity`-хук «меня толкнули») |
 | `passive/villager.rs:5` | **ПОДТВЕРЖДЕНО** — gossip-цены не моделируются, список предложений фиксирован |
 | `passive/armadillo.rs:7,9` | **ЧАСТИЧНО** — поведение сворачивания и линька есть; нет synced-энума `ArmadilloState` |
 | `passive/allay.rs:8` | нет дублирования (танец у джукбокса) |
@@ -132,7 +132,7 @@ MEASURED-STATUS получены по разным правилам, и ни о�
 | `block_entity/entities/unimplemented.rs` | универсальный NBT-заглушка для типов без типизированной реализации |
 | `block_entity/entities/beacon.rs:209` | **УСТАРЕЛО** — луч реализован |
 | `block_entity/entities/brewing_stand.rs:341` | **УСТАРЕЛО** — `uses` и `speed_multiplier` берутся из компонента `minecraft:brewing_fuel` и сэмплятся через реестры `context_int_provider`/`context_float_provider`; 20 операций и `ceil(400/speed)` для blaze powder, неразрешимый провайдер = 0 (не жжёт), 2 теста |
-| `block_entity/entities/sign.rs:95` | нет фильтрации текста |
+| `block_entity/entities/sign.rs:95` | нет фильтрации текста (нужен серверный `text_filtering`-пайплайн; клиентский флаг `text_filtering_enabled` уже читается) |
 | `block_entity/entities/sculk_catalyst.rs:4` | нет «spender» для game-event, шрикер не потребляет |
 | `block_entity/entities/beehive.rs:126` | часть атрибутов среды и поведений пчёл отсутствует |
 | `behavior/items/armor_stand.rs:10` | **УСТАРЕЛО** — стойка получает `custom_name`/`custom_data`/`entity_data` через общий `apply_item_stack_components` (как яйца спавна), `entity_data` применяется после дефолтов поворота; тест на `Small`/`Marker`/`ShowArms` |
