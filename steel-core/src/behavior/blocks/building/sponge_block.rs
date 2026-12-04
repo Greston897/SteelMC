@@ -148,3 +148,137 @@ impl BlockBehavior for SpongeBlock {
         Self::try_absorb_water(world, pos);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use steel_registry::blocks::block_state_ext::BlockStateExt as _;
+    use steel_registry::{init_vanilla_registry, vanilla_blocks};
+    use steel_utils::types::UpdateFlags;
+    use steel_utils::{BlockPos, ChunkPos};
+
+    use super::*;
+    use crate::behavior::init_behaviors;
+    use crate::test_support::{fresh_test_world, insert_ready_full_chunk};
+    use crate::world::LevelReader as _;
+
+    fn water(world: &Arc<World>, pos: BlockPos) {
+        assert!(world.set_block(
+            pos,
+            vanilla_blocks::WATER.default_state(),
+            UpdateFlags::UPDATE_NONE
+        ));
+    }
+
+    /// Vanilla `SpongeBlock.emptyBlock`: a sponge with water next to it dries
+    /// every reachable water block, up to 64 of them inside a six-block radius.
+    #[test]
+    fn a_placed_sponge_absorbs_surrounding_water() {
+        init_vanilla_registry();
+        init_behaviors();
+        let fixture = fresh_test_world("sponge_absorb");
+        let world = &fixture.world;
+        insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+
+        let pos = BlockPos::new(8, 64, 8);
+        let neighbours = [
+            pos.north(),
+            pos.south(),
+            pos.east(),
+            pos.west(),
+            pos.above(),
+            pos.below(),
+        ];
+        for neighbour in neighbours {
+            water(world, neighbour);
+        }
+
+        let sponge = vanilla_blocks::SPONGE.default_state();
+        assert!(world.set_block(pos, sponge, UpdateFlags::UPDATE_NONE));
+        SpongeBlock::new(&vanilla_blocks::SPONGE).on_place(
+            sponge,
+            world,
+            pos,
+            vanilla_blocks::AIR.default_state(),
+            false,
+        );
+
+        assert_eq!(world.get_block_state(pos).get_block(), &vanilla_blocks::WET_SPONGE);
+        for neighbour in neighbours {
+            assert_ne!(
+                world.get_block_state(neighbour).get_block(),
+                &vanilla_blocks::WATER,
+                "water at {neighbour:?} must be gone"
+            );
+        }
+    }
+
+    /// Vanilla `SpongeBlock` does nothing when there is no water to absorb, so a
+    /// dry sponge stays a dry sponge.
+    #[test]
+    fn a_dry_sponge_stays_dry() {
+        init_vanilla_registry();
+        init_behaviors();
+        let fixture = fresh_test_world("sponge_dry");
+        let world = &fixture.world;
+        insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+
+        let pos = BlockPos::new(8, 64, 8);
+        let sponge = vanilla_blocks::SPONGE.default_state();
+        assert!(world.set_block(pos, sponge, UpdateFlags::UPDATE_NONE));
+        SpongeBlock::new(&vanilla_blocks::SPONGE).on_place(
+            sponge,
+            world,
+            pos,
+            vanilla_blocks::AIR.default_state(),
+            false,
+        );
+        assert_eq!(world.get_block_state(pos).get_block(), &vanilla_blocks::SPONGE);
+    }
+
+    /// Vanilla `SpongeBlock` only eats kelp and seagrass, never other plants
+    /// standing in the water it clears.
+    #[test]
+    fn only_kelp_and_seagrass_count_as_absorbable_plants() {
+        init_vanilla_registry();
+        assert!(SpongeBlock::is_absorbable_water_plant(
+            vanilla_blocks::KELP.default_state()
+        ));
+        assert!(SpongeBlock::is_absorbable_water_plant(
+            vanilla_blocks::KELP_PLANT.default_state()
+        ));
+        assert!(SpongeBlock::is_absorbable_water_plant(
+            vanilla_blocks::SEAGRASS.default_state()
+        ));
+        assert!(SpongeBlock::is_absorbable_water_plant(
+            vanilla_blocks::TALL_SEAGRASS.default_state()
+        ));
+        assert!(!SpongeBlock::is_absorbable_water_plant(
+            vanilla_blocks::OAK_LEAVES.default_state()
+        ));
+    }
+
+    /// Vanilla `SpongeBlock` also reacts to a neighbour change, which is what
+    /// dries water flowing into an already-placed sponge.
+    #[test]
+    fn a_neighbour_change_lets_a_sponge_absorb_again() {
+        init_vanilla_registry();
+        init_behaviors();
+        let fixture = fresh_test_world("sponge_neighbour");
+        let world = &fixture.world;
+        insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+
+        let pos = BlockPos::new(8, 64, 8);
+        let sponge = vanilla_blocks::SPONGE.default_state();
+        assert!(world.set_block(pos, sponge, UpdateFlags::UPDATE_NONE));
+        water(world, pos.east());
+
+        SpongeBlock::new(&vanilla_blocks::SPONGE).handle_neighbor_changed(
+            sponge,
+            world,
+            pos,
+            &vanilla_blocks::STONE,
+            false,
+        );
+        assert_eq!(world.get_block_state(pos).get_block(), &vanilla_blocks::WET_SPONGE);
+    }
+}
