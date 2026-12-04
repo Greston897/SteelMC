@@ -14,9 +14,10 @@
 //!   only spawners and commands create it;
 //! * the hopping goals are collapsed into `custom_server_ai_step` instead of a
 //!   `MagmaCubeKeepOnJumpingGoal` / `SlimeRandomDirectionGoal` pair;
-//! * `AbstractCubeMob.push` contact damage against iron golems is not wired,
-//!   because Steel has no entity-push hook a mob can react to. The player path
-//!   (`playerTouch`) is wired through [`Entity::player_touch`];
+//! * `AbstractCubeMob.push` contact damage against iron golems runs from the AI
+//!   step instead of the push callback, for the same reason as in `Slime`; the
+//!   checks are vanilla's and live in [`super::cube_mob::hurt_touching_iron_golems`].
+//!   The player path (`playerTouch`) is wired through [`Entity::player_touch`];
 //! * lava particles and the squish animation are client-side in vanilla.
 
 use std::iter::empty;
@@ -448,6 +449,13 @@ impl LivingEntity for MagmaCubeEntity {
 
     fn server_ai_step(&self, entity: &SharedEntity) {
         Mob::mob_server_ai_step(self, entity);
+        // Vanilla `AbstractCubeMob.push`: touching an iron golem hurts it.
+        cube_mob::hurt_touching_iron_golems(
+            self,
+            entity,
+            self.can_deal_damage(),
+            self.attack_damage(),
+        );
     }
 
     fn ai_step(&self, entity: &SharedEntity) -> Option<MoveResult> {
@@ -511,16 +519,20 @@ impl PathfinderMob for MagmaCubeEntity {}
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
-    use std::sync::Weak;
+    use std::sync::{Arc, Weak};
 
     use glam::DVec3;
     use simdnbt::borrow::read_compound;
     use simdnbt::owned::NbtCompound;
     use steel_registry::{init_vanilla_registry, vanilla_attributes, vanilla_entities};
+    use steel_utils::ChunkPos;
     use steel_utils::nbt::NbtValueInput as _;
 
     use super::MagmaCubeEntity;
-    use crate::entity::{Entity, LivingEntity};
+    use crate::bootstrap::init_globals;
+    use crate::entity::entities::mobs::hostile::IronGolemEntity;
+    use crate::entity::{Entity, LivingEntity, Mob, SharedEntity, next_entity_id};
+    use crate::test_support::{fresh_test_world, insert_ready_full_chunk};
 
     fn cube() -> MagmaCubeEntity {
         init_vanilla_registry();
@@ -580,5 +592,48 @@ mod tests {
         // Steel does not read `Health` back from NBT yet, so the loaded cube
         // keeps its creation health instead of `reset_health` overriding it.
         assert!((loaded.get_health() - 1.0).abs() < 1e-4);
+    }
+
+    /// Vanilla `AbstractCubeMob.push` through `MagmaCube.canDealDamage`: even a
+    /// size-one magma cube hurts a golem, for size plus two.
+    #[test]
+    fn a_magma_cube_touching_an_iron_golem_hurts_it_for_size_plus_two() {
+        init_globals();
+        let fixture = fresh_test_world("magma_cube_golem_touch");
+        let world = &fixture.world;
+        insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+
+        let golem: SharedEntity = Arc::new(IronGolemEntity::new(
+            &vanilla_entities::IRON_GOLEM,
+            next_entity_id(),
+            DVec3::new(8.5, 65.0, 8.5),
+            Arc::downgrade(world),
+        ));
+        world
+            .try_add_entity(Arc::clone(&golem))
+            .expect("test golem should attach to the loaded chunk");
+
+        let cube: SharedEntity = Arc::new(MagmaCubeEntity::new(
+            &vanilla_entities::MAGMA_CUBE,
+            next_entity_id(),
+            DVec3::new(8.5, 65.0, 8.5),
+            Arc::downgrade(world),
+        ));
+        world
+            .try_add_entity(Arc::clone(&cube))
+            .expect("test cube should attach to the loaded chunk");
+        let magma = cube
+            .downcast_ref::<MagmaCubeEntity>()
+            .expect("magma cube is concrete");
+        magma.set_size(2, true);
+        assert!((magma.attack_damage() - 4.0).abs() < 1e-4);
+        Mob::mob_server_ai_step(magma, &cube);
+
+        let golem_living = golem.as_living_entity().expect("iron golems are living");
+        assert!(
+            (golem_living.get_health() - (golem_living.get_max_health() - 4.0)).abs() < 1e-4,
+            "a size-two magma cube must deal four damage, health is {}",
+            golem_living.get_health()
+        );
     }
 }

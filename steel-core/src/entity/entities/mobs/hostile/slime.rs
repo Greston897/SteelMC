@@ -12,8 +12,11 @@
 //! * the hopping goals are collapsed into `custom_server_ai_step` instead of a
 //!   `SlimeKeepOnJumpingGoal` / `SlimeRandomDirectionGoal` pair, so a slime
 //!   always hops along its current facing instead of picking a random direction;
-//! * `AbstractCubeMob.push` contact damage against iron golems is not wired,
-//!   because Steel has no entity-push hook a mob can react to. The player path
+//! * `AbstractCubeMob.push` contact damage against iron golems runs from the AI
+//!   step instead of the push callback, because Steel's push machinery only
+//!   reports contacts to the entity being pushed and a cube is not pushable. The
+//!   checks themselves are vanilla's: see
+//!   [`super::cube_mob::hurt_touching_iron_golems`]. The player path
 //!   (`playerTouch`) is wired through [`Entity::player_touch`];
 //! * the squish animation is client-side state in vanilla and is not synced.
 
@@ -430,6 +433,13 @@ impl LivingEntity for SlimeEntity {
 
     fn server_ai_step(&self, entity: &SharedEntity) {
         Mob::mob_server_ai_step(self, entity);
+        // Vanilla `AbstractCubeMob.push`: touching an iron golem hurts it.
+        cube_mob::hurt_touching_iron_golems(
+            self,
+            entity,
+            self.can_deal_damage(),
+            self.attack_damage(),
+        );
     }
 
     fn ai_step(&self, entity: &SharedEntity) -> Option<MoveResult> {
@@ -501,6 +511,7 @@ mod tests {
     use glam::DVec3;
     use simdnbt::borrow::read_compound;
     use simdnbt::owned::NbtCompound;
+    use steel_registry::entity_type::EntityTypeRef;
     use steel_registry::{
         init_vanilla_registry, vanilla_attributes, vanilla_damage_types, vanilla_entities,
     };
@@ -510,8 +521,10 @@ mod tests {
     use super::SlimeEntity;
     use crate::bootstrap::init_globals;
     use crate::entity::damage::DamageSource;
-    use crate::entity::{Entity, LivingEntity, SharedEntity, next_entity_id};
+    use crate::entity::entities::mobs::hostile::IronGolemEntity;
+    use crate::entity::{Entity, LivingEntity, Mob, SharedEntity, next_entity_id};
     use crate::test_support::{fresh_test_world, insert_ready_full_chunk};
+    use crate::world::World;
 
     fn slime() -> SlimeEntity {
         init_vanilla_registry();
@@ -620,6 +633,108 @@ mod tests {
                 && entity.id() != tiny.id()
         });
         assert_eq!(after.len(), children.len(), "size-one slimes do not split");
+    }
+
+    fn spawn_golem(world: &Arc<World>, position: DVec3) -> SharedEntity {
+        let golem: SharedEntity = Arc::new(IronGolemEntity::new(
+            &vanilla_entities::IRON_GOLEM,
+            next_entity_id(),
+            position,
+            Arc::downgrade(world),
+        ));
+        world
+            .try_add_entity(Arc::clone(&golem))
+            .expect("test golem should attach to the loaded chunk");
+        golem
+    }
+
+    fn spawn_cube(
+        world: &Arc<World>,
+        entity_type: EntityTypeRef,
+        position: DVec3,
+        size: i32,
+    ) -> SharedEntity {
+        let cube: SharedEntity = Arc::new(SlimeEntity::new(
+            entity_type,
+            next_entity_id(),
+            position,
+            Arc::downgrade(world),
+        ));
+        world
+            .try_add_entity(Arc::clone(&cube))
+            .expect("test cube should attach to the loaded chunk");
+        cube.downcast_ref::<SlimeEntity>()
+            .expect("slime is concrete")
+            .set_size(size, true);
+        cube
+    }
+
+    /// Vanilla `AbstractCubeMob.push`: a slime that touches an iron golem hurts
+    /// it for `getAttackDamage`, through the same checks `dealDamage` runs.
+    #[test]
+    fn a_slime_touching_an_iron_golem_hurts_it() {
+        init_globals();
+        let fixture = fresh_test_world("slime_golem_touch");
+        let world = &fixture.world;
+        insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+
+        let golem = spawn_golem(world, DVec3::new(8.5, 65.0, 8.5));
+
+        // A size-two slime hits for two, exactly like vanilla.
+        let slime = spawn_cube(world, &vanilla_entities::SLIME, DVec3::new(8.5, 65.0, 8.5), 2);
+        Mob::mob_server_ai_step(
+            slime
+                .downcast_ref::<SlimeEntity>()
+                .expect("slime is concrete"),
+            &slime,
+        );
+        let golem_living = golem.as_living_entity().expect("iron golems are living");
+        assert!(
+            (golem_living.get_health() - (golem_living.get_max_health() - 2.0)).abs() < 1e-4,
+            "a size-two slime must deal two damage, health is {}",
+            golem_living.get_health()
+        );
+
+        // A tiny slime never deals contact damage, so the golem keeps its health.
+        let before = golem_living.get_health();
+        let tiny = spawn_cube(world, &vanilla_entities::SLIME, DVec3::new(8.5, 65.0, 8.5), 1);
+        Mob::mob_server_ai_step(
+            tiny.downcast_ref::<SlimeEntity>()
+                .expect("slime is concrete"),
+            &tiny,
+        );
+        assert!((golem_living.get_health() - before).abs() < 1e-4);
+    }
+
+    /// A golem out of reach is untouched, and a NoAI cube never hurts anything
+    /// (vanilla `canDealDamage` needs `isEffectiveAi`).
+    #[test]
+    fn a_slime_leaves_out_of_reach_or_no_ai_golems_alone() {
+        init_globals();
+        let fixture = fresh_test_world("slime_golem_reach");
+        let world = &fixture.world;
+        insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+
+        let golem = spawn_golem(world, DVec3::new(8.5, 65.0, 16.5));
+        let golem_living = golem.as_living_entity().expect("iron golems are living");
+        let before = golem_living.get_health();
+
+        let slime = spawn_cube(world, &vanilla_entities::SLIME, DVec3::new(8.5, 65.0, 8.5), 4);
+        Mob::mob_server_ai_step(
+            slime
+                .downcast_ref::<SlimeEntity>()
+                .expect("slime is concrete"),
+            &slime,
+        );
+        assert!((golem_living.get_health() - before).abs() < 1e-4);
+
+        // NoAI: the cube is not effective AI, so `canDealDamage` is false.
+        let no_ai = spawn_cube(world, &vanilla_entities::SLIME, DVec3::new(8.5, 65.0, 8.5), 4);
+        let no_ai_slime = no_ai
+            .downcast_ref::<SlimeEntity>()
+            .expect("slime is concrete");
+        no_ai_slime.set_no_ai(true);
+        assert!(!no_ai_slime.can_deal_damage());
     }
 
     #[test]

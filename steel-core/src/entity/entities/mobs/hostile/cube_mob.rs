@@ -11,9 +11,12 @@
 //! of the two vanilla classes it models.
 
 use glam::DVec3;
+use steel_registry::item_stack::ItemStack;
+use steel_registry::{sound_events, vanilla_entities};
 
-use crate::entity::Mob;
 use crate::entity::conversion::{AfterConversion, ConversionParams, ConversionType, convert_to};
+use crate::entity::{Entity, LivingEntity, Mob, SharedEntity};
+use crate::world::World;
 
 /// Smallest vanilla cube size (`AbstractCubeMob.MIN_SIZE`).
 pub(crate) const MIN_SIZE: i32 = 1;
@@ -112,6 +115,69 @@ pub(crate) fn random_spawn_size(special_multiplier: f32) -> i32 {
         size_scale += 1;
     }
     1 << size_scale
+}
+
+/// Vanilla `AbstractCubeMob.push`: a cube that is pushed into an iron golem
+/// hurts it.
+///
+/// `can_deal_damage` is the subclass check — `Slime` needs a non-tiny cube with
+/// an active AI, `MagmaCube` only an active AI — and `damage` is the subclass
+/// attack damage. Every other gate matches vanilla `dealDamage`: the cube must
+/// be alive, teams must allow the hit, the golem must be inside the cube's melee
+/// reach and visible. The golem is found the way vanilla `LivingEntity.pushEntities`
+/// finds it, through the pushable-entity selector over the cube's own box, so a
+/// golem that cannot be pushed is never hurt either.
+///
+/// `cube` and `shared` describe the same entity; `shared` exists so the damage
+/// source can name the attacker.
+pub(crate) fn hurt_touching_iron_golems<C>(
+    cube: &C,
+    shared: &SharedEntity,
+    can_deal_damage: bool,
+    damage: f64,
+) where
+    C: Mob,
+{
+    if !can_deal_damage || !LivingEntity::is_alive(cube) {
+        return;
+    }
+    let Some(world) = cube.level() else {
+        return;
+    };
+    if !world.tick_runs_normally() {
+        return;
+    }
+
+    let candidates = world
+        .get_entities_in_aabb_matching(&cube.bounding_box(), |entity| {
+            entity.entity_type() == &vanilla_entities::IRON_GOLEM
+        });
+    if candidates.is_empty() {
+        return;
+    }
+    let pushable = World::filter_pushable_entities(cube.as_entity_event_source(), candidates);
+
+    for golem in &pushable {
+        if cube.is_allied_to(golem.as_ref()) {
+            continue;
+        }
+        let Some(golem_living) = golem.as_living_entity() else {
+            continue;
+        };
+        if !cube.is_within_melee_attack_range(golem_living)
+            || !cube.has_line_of_sight(golem.as_ref())
+        {
+            continue;
+        }
+
+        let source = cube.mob_attack_damage_source(&ItemStack::empty(), shared);
+        if golem.hurt(&world, &source, damage as f32) {
+            // Vanilla draws the attack pitch from the cube's own random and only
+            // plays the sound once the hurt landed.
+            let pitch = (rand::random::<f32>() - rand::random::<f32>()) * 0.2 + 1.0;
+            cube.play_sound(&sound_events::ENTITY_SLIME_ATTACK, 1.0, pitch);
+        }
+    }
 }
 
 /// Splits a dying cube into two to four half-sized children.
