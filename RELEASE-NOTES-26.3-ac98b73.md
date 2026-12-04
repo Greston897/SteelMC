@@ -1,6 +1,6 @@
 # SteelMC 26.3 — геймплейные фиксы (сборка `ac98b73`)
 
-Сборка: `mc26.3-protocol-fix-x86_64-ac98b73` (`x86_64-unknown-linux-gnu`).
+Сборка: `mc26.3-protocol-fix-x86_64-77d7c62` (`x86_64-unknown-linux-gnu`); код идентичен `ac98b73`, отличается только этот файл заметок.
 Все проверки GitHub Actions зелёные: Lint, Test (5774 теста), MSPT Profiler,
 Full Conformance, Live Server Smoke, Vanilla Evidence, Headless Source Coverage,
 Release.
