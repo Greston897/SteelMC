@@ -121,3 +121,116 @@ impl ItemBehavior for HangingSignItem {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use steel_registry::blocks::properties::{BlockStateProperties, Direction};
+    use steel_registry::{init_vanilla_registry, vanilla_blocks};
+    use steel_utils::types::UpdateFlags;
+    use steel_utils::{BlockPos, ChunkPos};
+
+    use super::*;
+    use crate::behavior::init_behaviors;
+    use crate::test_support::{TestWorld, fresh_test_world, insert_ready_full_chunk};
+
+    fn hanging_world(name: &str) -> (TestWorld, BlockPos) {
+        init_vanilla_registry();
+        init_behaviors();
+        let fixture = fresh_test_world(name);
+        insert_ready_full_chunk(&fixture.world, ChunkPos::new(0, 0));
+        let pos = BlockPos::new(8, 64, 8);
+        (fixture, pos)
+    }
+
+    /// Vanilla `WallHangingSignBlock.canAttachTo`: a wall hanging sign joins a
+    /// solid block behind it, and refuses air.
+    #[test]
+    fn a_wall_hanging_sign_needs_a_sturdy_neighbour() {
+        let (fixture, pos) = hanging_world("hanging_sign_attach");
+        let world = &fixture.world;
+        let north = Direction::North.relative(pos);
+
+        assert!(
+            !can_attach_to(world, Direction::South, north, Direction::South),
+            "air must not support a wall hanging sign"
+        );
+
+        assert!(world.set_block(
+            north,
+            vanilla_blocks::STONE.default_state(),
+            UpdateFlags::UPDATE_NONE
+        ));
+        assert!(
+            can_attach_to(world, Direction::South, north, Direction::South),
+            "a solid block supports the sign"
+        );
+    }
+
+    /// Vanilla `WallHangingSignBlock.canAttachTo`: two wall hanging signs on the
+    /// same axis attach to each other, different axes do not.
+    #[test]
+    fn wall_hanging_signs_attach_only_on_the_same_axis() {
+        let (fixture, pos) = hanging_world("hanging_sign_axis");
+        let world = &fixture.world;
+        let north = Direction::North.relative(pos);
+
+        let along_x = vanilla_blocks::OAK_WALL_HANGING_SIGN
+            .default_state()
+            .set_value(&BlockStateProperties::HORIZONTAL_FACING, Direction::East);
+        assert!(world.set_block(north, along_x, UpdateFlags::UPDATE_NONE));
+        assert!(
+            can_attach_to(world, Direction::West, north, Direction::South),
+            "an east-facing sign shares the X axis with a west-facing one"
+        );
+        assert!(
+            !can_attach_to(world, Direction::South, north, Direction::South),
+            "an east-facing sign does not support a south-facing one"
+        );
+    }
+
+    /// Vanilla `WallHangingSignBlock.canPlace`: a wall sign needs one of its two
+    /// sides to attach, a ceiling sign needs no extra check.
+    #[test]
+    fn wall_placement_requires_a_side_to_attach() {
+        let (fixture, pos) = hanging_world("hanging_sign_place");
+        let world = &fixture.world;
+        let wall_state = vanilla_blocks::OAK_WALL_HANGING_SIGN
+            .default_state()
+            .set_value(&BlockStateProperties::HORIZONTAL_FACING, Direction::South);
+        let ceiling_state = vanilla_blocks::OAK_HANGING_SIGN.default_state();
+
+        assert!(
+            !can_place_hanging_sign(world, wall_state, pos),
+            "a wall sign with nothing beside it must not place"
+        );
+        assert!(
+            can_place_hanging_sign(world, ceiling_state, pos),
+            "a ceiling sign has no extra placement check"
+        );
+
+        // Facing south, the sign's sides are east and west.
+        let east = Direction::East.relative(pos);
+        assert!(world.set_block(
+            east,
+            vanilla_blocks::STONE.default_state(),
+            UpdateFlags::UPDATE_NONE
+        ));
+        assert!(
+            can_place_hanging_sign(world, wall_state, pos),
+            "a solid block on either side is enough"
+        );
+    }
+
+    /// The item wraps the ceiling block and the wall block with an upward
+    /// standing face, exactly like vanilla `HangingSignItem`.
+    #[test]
+    fn the_item_wraps_both_hanging_sign_blocks() {
+        init_vanilla_registry();
+        let item = HangingSignItem::new(
+            &vanilla_blocks::OAK_HANGING_SIGN,
+            &vanilla_blocks::OAK_WALL_HANGING_SIGN,
+        );
+        assert_eq!(item.ceiling_block.key, vanilla_blocks::OAK_HANGING_SIGN.key);
+        assert_eq!(item.wall_block.key, vanilla_blocks::OAK_WALL_HANGING_SIGN.key);
+    }
+}
