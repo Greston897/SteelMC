@@ -2008,6 +2008,7 @@ impl WorldEntityManager {
         dirty
     }
 
+    /// Ticks every live entity once and returns the chunks that need a dirty mark.
     pub fn tick_entities(
         &self,
         tick_count: i32,

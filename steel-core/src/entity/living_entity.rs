@@ -4003,7 +4003,7 @@ mod shield_tests {
     #[test]
     fn the_shield_disable_timer_counts_down_and_saturates() {
         init_vanilla_registry();
-        let base = crate::entity::LivingEntityBase::new(&vanilla_entities::ZOMBIE);
+        let base = super::LivingEntityBase::new(&vanilla_entities::ZOMBIE);
         assert_eq!(base.shield_disabled_ticks(), 0);
         base.disable_shield(100);
         assert_eq!(base.shield_disabled_ticks(), 100);

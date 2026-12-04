@@ -31,6 +31,7 @@ use crate::behavior::block::drop_from_block_interact_loot_table;
 use crate::entity::Entity;
 use crate::entity::entities::ItemEntity;
 use crate::entity::next_entity_id;
+use crate::inventory::container::Container;
 use crate::inventory::lock::ContainerRef;
 use crate::player::Player;
 use crate::player::player_inventory::Prediction::ServerOnly;
@@ -50,7 +51,7 @@ enum Destination {
     Insert,
 }
 
-fn count_integer() -> super::super::brigadier::ArgumentType {
+const fn count_integer() -> super::super::brigadier::ArgumentType {
     super::super::brigadier::ArgumentType::integer(1, 99)
 }
 
@@ -193,7 +194,7 @@ fn dispatch(
                         let mut leftover = item;
                         {
                             let mut guard = container.lock();
-                            crate::inventory::container::Container::add(&mut *guard, &mut leftover);
+                            Container::add(&mut *guard, &mut leftover);
                         }
                         // Vanilla `Container.setChanged` runs once per insert.
                         container.mark_changed();
