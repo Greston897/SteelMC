@@ -28,9 +28,9 @@ use super::super::{
     registration::CommandRegistration,
 };
 use crate::behavior::block::drop_from_block_interact_loot_table;
+use crate::entity::Entity;
 use crate::entity::entities::ItemEntity;
 use crate::entity::next_entity_id;
-use crate::entity::entity::Entity;
 use crate::inventory::lock::ContainerRef;
 use crate::player::Player;
 use crate::player::player_inventory::Prediction::ServerOnly;
@@ -142,7 +142,8 @@ fn dispatch(
             let block = context
                 .coordinates("targetPos")?
                 .block_pos(context.source());
-            (block.center(), block)
+            let (x, y, z) = block.get_center();
+            (DVec3::new(x, y, z), block)
         }
     };
 
