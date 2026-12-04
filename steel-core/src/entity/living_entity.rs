@@ -993,8 +993,11 @@ pub trait LivingEntity: Entity {
         self.record_combat_damage(source);
 
         if damage != 0.0 {
+            // Vanilla `LivingEntity.actuallyHurt` spends the absorption once,
+            // through `setAbsorptionAmount(absorption - (f - amount))` above.
+            // The old code deducted the absorbed amount a second time here,
+            // which silently drained every absorption heart twice per hit.
             self.set_health(self.get_health() - damage);
-            self.set_absorption_amount(self.get_absorption_amount() - damage);
             self.game_event(&vanilla_game_events::ENTITY_DAMAGE);
         }
     }

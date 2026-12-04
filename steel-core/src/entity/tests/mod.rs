@@ -232,6 +232,33 @@ fn spawn_data_clamps_position_and_refreshes_old_transform() {
     assert_eq!(entity.base().old_rotation(), (90.0, -30.0));
 }
 
+/// Vanilla `LivingEntity.actuallyHurt` spends absorption exactly once:
+/// `damage = f - absorption`, then `absorption -= (f - damage)`. Steel used to
+/// subtract the absorbed amount twice, so a 10-point hit drained four absorption
+/// hearts instead of two.
+#[test]
+fn a_hit_spends_absorption_only_once() {
+    init_vanilla_registry();
+    let world = test_world();
+    let entity = LivingFluidTestEntity::new_in_world(0.0, 0.0, true, Arc::clone(&world));
+    entity
+        .attributes()
+        .lock()
+        .set_base_value(vanilla_attributes::MAX_ABSORPTION, 10.0);
+    entity.set_absorption_amount(6.0);
+    entity.set_health(20.0);
+
+    let source = DamageSource::environment(&vanilla_damage_types::GENERIC);
+    assert!(entity.hurt(&world, &source, 2.0));
+
+    assert_eq!(entity.get_health().to_bits(), 20.0_f32.to_bits());
+    assert_eq!(
+        entity.get_absorption_amount().to_bits(),
+        4.0_f32.to_bits(),
+        "a 2-point hit must cost exactly 2 absorption points"
+    );
+}
+
 #[test]
 fn command_data_compare_nbt_contains_implemented_living_data() {
     init_vanilla_registry();
