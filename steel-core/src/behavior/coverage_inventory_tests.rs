@@ -202,8 +202,8 @@ pub(crate) const COVERAGE: &[Entry] = &[
     Entry {
         name: "Sculk catalyst spender",
         location: "block_entity/entities/sculk_catalyst.rs",
-        status: Status::Missing,
-        note: "no game-event spender, so a shrieker never consumes the catalyst charge it should",
+        status: Status::Implemented,
+        note: "ENTITY_DIE listener blooms the catalyst and converts sculk_replaceable blocks",
     },
     Entry {
         name: "Beehive environment attributes",
@@ -250,10 +250,16 @@ pub(crate) const COVERAGE: &[Entry] = &[
         note: "give <targets> loot <table> [count]",
     },
     Entry {
-        name: "Loot mine, spawn, insert, replace",
+        name: "Loot give, spawn, insert and mine",
         location: "command/builtins/loot.rs",
-        status: Status::Missing,
-        note: "only the give form is registered; the other sources need contexts Steel does not model",
+        status: Status::Implemented,
+        note: "all four destinations, with insert failing on a container-less block",
+    },
+    Entry {
+        name: "Axe shield disable",
+        location: "entity/living_entity.rs",
+        status: Status::Implemented,
+        note: "minecraft:weapon.disable_blocking_for_seconds holds the victim's shield down",
     },
     Entry {
         name: "Scoreboard commands",

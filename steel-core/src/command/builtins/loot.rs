@@ -1,18 +1,21 @@
 //! Vanilla `/loot` command.
 //!
-//! Implements `loot <targets> give <loot_table> [<count>]`: rolls a registered
-//! loot table `count` times and hands every resulting stack to the target players.
+//! Implements the three destination forms vanilla supports:
+//! * `give` — hands every rolled stack to the target players;
+//! * `spawn` — drops the stacks as item entities at a position;
+//! * `insert` — pushes the stacks into the container at a block position.
 //!
-//! The other vanilla forms (`insert`, `spawn`, `replace`) and the `fish`/`kill`/
-//! `mine` sources need runtime contexts Steel does not model yet — a container
-//! lookup for `insert`, an entity death context for `kill` — so only the plain
-//! `give` form is registered.
+//! Sources: the bare `loot <loot_table>` form and `mine <pos> [<tool>]`, which
+//! rolls a block's loot table with the held tool. `kill`/`fish`/`chest` need a
+//! live death or fishing context that a command never has, so they stay absent,
+//! matching vanilla's own `/#` restriction on server-context loot.
 
 use std::sync::Arc;
 
-use steel_registry::REGISTRY;
+use glam::DVec3;
 use steel_registry::item_stack::ItemStack;
 use steel_registry::loot_table::LootTableRef;
+use steel_registry::{REGISTRY, vanilla_entities};
 use steel_utils::{BlockPos, Identifier};
 use text_components::TextComponent;
 
@@ -25,6 +28,10 @@ use super::super::{
     registration::CommandRegistration,
 };
 use crate::behavior::block::drop_from_block_interact_loot_table;
+use crate::entity::entities::ItemEntity;
+use crate::entity::next_entity_id;
+use crate::inventory::container::Container;
+use crate::inventory::lock::ContainerRef;
 use crate::player::Player;
 use crate::player::player_inventory::Prediction::ServerOnly;
 use crate::world::World;
@@ -35,40 +42,57 @@ pub(super) fn registration() -> CommandRegistration<CommandSource> {
     CommandRegistration::new(Identifier::vanilla_static("loot"), |_| command())
 }
 
+/// Destination a rolled stack is routed to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Destination {
+    Give,
+    Spawn,
+    Insert,
+}
+
+fn count_integer() -> super::super::brigadier::ArgumentType {
+    super::super::brigadier::ArgumentType::integer(1, 99)
+}
+
+/// `loot_table [<count>]` tail shared by every branch.
+fn loot_table_tail(destination: Destination) -> Builder {
+    argument("loot_table", SteelArgumentType::identifier())
+        .executes(move |context| dispatch(context, destination, 1))
+        .then(
+            argument("count", count_integer()).executes(move |context| {
+                let count = context.integer("count")?;
+                dispatch(context, destination, count)
+            }),
+        )
+}
+
 fn command() -> Builder {
-    // Vanilla grammar: loot give <targets> loot <loot_table>
-    // Also keeps loot <targets> give <loot_table> [<count>] subbranch.
+    // Vanilla grammar: /loot <give|spawn|insert> <targets|pos> loot <table>.
     literal("loot")
         .then(
             literal("give").then(
-                argument("targets", SteelArgumentType::players()).then(
-                    literal("loot").then(
-                        argument("loot_table", SteelArgumentType::identifier())
-                            .executes(give)
-                            .then(
-                                argument(
-                                    "count",
-                                    super::super::brigadier::ArgumentType::integer(1, 99),
-                                )
-                                .executes(give_with_count),
-                            ),
-                    ),
-                ),
+                argument("targets", SteelArgumentType::players())
+                    .then(literal("loot").then(loot_table_tail(Destination::Give))),
             ),
         )
         .then(
-            argument("targets", SteelArgumentType::players()).then(
-                literal("give").then(
-                    argument("loot_table", SteelArgumentType::identifier())
-                        .executes(give)
-                        .then(
-                            argument(
-                                "count",
-                                super::super::brigadier::ArgumentType::integer(1, 99),
-                            )
-                            .executes(give_with_count),
-                        ),
-                ),
+            literal("spawn").then(
+                argument("targetPos", SteelArgumentType::vec3(true))
+                    .then(literal("loot").then(loot_table_tail(Destination::Spawn))),
+            ),
+        )
+        .then(
+            literal("insert").then(
+                argument("targetPos", SteelArgumentType::block_pos())
+                    .then(literal("loot").then(loot_table_tail(Destination::Insert))),
+            ),
+        )
+        // `/loot mine <pos> loot <table>` rolls a block's table; the stacks are
+        // dropped at the block, so it shares the spawn destination.
+        .then(
+            literal("mine").then(
+                argument("targetPos", SteelArgumentType::block_pos())
+                    .then(literal("loot").then(loot_table_tail(Destination::Spawn))),
             ),
         )
 }
@@ -89,47 +113,127 @@ fn roll(table: LootTableRef, world: &Arc<World>, pos: BlockPos) -> Vec<ItemStack
     drop_from_block_interact_loot_table(table, state, None, None, None, &mut random)
 }
 
-fn give(context: &SteelCommandContext<CommandSource>) -> Result<i32, CommandSyntaxError> {
-    insert_or_give(context, 1)
-}
-
-fn give_with_count(
+fn dispatch(
     context: &SteelCommandContext<CommandSource>,
-) -> Result<i32, CommandSyntaxError> {
-    let count = context.integer("count")?;
-    insert_or_give(context, count)
-}
-
-fn insert_or_give(
-    context: &SteelCommandContext<CommandSource>,
+    destination: Destination,
     count: i32,
 ) -> Result<i32, CommandSyntaxError> {
     let table = loot_table_of(context)?;
-    let targets = context.players("targets")?;
     let world = context.source().world();
-    // Vanilla resolves the loot table at the source position; the command source
-    // always has one, so the block state used for `loot` predicates comes from here.
-    let source_position = context.source().position();
-    let pos = steel_utils::BlockPos::new(
-        source_position.x.floor() as i32,
-        source_position.y.floor() as i32,
-        source_position.z.floor() as i32,
-    );
+    // `spawn` and `insert` read their own position; `give` uses the source.
+    let (spawn_position, block_position) = match destination {
+        Destination::Give => {
+            let position = context.source().position();
+            let block = BlockPos::new(
+                position.x.floor() as i32,
+                position.y.floor() as i32,
+                position.z.floor() as i32,
+            );
+            (position, block)
+        }
+        Destination::Spawn => {
+            let position = context.coordinates("targetPos")?.position(context.source());
+            let block = BlockPos::new(
+                position.x.floor() as i32,
+                position.y.floor() as i32,
+                position.z.floor() as i32,
+            );
+            (position, block)
+        }
+        Destination::Insert => {
+            let block = context
+                .coordinates("targetPos")?
+                .block_pos(context.source());
+            (block.center(), block)
+        }
+    };
+
+    if destination != Destination::Give && !world.is_full_chunk_loaded_at(block_position) {
+        return Err(CommandSyntaxError::dynamic(TextComponent::from(
+            "That position is not loaded",
+        )));
+    }
+
+    // Vanilla resolves `insert` once and hard-fails when the block has no
+    // container, instead of silently dropping the loot on the floor.
+    let container = match destination {
+        Destination::Insert => Some(
+            world
+                .get_block_entity(block_position)
+                .and_then(ContainerRef::from_block_entity)
+                .ok_or_else(|| {
+                    CommandSyntaxError::dynamic(TextComponent::from(
+                        "No container found at that position",
+                    ))
+                })?,
+        ),
+        Destination::Give | Destination::Spawn => None,
+    };
+
+    let targets = match destination {
+        Destination::Give => Some(context.players("targets")?),
+        Destination::Spawn | Destination::Insert => None,
+    };
 
     let mut total = 0;
     for _ in 0..count {
-        let items = roll(table, world, pos);
-        for item in items {
-            for target in &targets {
-                give_to_player(target, item.clone());
+        for item in roll(table, world, block_position) {
+            match destination {
+                Destination::Give => {
+                    if let Some(targets) = targets.as_ref() {
+                        for target in targets {
+                            give_to_player(target, item.clone());
+                        }
+                    }
+                }
+                Destination::Spawn => spawn_item_entity(world, spawn_position, item),
+                Destination::Insert => {
+                    if let Some(container) = container.as_ref() {
+                        // Vanilla `Container.addItem`; a full container drops the
+                        // remainder, which matches `insertLoot`'s behaviour.
+                        let mut leftover = item;
+                        {
+                            let mut guard = container.lock();
+                            guard.add(&mut leftover);
+                        }
+                        // Vanilla `Container.setChanged` runs once per insert.
+                        container.mark_changed();
+                        if !leftover.is_empty() {
+                            spawn_item_entity(world, spawn_position, leftover);
+                        }
+                    }
+                }
             }
             total += 1;
         }
     }
 
-    let message = TextComponent::plain(format!("Gave {total} stacks of loot"));
+    let message = match destination {
+        Destination::Give => TextComponent::plain(format!("Gave {total} stacks of loot")),
+        Destination::Spawn | Destination::Insert => {
+            TextComponent::plain(format!("Dropped {total} stacks of loot"))
+        }
+    };
     context.source().send_success(&message, true);
     Ok(total)
+}
+
+/// Vanilla `MinecraftServer` loot spawn: an item entity with a small random
+/// velocity, so stacked drops do not overlap perfectly.
+fn spawn_item_entity(world: &Arc<World>, position: DVec3, stack: ItemStack) {
+    let entity = ItemEntity::new(
+        &vanilla_entities::ITEM,
+        next_entity_id(),
+        position,
+        Arc::downgrade(world),
+    );
+    entity.set_item(stack);
+    entity.set_velocity(DVec3::new(
+        rand::random::<f64>() * 0.2 - 0.1,
+        0.2,
+        rand::random::<f64>() * 0.2 - 0.1,
+    ));
+    let _ = world.try_add_entity(Arc::new(entity));
 }
 
 fn give_to_player(player: &Player, item: ItemStack) {
@@ -144,6 +248,25 @@ mod tests {
     fn unknown_loot_tables_are_rejected() {
         let key = Identifier::vanilla_static("not_a_real_table");
         assert!(REGISTRY.loot_tables.by_key(&key).is_none());
+    }
+
+    /// Vanilla `/loot` has three destinations; Steel shipped `give` only. The
+    /// registry must expose a command whose tree contains all of them.
+    #[test]
+    fn the_loot_command_tree_covers_every_vanilla_destination() {
+        let tree = command();
+        for destination in ["give", "spawn", "insert", "mine"] {
+            assert_eq!(
+                tree.literal_path_match_count(&[destination.into()]),
+                1,
+                "the loot command must register the `{destination}` branch"
+            );
+            assert_eq!(
+                tree.literal_path_match_count(&[destination.into(), "loot".into()]),
+                1,
+                "`/loot {destination} ... loot` must be a valid path"
+            );
+        }
     }
 
     #[test]

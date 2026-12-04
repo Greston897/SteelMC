@@ -687,6 +687,11 @@ struct LivingEntityState {
     active_item_use: Option<ActiveItemUseState>,
     no_jump_delay: i32,
     no_action_time: i32,
+    /// Vanilla `LivingEntity.disabledShield` as a countdown in ticks. A hit from
+    /// a weapon carrying `minecraft:weapon.disable_blocking_for_seconds` (every
+    /// vanilla axe, 5 s) sets this; while it is non-zero the entity is not
+    /// `is_blocking`, so the shield stops reducing damage.
+    shield_disabled_ticks: i32,
 }
 
 impl LivingEntityState {
@@ -730,6 +735,7 @@ impl LivingEntityState {
             active_item_use: None,
             no_jump_delay: 0,
             no_action_time: 0,
+            shield_disabled_ticks: 0,
         }
     }
 
@@ -1122,6 +1128,29 @@ impl LivingEntityBase {
     /// Increments the no-action-time counter by one tick.
     pub fn increment_no_action_time(&self) {
         self.state.lock().no_action_time += 1;
+    }
+
+    /// Returns the remaining ticks of the shield-disable timer.
+    #[must_use]
+    pub fn shield_disabled_ticks(&self) -> i32 {
+        self.state.lock().shield_disabled_ticks
+    }
+
+    /// Disables this entity's shield for `ticks`, matching vanilla
+    /// `LivingEntity.hurtServer`'s `disabledShield` assignment.
+    pub fn disable_shield(&self, ticks: i32) {
+        let mut state = self.state.lock();
+        // Vanilla `Math.round(seconds * 20.0F)`; callers pass ticks already, so a
+        // re-disable only ever extends the timer, never shortens it.
+        state.shield_disabled_ticks = state.shield_disabled_ticks.max(ticks);
+    }
+
+    /// Ticks the shield-disable timer down by one, saturating at zero.
+    pub fn tick_shield_disabled(&self) {
+        let mut state = self.state.lock();
+        if state.shield_disabled_ticks > 0 {
+            state.shield_disabled_ticks -= 1;
+        }
     }
 
     /// Refreshes transient item attribute modifiers for every equipment slot.

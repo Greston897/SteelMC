@@ -496,3 +496,67 @@ fn tick_entities_overload_tier_respects_count() {
         "zombie при severe должен дефериться"
     );
 }
+
+/// Vanilla never keeps a removed entity in the ticking set. Steel used to leave
+/// self-removed entities (primed TNT after its explosion) in `tick_list`
+/// forever: the MSPT profile showed `entity:tnt` with 57 calls per tick and a
+/// 283 ms worst call long after the blast, because each dead TNT was still
+/// cloned into the candidate buffer and `is_removed()`-checked every tick.
+#[test]
+fn tick_entities_purges_self_removed_entities_from_the_tick_list() {
+    let manager = WorldEntityManager::new();
+    let chunk = ChunkPos::new(0, 0);
+    load_chunk(&manager, chunk);
+
+    let entity = entity(1, 1, DVec3::new(1.0, 64.0, 1.0));
+    assert!(
+        manager
+            .add_live_entity(Arc::clone(&entity), EntityOwnership::ManagerOwned)
+            .is_ok()
+    );
+    assert!(manager.has_ticking_entities());
+
+    entity.set_removed(RemovalReason::Discarded);
+
+    let dirty_chunks = manager.tick_entities(0, true, false, 0);
+
+    assert!(
+        !manager.has_ticking_entities(),
+        "a removed entity must not stay in the ticking set"
+    );
+    assert!(
+        dirty_chunks.contains(&chunk),
+        "the removal must still dirty the chunk so clients drop the entity"
+    );
+}
+
+/// The purge must not disturb entities that are still alive: they keep ticking
+/// and the ticking counter stays non-zero.
+#[test]
+fn tick_entities_keeps_live_entities_while_purging_the_dead_ones() {
+    let manager = WorldEntityManager::new();
+    let chunk = ChunkPos::new(0, 0);
+    load_chunk(&manager, chunk);
+
+    let alive = entity(1, 1, DVec3::new(1.0, 64.0, 1.0));
+    let dead = entity(2, 2, DVec3::new(2.0, 64.0, 1.0));
+    assert!(
+        manager
+            .add_live_entity(Arc::clone(&alive), EntityOwnership::ManagerOwned)
+            .is_ok()
+    );
+    assert!(
+        manager
+            .add_live_entity(Arc::clone(&dead), EntityOwnership::ManagerOwned)
+            .is_ok()
+    );
+    dead.set_removed(RemovalReason::Discarded);
+
+    manager.tick_entities(0, true, false, 0);
+    let alive_ticks = alive.tick_count();
+
+    manager.tick_entities(1, true, false, 0);
+
+    assert_eq!(alive.tick_count(), alive_ticks + 1);
+    assert!(manager.has_ticking_entities());
+}

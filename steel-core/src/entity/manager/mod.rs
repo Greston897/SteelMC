@@ -1964,6 +1964,50 @@ impl WorldEntityManager {
     /// When `is_overloaded` is true the tick prioritizes lightest + critical
     /// first (players, combat) and round-robin defers idle AI to keep MSPT
     /// low without desync – every entity still ticks at least every 2 ticks.
+    /// Drops entities that are already marked removed from the world tick list.
+    ///
+    /// Vanilla `ServerLevel.tickNonPassenger`/`entityTickList` never keeps a
+    /// removed entity around; Steel only skipped it in the candidate scan, so a
+    /// TNT chain reaction left thousands of dead `PrimedTntEntity` values in the
+    /// tick list, each still cloned and `is_removed()`-checked on every tick.
+    /// Returns the chunks that need a dirty mark so clients still get the
+    /// removal.
+    fn purge_removed_tick_entries(&self) -> FxHashSet<ChunkPos> {
+        let mut dirty = FxHashSet::default();
+        let mut removed_ids: Vec<i32> = Vec::new();
+        {
+            let state = self.state.read();
+            if state.tick_list.is_empty() {
+                return dirty;
+            }
+            for entity_id in state.tick_list.order.iter() {
+                if state
+                    .live_by_id
+                    .get(*entity_id)
+                    .is_none_or(|entry| entry.entity.is_removed())
+                {
+                    removed_ids.push(*entity_id);
+                }
+            }
+        }
+        if removed_ids.is_empty() {
+            return dirty;
+        }
+        {
+            let mut state = self.state.write();
+            for entity_id in removed_ids {
+                if let Some(entry) = state.live_by_id.get(&entity_id)
+                    && entry.ownership == EntityOwnership::ManagerOwned
+                {
+                    dirty.insert(entry.chunk);
+                }
+                state.tick_list.remove(entity_id);
+            }
+            self.sync_ticking_entity_count(&state);
+        }
+        dirty
+    }
+
     pub fn tick_entities(
         &self,
         tick_count: i32,
@@ -1995,8 +2039,16 @@ impl WorldEntityManager {
         activation: Option<&WorldActivationSnapshot>,
         profiler: Option<(&MsptProfiler, &Arc<str>)>,
     ) -> FxHashSet<ChunkPos> {
+        // Entities that mark themselves removed (primed TNT right after its
+        // explosion, a despawned mob, a broken minecart) used to be skipped by
+        // the candidate scan forever: they stayed in `tick_list`, kept the
+        // idle-world check awake and were cloned into the candidate buffer every
+        // single tick. Vanilla drops them from the tick list immediately, so
+        // reclaim the slots here before building candidates.
+        let mut dirty_chunks = self.purge_removed_tick_entries();
         if !self.has_ticking_entities() {
-            return FxHashSet::default();
+            // The purge above may be the only thing this tick has to do.
+            return dirty_chunks;
         }
         let snapshot_start = profiler.map(|_| Instant::now());
         let activation_active = activation.filter(|snap| snap.is_active());
@@ -2011,7 +2063,7 @@ impl WorldEntityManager {
             if state.tick_list.is_empty() {
                 drop(state);
                 *self.tick_candidate_scratch.lock() = tick_candidates;
-                return FxHashSet::default();
+                return dirty_chunks;
             }
             let cap = if activation_active.is_some() {
                 // Sleeping filters usually reduce this set, but dense active crowds
@@ -2070,7 +2122,6 @@ impl WorldEntityManager {
             );
         }
 
-        let mut dirty_chunks = FxHashSet::default();
         let mut tick_batch: Option<FxHashMap<&'static str, BatchAccum>> =
             profiler.map(|_| FxHashMap::with_capacity_and_hasher(32, FxBuildHasher));
         let mut despawn_batch: Option<FxHashMap<&'static str, BatchAccum>> =

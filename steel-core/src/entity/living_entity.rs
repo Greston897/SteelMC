@@ -1,6 +1,6 @@
 use steel_math::{DEGREE_90, trig};
 use steel_registry::data_components::vanilla_components::{
-    BLOCKS_ATTACKS, DEATH_PROTECTION, USE_EFFECTS,
+    BLOCKS_ATTACKS, DEATH_PROTECTION, USE_EFFECTS, WEAPON,
 };
 use steel_registry::item_stack::ItemStack;
 use steel_registry::stat::vanilla_stat_types;
@@ -762,6 +762,7 @@ pub trait LivingEntity: Entity {
         // Vanilla `LivingEntity.blockUsingItem`: a blocking entity facing the
         // damage source reduces the damage by the `blocks_attacks` rule.
         if !source.is(&vanilla_damage_type_tags::DamageTypeTag::BYPASSES_SHIELD) {
+            self.apply_weapon_shield_disable(source);
             damage = self.block_using_item(world, source, damage);
         }
         if source.is(&vanilla_damage_type_tags::DamageTypeTag::IS_FREEZING)
@@ -1145,6 +1146,39 @@ pub trait LivingEntity: Entity {
             },
             None,
         );
+    }
+
+    /// Vanilla `LivingEntity.hurtServer` shield-disable step: a hit from a
+    /// `minecraft:weapon` whose `disable_blocking_for_seconds` is non-zero (every
+    /// vanilla axe, 5 seconds) turns the victim's shield off for that long.
+    ///
+    /// The weapon is the attacker's main-hand item, reached through the damage
+    /// source's causing entity, which matches vanilla's
+    /// `getWeaponItem(damageSource)`.
+    fn apply_weapon_shield_disable(&self, source: &DamageSource) {
+        let Some(attacker) = source.causing_entity() else {
+            return;
+        };
+        let mut disable_seconds = 0.0_f32;
+        attacker.with_equipment_slot(EquipmentSlot::MainHand, &mut |stack| {
+            if let Some(weapon) = stack.get(WEAPON) {
+                disable_seconds = weapon.disable_blocking_for_seconds;
+            }
+        });
+        if disable_seconds <= 0.0 {
+            return;
+        }
+        // Vanilla `Math.round(seconds * 20.0F)`.
+        let ticks = (disable_seconds * 20.0).round() as i32;
+        if ticks > 0 {
+            let was_blocking = self.is_blocking();
+            self.living_base().disable_shield(ticks);
+            if was_blocking {
+                // Vanilla replaces the block sound with the shield-break sound
+                // when an axe knocks the guard away.
+                self.play_sound(&sound_events::ITEM_SHIELD_BREAK, 0.8, 1.0);
+            }
+        }
     }
 
     /// Vanilla `LivingEntity.blockUsingItem`: applies the shield's
@@ -2003,12 +2037,11 @@ pub trait LivingEntity: Entity {
 
     /// Checks if the entity is blocking with a shield or similar item.
     ///
-    /// Vanilla `LivingEntity.isBlocking`: the entity must be using an item and
-    /// the active use item must carry the `blocks_attacks` component. Vanilla
-    /// also excludes a `disabled_shield` entity; Steel has no shield-disable
-    /// timer yet, so that term is always false here.
+    /// Vanilla `LivingEntity.isBlocking`: the entity must be using an item, the
+    /// active use item must carry the `blocks_attacks` component, and the
+    /// shield must not be disabled by an axe hit.
     fn is_blocking(&self) -> bool {
-        if !self.is_using_item() {
+        if !self.is_using_item() || self.living_base().shield_disabled_ticks() > 0 {
             return false;
         }
         self.living_base()
@@ -2447,6 +2480,8 @@ pub trait LivingEntity: Entity {
     fn tick_living_entity(&self, entity: &SharedEntity) {
         self.default_tick();
         self.living_base().decrement_invulnerable_time();
+        // Vanilla `LivingEntity.tick` decrements `disabledShield` every tick.
+        self.living_base().tick_shield_disabled();
 
         if self.is_dead_or_dying() {
             self.tick_death();
@@ -3915,6 +3950,76 @@ mod shield_tests {
     fn non_shield_items_do_not_block() {
         let dirt = ItemStack::new(&vanilla_items::DIRT);
         assert!(!dirt.has(BLOCKS_ATTACKS));
+    }
+
+    /// Vanilla every axe carries `minecraft:weapon.disable_blocking_for_seconds
+    /// = 5`. Steel read the component but nobody applied it, so an axe never
+    /// knocked a shield down: a blocking player could tank axes forever.
+    #[test]
+    fn every_vanilla_axe_disables_blocking_for_five_seconds() {
+        init_vanilla_registry();
+        for axe in [
+            &vanilla_items::WOODEN_AXE,
+            &vanilla_items::STONE_AXE,
+            &vanilla_items::IRON_AXE,
+            &vanilla_items::GOLDEN_AXE,
+            &vanilla_items::DIAMOND_AXE,
+            &vanilla_items::NETHERITE_AXE,
+        ] {
+            let weapon = ItemStack::new(axe)
+                .get(WEAPON)
+                .cloned()
+                .unwrap_or_else(|| panic!("{} must declare minecraft:weapon", axe.key));
+            assert!(
+                (weapon.disable_blocking_for_seconds - 5.0).abs() < f32::EPSILON,
+                "{} must disable a shield for 5 s, got {}",
+                axe.key,
+                weapon.disable_blocking_for_seconds
+            );
+            // Vanilla rounds 5 s to 100 ticks.
+            assert_eq!((weapon.disable_blocking_for_seconds * 20.0).round() as i32, 100);
+        }
+    }
+
+    /// Non-axe weapons leave the shield alone, which is what makes the axe the
+    /// vanilla counter to a turtling player.
+    #[test]
+    fn a_sword_does_not_disable_blocking() {
+        init_vanilla_registry();
+        let weapon = ItemStack::new(&vanilla_items::IRON_SWORD)
+            .get(WEAPON)
+            .cloned()
+            .expect("a sword declares minecraft:weapon");
+        assert!(weapon.disable_blocking_for_seconds.abs() < f32::EPSILON);
+    }
+
+    /// The timer is a plain countdown: it starts at the requested ticks, never
+    /// shrinks on a repeated disable, and saturates at zero.
+    #[test]
+    fn the_shield_disable_timer_counts_down_and_saturates() {
+        init_vanilla_registry();
+        let base = crate::entity::LivingEntityBase::new(&vanilla_entities::ZOMBIE);
+        assert_eq!(base.shield_disabled_ticks(), 0);
+        base.disable_shield(100);
+        assert_eq!(base.shield_disabled_ticks(), 100);
+        base.disable_shield(40);
+        assert_eq!(
+            base.shield_disabled_ticks(),
+            100,
+            "a weaker disable must not shorten a running one"
+        );
+        base.disable_shield(160);
+        assert_eq!(base.shield_disabled_ticks(), 160);
+        for _ in 0..160 {
+            base.tick_shield_disabled();
+        }
+        assert_eq!(base.shield_disabled_ticks(), 0);
+        base.tick_shield_disabled();
+        assert_eq!(
+            base.shield_disabled_ticks(),
+            0,
+            "the timer must saturate at zero"
+        );
     }
 
     #[test]
