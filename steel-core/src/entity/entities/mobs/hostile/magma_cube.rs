@@ -531,7 +531,7 @@ mod tests {
     use super::MagmaCubeEntity;
     use crate::bootstrap::init_globals;
     use crate::entity::entities::mobs::hostile::IronGolemEntity;
-    use crate::entity::{Entity, LivingEntity, Mob, SharedEntity, next_entity_id};
+    use crate::entity::{Entity, LivingEntity, SharedEntity, next_entity_id};
     use crate::test_support::{fresh_test_world, insert_ready_full_chunk};
 
     fn cube() -> MagmaCubeEntity {
