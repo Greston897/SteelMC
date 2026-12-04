@@ -252,17 +252,16 @@ mod tests {
         let player = TestPlayerBuilder::new(Arc::clone(&fixture.world), "Archer", 1).build();
 
         // The bow refuses to draw without a matching arrow, so the arrow has to
-        // be in the inventory before the use packet.
-        player
-            .inventory
-            .lock()
-            .set_selected_item(ItemStack::with_count(&vanilla_items::ARROW, 16));
+        // be in the inventory before the use packet -- in a slot other than
+        // the main hand, which holds the bow itself.
+        {
+            let mut inventory = player.inventory.lock();
+            inventory.with_item_mut(0, |slot| {
+                *slot = ItemStack::with_count(&vanilla_items::ARROW, 16);
+            });
+            inventory.set_selected_item(ItemStack::new(&vanilla_items::BOW));
+        }
         assert!(BowItem::find_arrow_slot(&player).is_some());
-
-        player
-            .inventory
-            .lock()
-            .set_selected_item(ItemStack::new(&vanilla_items::BOW));
         let mut context = UseItemContext::new(
             &player,
             InteractionHand::MainHand,

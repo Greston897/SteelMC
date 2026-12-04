@@ -1228,7 +1228,9 @@ fn vanilla_26_3_grand_unified_full_server_parity_and_no_lag_suite() {
     assert!(world.try_add_entity(Arc::clone(&target_shared)).is_ok());
     let initial_hp = zombie.get_health();
     let _ = warden.set_target(Some(&target_shared));
-    for _ in 0..45 {
+    // Vanilla `SonicBoom` charges for 35 ticks after the initial 40-tick
+    // cooldown, so the beam lands around tick 75 and not on the first step.
+    for _ in 0..90 {
         warden.custom_server_ai_step();
     }
     assert!(
