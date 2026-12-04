@@ -549,25 +549,37 @@ mod tests {
         let behavior = BedBlock::new(&vanilla_blocks::RED_BED);
         let head_pos = foot_pos.relative(Direction::East);
 
-        world.set_block(
-            head_pos,
-            vanilla_blocks::AIR.default_state(),
-            UpdateFlags::UPDATE_ALL,
-        );
-        behavior.update_shape(
-            world.get_block_state(foot_pos),
+        let foot_state = world.get_block_state(foot_pos);
+        assert_eq!(foot_state.get_value(BED_PART), BedPart::Foot);
+
+        let survivors = behavior.update_shape(
+            foot_state,
             world,
             foot_pos,
             Direction::East,
             head_pos,
             vanilla_blocks::AIR.default_state(),
         );
-
         assert_eq!(
-            world.get_block_state(foot_pos).get_block(),
+            survivors.get_block(),
             &vanilla_blocks::AIR,
-            "the foot must disappear with its head"
+            "a foot whose head is gone must turn into air"
         );
+
+        // The intact pair keeps itself alive: a matching head next to the foot
+        // makes `updateShape` return the foot state unchanged (only `OCCUPIED`
+        // is copied over, as vanilla does).
+        let head_state = world.get_block_state(head_pos).set_value(OCCUPIED, true);
+        let kept = behavior.update_shape(
+            foot_state,
+            world,
+            foot_pos,
+            Direction::East,
+            head_pos,
+            head_state,
+        );
+        assert_eq!(kept.get_block(), foot_state.get_block());
+        assert!(kept.get_value(OCCUPIED));
     }
 
     /// Beds are not pathfindable, and they report themselves as beds so sleep

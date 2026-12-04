@@ -687,12 +687,10 @@ mod tests {
             DVec3::new(8.5, 65.0, 8.5),
             2,
         );
-        Mob::mob_server_ai_step(
-            slime
-                .downcast_ref::<SlimeEntity>()
-                .expect("slime is concrete"),
-            &slime,
-        );
+        let concrete = slime
+            .downcast_ref::<SlimeEntity>()
+            .expect("slime is concrete");
+        concrete.server_ai_step(&slime);
         let golem_living = golem.as_living_entity().expect("iron golems are living");
         assert!(
             (golem_living.get_health() - (golem_living.get_max_health() - 2.0)).abs() < 1e-4,
@@ -708,15 +706,14 @@ mod tests {
             DVec3::new(8.5, 65.0, 8.5),
             1,
         );
-        Mob::mob_server_ai_step(
-            tiny.downcast_ref::<SlimeEntity>()
-                .expect("slime is concrete"),
-            &tiny,
-        );
+        let tiny_concrete = tiny
+            .downcast_ref::<SlimeEntity>()
+            .expect("slime is concrete");
+        tiny_concrete.server_ai_step(&tiny);
         assert!((golem_living.get_health() - before).abs() < 1e-4);
     }
 
-    /// A golem out of reach is untouched, and a NoAI cube never hurts anything
+    /// A golem out of reach is untouched, and a `NoAI` cube never hurts anything
     /// (vanilla `canDealDamage` needs `isEffectiveAi`).
     #[test]
     fn a_slime_leaves_out_of_reach_or_no_ai_golems_alone() {
@@ -725,7 +722,7 @@ mod tests {
         let world = &fixture.world;
         insert_ready_full_chunk(world, ChunkPos::new(0, 0));
 
-        let golem = spawn_golem(world, DVec3::new(8.5, 65.0, 16.5));
+        let golem = spawn_golem(world, DVec3::new(14.5, 65.0, 8.5));
         let golem_living = golem.as_living_entity().expect("iron golems are living");
         let before = golem_living.get_health();
 
@@ -735,12 +732,10 @@ mod tests {
             DVec3::new(8.5, 65.0, 8.5),
             4,
         );
-        Mob::mob_server_ai_step(
-            slime
-                .downcast_ref::<SlimeEntity>()
-                .expect("slime is concrete"),
-            &slime,
-        );
+        let concrete = slime
+            .downcast_ref::<SlimeEntity>()
+            .expect("slime is concrete");
+        concrete.server_ai_step(&slime);
         assert!((golem_living.get_health() - before).abs() < 1e-4);
 
         // NoAI: the cube is not effective AI, so `canDealDamage` is false.

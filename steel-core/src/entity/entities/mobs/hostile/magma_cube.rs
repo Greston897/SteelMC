@@ -627,7 +627,7 @@ mod tests {
             .expect("magma cube is concrete");
         magma.set_size(2, true);
         assert!((magma.attack_damage() - 4.0).abs() < 1e-4);
-        Mob::mob_server_ai_step(magma, &cube);
+        magma.server_ai_step(&cube);
 
         let golem_living = golem.as_living_entity().expect("iron golems are living");
         assert!(
