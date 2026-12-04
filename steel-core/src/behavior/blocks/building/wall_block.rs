@@ -377,7 +377,11 @@ mod tests {
     fn connection_rules_match_vanilla_categories() {
         init_vanilla_registry();
         assert!(
-            connects_to(vanilla_blocks::STONE.default_state(), true, Direction::South),
+            connects_to(
+                vanilla_blocks::STONE.default_state(),
+                true,
+                Direction::South
+            ),
             "a sturdy face must connect"
         );
         assert!(
@@ -479,9 +483,33 @@ mod tests {
             "an uneven pair is a corner and keeps the post"
         );
 
-        // A fence gate above is in `#minecraft:wall_post_override`.
+        // Vanilla checks the tall-straight case before the override, so even a
+        // fence gate above a straight tall run keeps the post down.
         assert!(
-            should_raise_post(straight, vanilla_blocks::OAK_FENCE_GATE.default_state(), empty),
+            !should_raise_post(
+                straight,
+                vanilla_blocks::OAK_FENCE_GATE.default_state(),
+                empty
+            ),
+            "a straight tall run drops the post even under an override"
+        );
+
+        // On a low straight run the override decides: a fence gate above is in
+        // `#minecraft:wall_post_override` and raises the post.
+        let low_run = vanilla_blocks::COBBLESTONE_WALL
+            .default_state()
+            .set_value(NORTH, WallSide::Low)
+            .set_value(SOUTH, WallSide::Low);
+        assert!(
+            !should_raise_post(low_run, vanilla_blocks::AIR.default_state(), empty),
+            "a low straight run has no post on its own"
+        );
+        assert!(
+            should_raise_post(
+                low_run,
+                vanilla_blocks::OAK_FENCE_GATE.default_state(),
+                empty
+            ),
             "a wall post override above raises the post"
         );
     }
@@ -516,21 +544,14 @@ mod tests {
         let west = Direction::West.relative(pos);
         let above = Direction::Up.relative(pos);
 
-        let state = behavior
-            .block
-            .default_state()
-            .set_value(WATERLOGGED, false);
+        let state = behavior.block.default_state().set_value(WATERLOGGED, false);
         let state = update_wall_state(
             state,
             above,
             world.get_block_state(above),
             connects_to(
                 world.get_block_state(north),
-                world.is_face_sturdy(
-                    world.get_block_state(north),
-                    north,
-                    Direction::South,
-                ),
+                world.is_face_sturdy(world.get_block_state(north), north, Direction::South),
                 Direction::South,
             ),
             connects_to(
@@ -540,11 +561,7 @@ mod tests {
             ),
             connects_to(
                 world.get_block_state(south),
-                world.is_face_sturdy(
-                    world.get_block_state(south),
-                    south,
-                    Direction::North,
-                ),
+                world.is_face_sturdy(world.get_block_state(south), south, Direction::North),
                 Direction::North,
             ),
             connects_to(
@@ -558,7 +575,10 @@ mod tests {
         assert_eq!(state.get_value(WEST), WallSide::Low);
         assert_eq!(state.get_value(NORTH), WallSide::None);
         assert_eq!(state.get_value(SOUTH), WallSide::None);
-        assert!(state.get_value(UP), "a two-sided wall keeps its post");
+        assert!(
+            !state.get_value(UP),
+            "a wall running in a straight line has no post, as vanilla"
+        );
     }
 
     /// Vanilla `WallBlock.updateShape(Direction.Up, ..)`: the block above
