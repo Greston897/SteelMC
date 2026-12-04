@@ -34,7 +34,6 @@ use crate::entity::ai::goal::{
     WaterAvoidingRandomStrollGoal,
 };
 use crate::entity::conversion::{AfterConversion, ConversionParams, convert_to};
-use crate::inventory::equipment::EquipmentSlot;
 use crate::entity::damage::DamageSource;
 use crate::entity::ranged_attack;
 use crate::entity::{
@@ -42,6 +41,7 @@ use crate::entity::{
     EntitySyncedData, LivingEntity, LivingEntityBase, Mob, MobBase, Monster, PathfinderMob,
     SharedEntity, sync_dirty_mob_effects,
 };
+use crate::inventory::equipment::EquipmentSlot;
 use crate::physics::MoveResult;
 use crate::world::World;
 
@@ -394,7 +394,9 @@ mod tests {
 
     use super::SkeletonEntity;
     use crate::entity::LivingEntity as _;
+    use crate::inventory::equipment::EquipmentSlot;
     use steel_registry::item_stack::ItemStack;
+    use steel_registry::vanilla_items;
 
     /// Vanilla `AbstractSkeleton` spawns holding a bow. Steel used to spawn an
     /// empty-handed skeleton that still fired arrows, which is why it looked
@@ -407,8 +409,8 @@ mod tests {
         let equipment = skeleton.living_base().equipment().lock();
         assert!(
             equipment
-                .get_ref(crate::inventory::equipment::EquipmentSlot::MainHand)
-                .is(&steel_registry::vanilla_items::BOW),
+                .get_ref(EquipmentSlot::MainHand)
+                .is(&vanilla_items::BOW),
             "a skeleton must hold a bow in its main hand"
         );
     }
@@ -424,11 +426,11 @@ mod tests {
             .living_base()
             .equipment()
             .lock()
-            .set(crate::inventory::equipment::EquipmentSlot::MainHand, ItemStack::empty());
+            .set(EquipmentSlot::MainHand, ItemStack::empty());
         let equipment = skeleton.living_base().equipment().lock();
         assert!(
             equipment
-                .get_ref(crate::inventory::equipment::EquipmentSlot::MainHand)
+                .get_ref(EquipmentSlot::MainHand)
                 .is_empty()
         );
     }

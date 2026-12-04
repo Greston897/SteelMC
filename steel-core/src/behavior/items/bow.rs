@@ -241,7 +241,9 @@ mod tests {
 
         use steel_utils::types::InteractionHand;
 
-        use crate::behavior::{InteractionResult as Result, UseItemContext, init_behaviors};
+        use crate::behavior::{
+            InteractionResult as Result, ItemUseAnimation, UseItemContext, init_behaviors,
+        };
         use crate::test_support::{TestPlayerBuilder, fresh_test_world};
 
         init_vanilla_registry();
@@ -278,7 +280,7 @@ mod tests {
         );
         assert_eq!(
             BowItem.get_use_animation(&ItemStack::new(&vanilla_items::BOW)),
-            crate::behavior::ItemUseAnimation::Bow
+            ItemUseAnimation::Bow
         );
     }
 
@@ -290,7 +292,9 @@ mod tests {
 
         use steel_utils::types::InteractionHand;
 
-        use crate::behavior::{InteractionResult as Result, UseItemContext, init_behaviors};
+        use crate::behavior::{
+            InteractionResult as Result, ItemUseAnimation, UseItemContext, init_behaviors,
+        };
         use crate::test_support::{TestPlayerBuilder, fresh_test_world};
 
         init_vanilla_registry();
