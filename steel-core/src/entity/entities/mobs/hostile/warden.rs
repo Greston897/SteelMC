@@ -299,8 +299,7 @@ const SONIC_BOOM_COOLDOWN_TICKS: i32 = 100;
 const SONIC_BOOM_MIN_MELEE_GAP: f64 = 4.0;
 const SONIC_BOOM_HORIZONTAL_RANGE: f64 = 15.0;
 const SONIC_BOOM_VERTICAL_RANGE: f64 = 20.0;
-const SONIC_BOOM_MIN_RANGE_SQ: f64 =
-    SONIC_BOOM_MIN_MELEE_GAP * SONIC_BOOM_MIN_MELEE_GAP;
+const SONIC_BOOM_MIN_RANGE_SQ: f64 = SONIC_BOOM_MIN_MELEE_GAP * SONIC_BOOM_MIN_MELEE_GAP;
 const SONIC_BOOM_DAMAGE: f32 = 10.0;
 
 impl Mob for WardenEntity {
@@ -341,12 +340,10 @@ impl Mob for WardenEntity {
                 let dz = target_pos.z - origin.z;
                 let horiz_sq = dx * dx + dz * dz;
                 let dist_sq = horiz_sq + dy * dy;
-                let in_cone = dist_sq >= SONIC_BOOM_MIN_MELEE_GAP * SONIC_BOOM_MIN_MELEE_GAP
+                let in_cone = dist_sq >= SONIC_BOOM_MIN_RANGE_SQ
                     && horiz_sq <= SONIC_BOOM_HORIZONTAL_RANGE * SONIC_BOOM_HORIZONTAL_RANGE
                     && dy.abs() <= SONIC_BOOM_VERTICAL_RANGE;
-                if !in_cone {
-                    *self.sonic_boom_charge.lock() = 0;
-                } else {
+                if in_cone {
                     let mut charge = self.sonic_boom_charge.lock();
                     *charge += 1;
                     if *charge >= SONIC_CHARGE_TICKS {
@@ -355,6 +352,9 @@ impl Mob for WardenEntity {
                         *cd = SONIC_BOOM_COOLDOWN_TICKS;
                         boom_vector = Some((DVec3::new(dx, dy, dz), target));
                     }
+                } else {
+                    // Vanilla drops the charge when the target leaves the cone.
+                    *self.sonic_boom_charge.lock() = 0;
                 }
             }
         }

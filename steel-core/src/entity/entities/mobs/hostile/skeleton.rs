@@ -430,11 +430,7 @@ mod tests {
             .lock()
             .set(EquipmentSlot::MainHand, ItemStack::empty());
         let equipment = skeleton.living_base().equipment().lock();
-        assert!(
-            equipment
-                .get_ref(EquipmentSlot::MainHand)
-                .is_empty()
-        );
+        assert!(equipment.get_ref(EquipmentSlot::MainHand).is_empty());
     }
 
     #[test]

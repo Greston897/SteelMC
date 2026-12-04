@@ -268,7 +268,7 @@ mod tests {
             &fixture.world,
             Arc::clone(&player.inventory),
         );
-        assert_eq!(BowItem.use_item(&BowItem, &mut context), Result::Consume);
+        assert_eq!(BowItem.use_item(&mut context), Result::Consume);
         assert_eq!(
             crate::entity::LivingEntity::living_base(player.as_ref())
                 .active_item_use()
@@ -308,7 +308,7 @@ mod tests {
             &fixture.world,
             Arc::clone(&player.inventory),
         );
-        assert_eq!(BowItem.use_item(&BowItem, &mut context), Result::Fail);
+        assert_eq!(BowItem.use_item(&mut context), Result::Fail);
         assert!(
             crate::entity::LivingEntity::living_base(player.as_ref())
                 .active_item_use()
