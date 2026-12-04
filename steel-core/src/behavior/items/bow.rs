@@ -271,7 +271,8 @@ mod tests {
         );
         assert_eq!(BowItem.use_item(&mut context), Result::Consume);
         assert_eq!(
-            player.living_base()
+            player
+                .living_base()
                 .active_item_use()
                 .map(|active| active.remaining_ticks()),
             Some(MAX_DRAW_TICKS),
@@ -311,11 +312,7 @@ mod tests {
             Arc::clone(&player.inventory),
         );
         assert_eq!(BowItem.use_item(&mut context), Result::Fail);
-        assert!(
-            player.living_base()
-                .active_item_use()
-                .is_none()
-        );
+        assert!(player.living_base().active_item_use().is_none());
     }
 
     #[test]

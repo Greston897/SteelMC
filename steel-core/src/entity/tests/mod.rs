@@ -240,7 +240,7 @@ fn spawn_data_clamps_position_and_refreshes_old_transform() {
 fn a_hit_spends_absorption_only_once() {
     init_vanilla_registry();
     let world = test_world();
-    let entity = LivingFluidTestEntity::new_in_world(0.0, 0.0, true, Arc::clone(&world));
+    let entity = LivingFluidTestEntity::new_in_world(0.0, 0.0, true, &world);
     entity
         .attributes()
         .lock()
