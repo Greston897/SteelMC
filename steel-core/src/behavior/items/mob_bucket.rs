@@ -133,12 +133,13 @@ impl ItemBehavior for MobBucketItem {
 #[cfg(test)]
 mod tests {
     use steel_registry::item_stack::ItemStack;
-    use steel_registry::items::ItemRef;
+    use steel_registry::items::Item;
     use steel_registry::{init_vanilla_registry, sound_events, vanilla_entities, vanilla_items};
 
     use super::MobBucketItem;
 
-    fn stack(item: ItemRef) -> ItemStack {
+    /// Wraps a single item type in a one-count stack.
+    fn stack(item: &'static Item) -> ItemStack {
         ItemStack::new(item)
     }
 
@@ -165,7 +166,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                MobBucketItem::entity_type_for_item(&stack(item)),
+                MobBucketItem::entity_type_for_item(&stack(*item)),
                 Some(entity),
                 "{} must carry {}",
                 item.key,
@@ -178,8 +179,8 @@ mod tests {
     #[test]
     fn a_water_bucket_carries_no_mob() {
         init_vanilla_registry();
-        assert!(MobBucketItem::entity_type_for_item(&stack(vanilla_items::WATER_BUCKET)).is_none());
-        assert!(MobBucketItem::entity_type_for_item(&stack(vanilla_items::BUCKET)).is_none());
+        assert!(MobBucketItem::entity_type_for_item(&stack(&vanilla_items::WATER_BUCKET)).is_none());
+        assert!(MobBucketItem::entity_type_for_item(&stack(&vanilla_items::BUCKET)).is_none());
     }
 
     /// Vanilla `MobBucketItem.playEmptySound`: axolotl, tadpole and sulfur cube
@@ -188,15 +189,15 @@ mod tests {
     fn release_sounds_follow_vanilla() {
         init_vanilla_registry();
         assert_eq!(
-            MobBucketItem::empty_sound_for_item(&stack(vanilla_items::AXOLOTL_BUCKET)).key,
+            MobBucketItem::empty_sound_for_item(&stack(&vanilla_items::AXOLOTL_BUCKET)).key,
             sound_events::ITEM_BUCKET_EMPTY_AXOLOTL.key
         );
         assert_eq!(
-            MobBucketItem::empty_sound_for_item(&stack(vanilla_items::TADPOLE_BUCKET)).key,
+            MobBucketItem::empty_sound_for_item(&stack(&vanilla_items::TADPOLE_BUCKET)).key,
             sound_events::ITEM_BUCKET_EMPTY_TADPOLE.key
         );
         assert_eq!(
-            MobBucketItem::empty_sound_for_item(&stack(vanilla_items::SULFUR_CUBE_BUCKET)).key,
+            MobBucketItem::empty_sound_for_item(&stack(&vanilla_items::SULFUR_CUBE_BUCKET)).key,
             sound_events::ITEM_BUCKET_EMPTY_SULFUR_CUBE.key
         );
         for item in [
@@ -206,7 +207,7 @@ mod tests {
             &vanilla_items::PUFFERFISH_BUCKET,
         ] {
             assert_eq!(
-                MobBucketItem::empty_sound_for_item(&stack(item)).key,
+                MobBucketItem::empty_sound_for_item(&stack(*item)).key,
                 sound_events::ITEM_BUCKET_EMPTY_FISH.key,
                 "{} releases with the fish sound",
                 item.key
