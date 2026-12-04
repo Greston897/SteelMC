@@ -230,6 +230,7 @@ impl BlockBehavior for TestBlock {
     /// component of the held stack restores the saved mode.
     fn get_state_for_placement(&self, context: &BlockPlaceContext<'_>) -> Option<BlockStateId> {
         use steel_registry::blocks::properties::TestBlockMode;
+    use steel_registry::data_components::vanilla_components::BLOCK_STATE;
         use steel_registry::data_components::vanilla_components::BLOCK_STATE;
 
         let mut to_place = self.block.default_state();
@@ -279,6 +280,7 @@ impl BlockBehavior for TestBlock {
         _context: SignalQueryContext,
     ) -> i32 {
         use steel_registry::blocks::properties::TestBlockMode;
+    use steel_registry::data_components::vanilla_components::BLOCK_STATE;
         if state.get_value(&BlockStateProperties::TEST_BLOCK_MODE) != TestBlockMode::Start {
             return 0;
         }
@@ -306,6 +308,7 @@ impl BlockBehavior for TestBlock {
         _moved_by_piston: bool,
     ) {
         use steel_registry::blocks::properties::TestBlockMode;
+    use steel_registry::data_components::vanilla_components::BLOCK_STATE;
         if state.get_value(&BlockStateProperties::TEST_BLOCK_MODE) == TestBlockMode::Start {
             return;
         }
@@ -411,6 +414,7 @@ mod tests {
     use std::sync::Arc;
 
     use steel_registry::blocks::properties::TestBlockMode;
+    use steel_registry::data_components::vanilla_components::BLOCK_STATE;
     use steel_registry::{
         REGISTRY, init_vanilla_registry, vanilla_block_entity_types, vanilla_blocks,
     };
@@ -418,8 +422,8 @@ mod tests {
     use steel_utils::{BlockPos, ChunkPos, Direction};
 
     use super::*;
-    use crate::behavior::context::{PlacementOrientation, PlacementSource};
     use crate::behavior::InventoryAccess;
+    use crate::behavior::context::{PlacementOrientation, PlacementSource};
     use crate::behavior::init_behaviors;
     use crate::test_support::{TestPlayerBuilder, fresh_test_world, insert_ready_full_chunk};
 
@@ -429,12 +433,18 @@ mod tests {
     fn only_crying_obsidian_is_a_respawn_block_among_the_markers() {
         init_vanilla_registry();
         let state = vanilla_blocks::CRYING_OBSIDIAN.default_state();
-        assert!(CryingObsidianBlock::new(&vanilla_blocks::CRYING_OBSIDIAN)
-            .is_possible_to_respawn_in_this(state));
-        assert!(!AirBlock::new(&vanilla_blocks::AIR)
-            .is_possible_to_respawn_in_this(vanilla_blocks::AIR.default_state()));
-        assert!(!TransparentBlock::new(&vanilla_blocks::GLASS)
-            .is_possible_to_respawn_in_this(vanilla_blocks::GLASS.default_state()));
+        assert!(
+            CryingObsidianBlock::new(&vanilla_blocks::CRYING_OBSIDIAN)
+                .is_possible_to_respawn_in_this(state)
+        );
+        assert!(
+            !AirBlock::new(&vanilla_blocks::AIR)
+                .is_possible_to_respawn_in_this(vanilla_blocks::AIR.default_state())
+        );
+        assert!(
+            !TransparentBlock::new(&vanilla_blocks::GLASS)
+                .is_possible_to_respawn_in_this(vanilla_blocks::GLASS.default_state())
+        );
     }
 
     /// Vanilla marker blocks place their own default state, whatever the item
@@ -508,7 +518,8 @@ mod tests {
         assert!(world.set_block(pos, state, UpdateFlags::UPDATE_NONE));
 
         let player = TestPlayerBuilder::new(Arc::clone(world), "LightUser", 7).build();
-        let mut access = InventoryAccess::new(Arc::clone(&player.inventory), InteractionHand::MainHand);
+        let mut access =
+            InventoryAccess::new(Arc::clone(&player.inventory), InteractionHand::MainHand);
         let behavior = LightBlock::new(&vanilla_blocks::LIGHT);
         let hit = BlockHitResult {
             location: glam::DVec3::new(8.5, 64.5, 8.5),
@@ -559,7 +570,8 @@ mod tests {
             inside: false,
             world_border_hit: false,
         };
-        let mut access = InventoryAccess::new(Arc::clone(&player.inventory), InteractionHand::MainHand);
+        let mut access =
+            InventoryAccess::new(Arc::clone(&player.inventory), InteractionHand::MainHand);
 
         // No block entity yet: vanilla returns PASS.
         assert_eq!(
@@ -606,10 +618,7 @@ mod tests {
             MAX_REDSTONE_SIGNAL
         );
 
-        let log = start.set_value(
-            &BlockStateProperties::TEST_BLOCK_MODE,
-            TestBlockMode::Log,
-        );
+        let log = start.set_value(&BlockStateProperties::TEST_BLOCK_MODE, TestBlockMode::Log);
         assert!(world.set_block(pos, log, UpdateFlags::UPDATE_NONE));
         assert_eq!(
             behavior.get_own_signal(log, world, pos, SignalQueryContext::DEFAULT),
@@ -629,9 +638,10 @@ mod tests {
         let stack = TestBlock::new(&vanilla_blocks::TEST_BLOCK)
             .get_clone_item_stack(&vanilla_blocks::TEST_BLOCK, state, None, false)
             .expect("a test block is pickable");
-        use steel_registry::data_components::vanilla_components::BLOCK_STATE;
         assert_eq!(
-            stack.get(BLOCK_STATE).and_then(|properties| properties.get("mode")),
+            stack
+                .get(BLOCK_STATE)
+                .and_then(|properties| properties.get("mode")),
             Some("fail")
         );
     }

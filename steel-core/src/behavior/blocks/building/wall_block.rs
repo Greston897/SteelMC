@@ -487,11 +487,7 @@ mod tests {
         // `#minecraft:wall_post_override` block above a straight tall run keeps
         // the post down.
         assert!(
-            !should_raise_post(
-                straight,
-                vanilla_blocks::TORCH.default_state(),
-                empty
-            ),
+            !should_raise_post(straight, vanilla_blocks::TORCH.default_state(), empty),
             "a straight tall run drops the post even under an override"
         );
 
@@ -506,11 +502,7 @@ mod tests {
             "a low straight run has no post on its own"
         );
         assert!(
-            should_raise_post(
-                low_run,
-                vanilla_blocks::TORCH.default_state(),
-                empty
-            ),
+            should_raise_post(low_run, vanilla_blocks::TORCH.default_state(), empty),
             "a wall post override above raises the post"
         );
     }
