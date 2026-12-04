@@ -231,6 +231,9 @@ mod tests {
             &vanilla_blocks::OAK_WALL_HANGING_SIGN,
         );
         assert_eq!(item.ceiling_block.key, vanilla_blocks::OAK_HANGING_SIGN.key);
-        assert_eq!(item.wall_block.key, vanilla_blocks::OAK_WALL_HANGING_SIGN.key);
+        assert_eq!(
+            item.wall_block.key,
+            vanilla_blocks::OAK_WALL_HANGING_SIGN.key
+        );
     }
 }
