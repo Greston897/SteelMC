@@ -256,7 +256,10 @@ mod tests {
         // the main hand, which holds the bow itself.
         {
             let mut inventory = player.inventory.lock();
-            inventory.with_item_mut(0, |slot| {
+            // Slot 5 is a hotbar slot that is not the selected one, so the bow
+            // can go into the main hand without evicting the arrows.
+            inventory.set_selected_slot(0);
+            inventory.with_item_mut(5, |slot| {
                 *slot = ItemStack::with_count(&vanilla_items::ARROW, 16);
             });
             inventory.set_selected_item(ItemStack::new(&vanilla_items::BOW));
