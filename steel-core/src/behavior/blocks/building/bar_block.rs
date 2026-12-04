@@ -312,11 +312,11 @@ mod tests {
             ));
         }
 
-        let state = get_connection_state(vanilla_blocks::IRON_BARS, world, &pos);
-        assert_eq!(state.get_value(&BlockStateProperties::NORTH), true);
-        assert_eq!(state.get_value(&BlockStateProperties::SOUTH), true);
-        assert_eq!(state.get_value(&BlockStateProperties::EAST), false);
-        assert_eq!(state.get_value(&BlockStateProperties::WEST), false);
+        let state = get_connection_state(&vanilla_blocks::IRON_BARS, world, &pos);
+        assert!(state.get_value(&BlockStateProperties::NORTH));
+        assert!(state.get_value(&BlockStateProperties::SOUTH));
+        assert!(!state.get_value(&BlockStateProperties::EAST));
+        assert!(!state.get_value(&BlockStateProperties::WEST));
     }
 
     /// Vanilla `IronBarsBlock.updateShape` only updates the axis it was told
@@ -335,10 +335,10 @@ mod tests {
             east_pos,
             Direction::East,
         );
-        assert_eq!(west_connected.get_value(&BlockStateProperties::EAST), true);
-        assert_eq!(west_connected.get_value(&BlockStateProperties::NORTH), false);
-        assert_eq!(west_connected.get_value(&BlockStateProperties::SOUTH), false);
-        assert_eq!(west_connected.get_value(&BlockStateProperties::WEST), false);
+        assert!(west_connected.get_value(&BlockStateProperties::EAST));
+        assert!(!west_connected.get_value(&BlockStateProperties::NORTH));
+        assert!(!west_connected.get_value(&BlockStateProperties::SOUTH));
+        assert!(!west_connected.get_value(&BlockStateProperties::WEST));
 
         for direction in [Direction::Up, Direction::Down] {
             assert_eq!(
@@ -361,7 +361,7 @@ mod tests {
             east_pos,
             Direction::East,
         );
-        assert_eq!(cleared.get_value(&BlockStateProperties::EAST), false);
+        assert!(!cleared.get_value(&BlockStateProperties::EAST));
     }
 
     /// Vanilla bars never block pathfinding, and both bar behaviours share the
@@ -403,11 +403,8 @@ mod tests {
             pos.north(),
             Direction::North,
         );
-        assert_eq!(
-            updated.get_value(&BlockStateProperties::WATERLOGGED),
-            true
-        );
-        assert_eq!(updated.get_value(&BlockStateProperties::NORTH), true);
+        assert!(updated.get_value(&BlockStateProperties::WATERLOGGED));
+        assert!(updated.get_value(&BlockStateProperties::NORTH));
     }
 
     /// The tag-based categories the behaviour relies on are present in the
