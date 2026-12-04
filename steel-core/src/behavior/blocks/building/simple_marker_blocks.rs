@@ -230,7 +230,6 @@ impl BlockBehavior for TestBlock {
     /// component of the held stack restores the saved mode.
     fn get_state_for_placement(&self, context: &BlockPlaceContext<'_>) -> Option<BlockStateId> {
         use steel_registry::blocks::properties::TestBlockMode;
-    use steel_registry::data_components::vanilla_components::BLOCK_STATE;
         use steel_registry::data_components::vanilla_components::BLOCK_STATE;
 
         let mut to_place = self.block.default_state();
@@ -280,7 +279,6 @@ impl BlockBehavior for TestBlock {
         _context: SignalQueryContext,
     ) -> i32 {
         use steel_registry::blocks::properties::TestBlockMode;
-    use steel_registry::data_components::vanilla_components::BLOCK_STATE;
         if state.get_value(&BlockStateProperties::TEST_BLOCK_MODE) != TestBlockMode::Start {
             return 0;
         }
@@ -308,7 +306,6 @@ impl BlockBehavior for TestBlock {
         _moved_by_piston: bool,
     ) {
         use steel_registry::blocks::properties::TestBlockMode;
-    use steel_registry::data_components::vanilla_components::BLOCK_STATE;
         if state.get_value(&BlockStateProperties::TEST_BLOCK_MODE) == TestBlockMode::Start {
             return;
         }
