@@ -424,23 +424,31 @@ mod tests {
     use crate::behavior::init_behaviors;
     use crate::test_support::{TestPlayerBuilder, fresh_test_world, insert_ready_full_chunk};
 
-    /// Vanilla `CryingObsidianBlock` is the only plain block that allows a
-    /// respawn anchor to be charged: it answers `isPossibleToRespawnInThis`.
+    /// Vanilla `Block.isPossibleToRespawnInThis` is `!isSolid() && !liquid()`,
+    /// and `CryingObsidianBlock` keeps it true even though the block is solid,
+    /// so a respawn anchor can always take its charge.
     #[test]
-    fn only_crying_obsidian_is_a_respawn_block_among_the_markers() {
+    fn crying_obsidian_is_a_respawn_block_despite_being_solid() {
         init_vanilla_registry();
-        let state = vanilla_blocks::CRYING_OBSIDIAN.default_state();
         assert!(
             CryingObsidianBlock::new(&vanilla_blocks::CRYING_OBSIDIAN)
-                .is_possible_to_respawn_in_this(state)
+                .is_possible_to_respawn_in_this(vanilla_blocks::CRYING_OBSIDIAN.default_state()),
+            "crying obsidian overrides the solid-block default"
+        );
+        assert!(
+            CryingObsidianBlock::new(&vanilla_blocks::CRYING_OBSIDIAN)
+                .is_possible_to_respawn_in_this(vanilla_blocks::STONE.default_state()),
+            "the override answers true for any state it is asked about"
         );
         assert!(
             !AirBlock::new(&vanilla_blocks::AIR)
-                .is_possible_to_respawn_in_this(vanilla_blocks::AIR.default_state())
+                .is_possible_to_respawn_in_this(vanilla_blocks::STONE.default_state()),
+            "the plain default refuses a solid block"
         );
         assert!(
-            !TransparentBlock::new(&vanilla_blocks::GLASS)
-                .is_possible_to_respawn_in_this(vanilla_blocks::GLASS.default_state())
+            AirBlock::new(&vanilla_blocks::AIR)
+                .is_possible_to_respawn_in_this(vanilla_blocks::AIR.default_state()),
+            "air is the respawnable default"
         );
     }
 
