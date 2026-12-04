@@ -1996,7 +1996,7 @@ impl WorldEntityManager {
         {
             let mut state = self.state.write();
             for entity_id in removed_ids {
-                if let Some(entry) = state.live_by_id.get(&entity_id)
+                if let Some(entry) = state.live_by_id.get(entity_id)
                     && entry.ownership == EntityOwnership::ManagerOwned
                 {
                     dirty.insert(entry.chunk);

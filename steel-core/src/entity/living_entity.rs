@@ -1160,11 +1160,13 @@ pub trait LivingEntity: Entity {
             return;
         };
         let mut disable_seconds = 0.0_f32;
-        attacker.with_equipment_slot(EquipmentSlot::MainHand, &mut |stack| {
-            if let Some(weapon) = stack.get(WEAPON) {
-                disable_seconds = weapon.disable_blocking_for_seconds;
-            }
-        });
+        if let Some(attacker) = attacker.as_living_entity() {
+            attacker.with_equipment_slot(EquipmentSlot::MainHand, &mut |stack| {
+                if let Some(weapon) = stack.get(WEAPON) {
+                    disable_seconds = weapon.disable_blocking_for_seconds;
+                }
+            });
+        }
         if disable_seconds <= 0.0 {
             return;
         }
@@ -3977,7 +3979,10 @@ mod shield_tests {
                 weapon.disable_blocking_for_seconds
             );
             // Vanilla rounds 5 s to 100 ticks.
-            assert_eq!((weapon.disable_blocking_for_seconds * 20.0).round() as i32, 100);
+            assert_eq!(
+                (weapon.disable_blocking_for_seconds * 20.0).round() as i32,
+                100
+            );
         }
     }
 

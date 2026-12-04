@@ -30,7 +30,7 @@ use super::super::{
 use crate::behavior::block::drop_from_block_interact_loot_table;
 use crate::entity::entities::ItemEntity;
 use crate::entity::next_entity_id;
-use crate::inventory::container::Container;
+use crate::entity::entity::Entity;
 use crate::inventory::lock::ContainerRef;
 use crate::player::Player;
 use crate::player::player_inventory::Prediction::ServerOnly;
@@ -58,12 +58,10 @@ fn count_integer() -> super::super::brigadier::ArgumentType {
 fn loot_table_tail(destination: Destination) -> Builder {
     argument("loot_table", SteelArgumentType::identifier())
         .executes(move |context| dispatch(context, destination, 1))
-        .then(
-            argument("count", count_integer()).executes(move |context| {
-                let count = context.integer("count")?;
-                dispatch(context, destination, count)
-            }),
-        )
+        .then(argument("count", count_integer()).executes(move |context| {
+            let count = context.integer("count")?;
+            dispatch(context, destination, count)
+        }))
 }
 
 fn command() -> Builder {
@@ -194,7 +192,7 @@ fn dispatch(
                         let mut leftover = item;
                         {
                             let mut guard = container.lock();
-                            guard.add(&mut leftover);
+                            crate::inventory::container::Container::add(&mut *guard, &mut leftover);
                         }
                         // Vanilla `Container.setChanged` runs once per insert.
                         container.mark_changed();
