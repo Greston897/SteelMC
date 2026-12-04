@@ -165,7 +165,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                MobBucketItem::entity_type_for_item(&stack(*item)),
+                MobBucketItem::entity_type_for_item(&stack(item)),
                 Some(entity),
                 "{} must carry {}",
                 item.key,
@@ -206,7 +206,7 @@ mod tests {
             &vanilla_items::PUFFERFISH_BUCKET,
         ] {
             assert_eq!(
-                MobBucketItem::empty_sound_for_item(&stack(*item)).key,
+                MobBucketItem::empty_sound_for_item(&stack(item)).key,
                 sound_events::ITEM_BUCKET_EMPTY_FISH.key,
                 "{} releases with the fish sound",
                 item.key
