@@ -359,3 +359,276 @@ fn is_covered(
 ) -> bool {
     offset_face_rectangles_cover(above_shape, Direction::Down, x_min, x_max, z_min, z_max)
 }
+
+#[cfg(test)]
+mod tests {
+    use steel_registry::blocks::shapes::{OffsetVoxelShape, VoxelShape};
+    use steel_registry::{init_vanilla_registry, vanilla_blocks};
+    use steel_utils::types::UpdateFlags;
+    use steel_utils::{BlockPos, ChunkPos, Direction};
+
+    use super::*;
+    use crate::behavior::init_behaviors;
+    use crate::test_support::{fresh_test_world, insert_ready_full_chunk};
+
+    /// Vanilla `WallBlock.canConnect`/`connectsTo`: a solid neighbour's face
+    /// pointing back at the wall connects, a non-sturdy one does not.
+    #[test]
+    fn connection_rules_match_vanilla_categories() {
+        init_vanilla_registry();
+        assert!(
+            connects_to(vanilla_blocks::STONE.default_state(), true, Direction::South),
+            "a sturdy face must connect"
+        );
+        assert!(
+            !connects_to(
+                vanilla_blocks::STONE.default_state(),
+                false,
+                Direction::South
+            ),
+            "a non-sturdy face must not connect"
+        );
+        assert!(
+            connects_to(
+                vanilla_blocks::COBBLESTONE_WALL.default_state(),
+                false,
+                Direction::South
+            ),
+            "walls connect to walls regardless of face visibility"
+        );
+        assert!(
+            connects_to(
+                vanilla_blocks::IRON_BARS.default_state(),
+                false,
+                Direction::South
+            ),
+            "bars connect without a sturdy face"
+        );
+        assert!(
+            connects_to(
+                vanilla_blocks::GLASS_PANE.default_state(),
+                false,
+                Direction::South
+            ),
+            "glass panes connect without a sturdy face"
+        );
+        assert!(
+            !connects_to(
+                vanilla_blocks::OAK_LEAVES.default_state(),
+                false,
+                Direction::South
+            ),
+            "leaves are excluded from connection even when the shape is solid"
+        );
+    }
+
+    /// Vanilla `WallBlock.makeWallState`: an uncovered arm is `low`, a covered
+    /// one `tall`, and no connection is `none`.
+    #[test]
+    fn wall_side_depends_on_the_block_above() {
+        let uncovered = OffsetVoxelShape::without_offset(VoxelShape::EMPTY);
+        assert_eq!(
+            make_wall_state(false, uncovered, 0.4375, 0.5625, 0.0, 0.5625),
+            WallSide::None
+        );
+        assert_eq!(
+            make_wall_state(true, uncovered, 0.4375, 0.5625, 0.0, 0.5625),
+            WallSide::Low
+        );
+
+        let covered = OffsetVoxelShape::without_offset(VoxelShape::FULL_BLOCK);
+        assert_eq!(
+            make_wall_state(true, covered, 0.4375, 0.5625, 0.0, 0.5625),
+            WallSide::Tall
+        );
+    }
+
+    /// Vanilla `WallBlock.shouldRaisePost`: an isolated wall keeps its post, a
+    /// straight run of tall walls drops it, and a post override above always
+    /// raises it.
+    #[test]
+    fn post_raising_matches_vanilla_rules() {
+        let empty = OffsetVoxelShape::without_offset(VoxelShape::EMPTY);
+        let state = vanilla_blocks::COBBLESTONE_WALL
+            .default_state()
+            .set_value(NORTH, WallSide::None)
+            .set_value(EAST, WallSide::None)
+            .set_value(SOUTH, WallSide::None)
+            .set_value(WEST, WallSide::None);
+        assert!(
+            should_raise_post(state, vanilla_blocks::AIR.default_state(), empty),
+            "an isolated wall is a post"
+        );
+
+        let straight = vanilla_blocks::COBBLESTONE_WALL
+            .default_state()
+            .set_value(NORTH, WallSide::Tall)
+            .set_value(SOUTH, WallSide::Tall);
+        assert!(
+            !should_raise_post(straight, vanilla_blocks::AIR.default_state(), empty),
+            "two faces of tall wall drop the post"
+        );
+
+        let corner = vanilla_blocks::COBBLESTONE_WALL
+            .default_state()
+            .set_value(NORTH, WallSide::Low)
+            .set_value(EAST, WallSide::Low)
+            .set_value(SOUTH, WallSide::None);
+        assert!(
+            should_raise_post(corner, vanilla_blocks::AIR.default_state(), empty),
+            "an uneven pair is a corner and keeps the post"
+        );
+
+        // A fence gate above is in `#minecraft:wall_post_override`.
+        assert!(
+            should_raise_post(straight, vanilla_blocks::OAK_FENCE_GATE.default_state(), empty),
+            "a wall post override above raises the post"
+        );
+    }
+
+    /// Vanilla `WallBlock.getStateForPlacement` + `updateShape` on a real world:
+    /// a wall placed between two stone blocks connects east and west and shows
+    /// arms, while the same wall dropped in mid-air connects to nothing.
+    #[test]
+    fn placed_wall_connects_to_solid_neighbours() {
+        init_vanilla_registry();
+        init_behaviors();
+        let fixture = fresh_test_world("wall_connections");
+        let world = &fixture.world;
+        insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+
+        let pos = BlockPos::new(8, 64, 8);
+        assert!(world.set_block(
+            pos.east(),
+            vanilla_blocks::STONE.default_state(),
+            UpdateFlags::UPDATE_NONE
+        ));
+        assert!(world.set_block(
+            pos.west(),
+            vanilla_blocks::STONE.default_state(),
+            UpdateFlags::UPDATE_NONE
+        ));
+
+        let behavior = WallBlock::new(&vanilla_blocks::COBBLESTONE_WALL);
+        let north = Direction::North.relative(pos);
+        let east = Direction::East.relative(pos);
+        let south = Direction::South.relative(pos);
+        let west = Direction::West.relative(pos);
+        let above = Direction::Up.relative(pos);
+
+        let state = behavior
+            .block
+            .default_state()
+            .set_value(WATERLOGGED, false);
+        let state = update_wall_state(
+            state,
+            above,
+            world.get_block_state(above),
+            connects_to(
+                world.get_block_state(north),
+                world.is_face_sturdy(
+                    world.get_block_state(north),
+                    north,
+                    Direction::South,
+                ),
+                Direction::South,
+            ),
+            connects_to(
+                world.get_block_state(east),
+                world.is_face_sturdy(world.get_block_state(east), east, Direction::West),
+                Direction::West,
+            ),
+            connects_to(
+                world.get_block_state(south),
+                world.is_face_sturdy(
+                    world.get_block_state(south),
+                    south,
+                    Direction::North,
+                ),
+                Direction::North,
+            ),
+            connects_to(
+                world.get_block_state(west),
+                world.is_face_sturdy(world.get_block_state(west), west, Direction::East),
+                Direction::East,
+            ),
+        );
+
+        assert_eq!(state.get_value(EAST), WallSide::Low);
+        assert_eq!(state.get_value(WEST), WallSide::Low);
+        assert_eq!(state.get_value(NORTH), WallSide::None);
+        assert_eq!(state.get_value(SOUTH), WallSide::None);
+        assert!(state.get_value(UP), "a two-sided wall keeps its post");
+    }
+
+    /// Vanilla `WallBlock.updateShape(Direction.Up, ..)`: the block above
+    /// decides whether the arms are `low` or `tall`, so the same wall gets
+    /// taller arms the moment a block is placed on top of it.
+    #[test]
+    fn a_block_above_turns_low_arms_into_tall_ones() {
+        init_vanilla_registry();
+        init_behaviors();
+        let fixture = fresh_test_world("wall_arm_height");
+        let world = &fixture.world;
+        insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+
+        let pos = BlockPos::new(8, 64, 8);
+        let above = pos.above();
+        let behavior = WallBlock::new(&vanilla_blocks::COBBLESTONE_WALL);
+        let state = vanilla_blocks::COBBLESTONE_WALL
+            .default_state()
+            .set_value(NORTH, WallSide::Low)
+            .set_value(EAST, WallSide::Low)
+            .set_value(UP, true);
+
+        let uncovered = behavior.update_shape(
+            state,
+            world,
+            pos,
+            Direction::Up,
+            above,
+            vanilla_blocks::AIR.default_state(),
+        );
+        assert_eq!(uncovered.get_value(NORTH), WallSide::Low);
+
+        let covered = behavior.update_shape(
+            state,
+            world,
+            pos,
+            Direction::Up,
+            above,
+            vanilla_blocks::STONE.default_state(),
+        );
+        assert_eq!(covered.get_value(NORTH), WallSide::Tall);
+        assert_eq!(covered.get_value(EAST), WallSide::Tall);
+    }
+
+    /// Walls are never pathfindable, and a neighbour below never changes their
+    /// shape (vanilla `updateShape` returns the state for `Direction.DOWN`).
+    #[test]
+    fn walls_are_not_pathfindable_and_ignore_the_block_below() {
+        init_vanilla_registry();
+        init_behaviors();
+        let fixture = fresh_test_world("wall_down_update");
+        let world = &fixture.world;
+        insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+
+        let behavior = WallBlock::new(&vanilla_blocks::COBBLESTONE_WALL);
+        let state = vanilla_blocks::COBBLESTONE_WALL
+            .default_state()
+            .set_value(NORTH, WallSide::Tall);
+        assert!(!behavior.is_pathfindable(state, PathComputationType::Land));
+
+        let pos = BlockPos::new(8, 64, 8);
+        let after = behavior.update_shape(
+            state,
+            world,
+            pos,
+            Direction::Down,
+            pos.below(),
+            vanilla_blocks::STONE.default_state(),
+        );
+        assert_eq!(after.get_value(NORTH), WallSide::Tall);
+        assert_eq!(after.get_value(SOUTH), state.get_value(SOUTH));
+    }
+}
