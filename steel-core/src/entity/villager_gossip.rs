@@ -246,9 +246,21 @@ pub fn reputation_discount(reputation: i32, price_multiplier: f32) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use simdnbt::owned::{NbtCompound, NbtTag};
+    use std::io::Cursor;
+
+    use simdnbt::borrow::read_compound;
+    use simdnbt::owned::{NbtCompound, NbtList, NbtTag};
 
     use super::{GossipStore, GossipType, reputation_discount};
+
+    /// Serializes an owned compound and re-reads it, the way a chunk reload does.
+    fn reload(nbt: &NbtCompound) -> GossipStore {
+        let mut bytes = Vec::new();
+        nbt.write(&mut bytes);
+        let borrowed =
+            read_compound(&mut Cursor::new(&bytes)).unwrap_or_else(|e| panic!("reborrow: {e}"));
+        GossipStore::from_nbt((&borrowed).into())
+    }
 
     fn player() -> uuid::Uuid {
         uuid::Uuid::from_u128(0x5EED)
@@ -327,7 +339,7 @@ mod tests {
 
         let mut nbt = NbtCompound::new();
         nbt.insert("Gossips", store.to_nbt());
-        let reloaded = GossipStore::from_nbt((&nbt).into());
+        let reloaded = reload(&nbt);
 
         assert_eq!(reloaded.reputation(player), store.reputation(player));
         assert_eq!(reloaded.reputation(other), store.reputation(other));
@@ -350,18 +362,15 @@ mod tests {
         no_target.insert("Value", 2);
 
         let mut nbt = NbtCompound::new();
-        nbt.insert(
-            "Gossips",
-            simdnbt::owned::NbtList::Compound(vec![unknown, no_target]),
-        );
+        nbt.insert("Gossips", NbtList::Compound(vec![unknown, no_target]));
 
-        let store = GossipStore::from_nbt((&nbt).into());
+        let store = reload(&nbt);
         assert!(store.is_empty(), "malformed entries must not create gossip");
     }
 
     #[test]
     fn a_null_gossip_list_yields_an_empty_store() {
         let nbt = NbtCompound::new();
-        assert!(GossipStore::from_nbt((&nbt).into()).is_empty());
+        assert!(reload(&nbt).is_empty());
     }
 }
