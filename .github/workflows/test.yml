@@ -59,14 +59,19 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          sed 's/\x1b\[[0-9;]*m//g' /tmp/test.log > /tmp/test.clean.log
+          sed 's/\x1b\[[0-9;]*m//g' /tmp/test.log \
+            | grep -v -e '--extern ' -e '-L dependency' -e '^\s*Running `' \
+            > /tmp/test.clean.log || true
+          set +e
           {
-            grep -E -A20 '^(failures:|---- )|^test result: FAILED|has been running for over|overflowed its stack' \
-              /tmp/test.clean.log | head -200
+            echo '### failures and panics'
+            grep -E -A25 '^(failures:|---- )|panicked at|test result: FAILED|overflowed its stack|error: test failed' \
+              /tmp/test.clean.log | head -300
             echo '### log tail'
-            tail -n 120 /tmp/test.clean.log
-          } > /tmp/test-failures.log || true
-          python3 .ci/report.py 'Headless test failures' /tmp/test-failures.log
+            tail -n 400 /tmp/test.clean.log
+          } > /tmp/test-failures.log
+          python3 .ci/report.py 'Headless test failures' /tmp/test-failures.log || true
+          exit 0
 
       - name: Surface failing tests
         if: failure()
