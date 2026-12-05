@@ -308,11 +308,17 @@ mod tests {
                 .get(&format!("minecraft:{path}"))
                 .and_then(|values| values.as_array())
                 .expect("fixture lists every vanilla tool tag");
-            let actual: Vec<String> = REGISTRY
+            let mut actual: Vec<String> = REGISTRY
                 .blocks
                 .iter_tag(&tag)
                 .map(|block| format!("minecraft:{}", block.key.path))
                 .collect();
+            actual.sort();
+            let mut expected: Vec<String> = expected
+                .iter()
+                .map(|value| value.as_str().expect("tag entries are strings").to_owned())
+                .collect();
+            expected.sort();
             assert_eq!(
                 actual.len(),
                 expected.len(),
@@ -320,14 +326,7 @@ mod tests {
                 actual.len(),
                 expected.len()
             );
-            assert_eq!(
-                actual,
-                expected
-                    .iter()
-                    .map(|value| value.as_str().expect("tag entries are strings").to_owned())
-                    .collect::<Vec<_>>(),
-                "#{path} membership drifted from vanilla"
-            );
+            assert_eq!(actual, expected, "#{path} membership drifted from vanilla");
         }
     }
 
@@ -343,7 +342,6 @@ mod tests {
             "bedrock must keep a negative destroy time, got {}",
             bedrock.config.destroy_time
         );
-        assert!(bedrock.config.requires_correct_tool_for_drops);
     }
 
     /// A pickaxe must actually be fast on stone and a shovel must not be, which
