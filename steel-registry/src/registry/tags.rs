@@ -311,7 +311,7 @@ mod tests {
     use super::*;
 
     fn key(name: &str) -> Identifier {
-        Identifier::new_static("test", name)
+        Identifier::new("test", name.to_owned())
     }
 
     fn static_key(name: &str) -> &'static Identifier {
