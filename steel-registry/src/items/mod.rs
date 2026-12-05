@@ -201,7 +201,7 @@ mod tests {
 
     use super::Item;
     use crate::{
-        REGISTRY,
+        REGISTRY, TaggedRegistryExt as _,
         data_components::vanilla_components::{ITEM_MODEL, ITEM_NAME, TOOL},
         init_vanilla_registry, vanilla_blocks, vanilla_items,
     };
