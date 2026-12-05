@@ -244,10 +244,10 @@ impl RegistryCache {
                 key if key == &ENCHANTMENT_REGISTRY => rebuild!(ENCHANTMENT_REGISTRY, enchantments),
                 key if key == &INSTRUMENT_REGISTRY => rebuild!(INSTRUMENT_REGISTRY, instruments),
                 key if key == &PAINTING_VARIANT_REGISTRY => {
-                    rebuild!(PAINTING_VARIANT_REGISTRY, painting_variants)
+                    rebuild!(PAINTING_VARIANT_REGISTRY, painting_variants);
                 }
                 key if key == &BANNER_PATTERN_REGISTRY => {
-                    rebuild!(BANNER_PATTERN_REGISTRY, banner_patterns)
+                    rebuild!(BANNER_PATTERN_REGISTRY, banner_patterns);
                 }
                 key if key == &DIALOG_REGISTRY => rebuild!(DIALOG_REGISTRY, dialogs),
                 key if key == &TIMELINE_REGISTRY => rebuild!(TIMELINE_REGISTRY, timelines),

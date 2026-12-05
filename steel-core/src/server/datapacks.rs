@@ -872,6 +872,7 @@ fn pack_metadata(
 /// Loads function resources from an archive without extracting its paths.
 /// Returns `None` when the entry is not a readable data pack, matching
 /// vanilla's `Pack.readMetaAndCreate` returning null for a non-pack entry.
+#[expect(clippy::too_many_lines, reason = "an archive walk is clearer in one place")]
 fn load_zip(
     path: &Path,
     _allowed_symlinks: &[PathBuf],
@@ -1137,14 +1138,14 @@ impl FunctionPacks {
             let summary = self.apply_tag_snapshot(tags);
             log::info!("Reloaded registry tags: {summary}");
         } else {
-            self.clear_all_tag_overlays();
+            Self::clear_all_tag_overlays();
             self.swap_tags(Arc::new(TagRegistrySnapshot::default()));
         }
         Ok(Some(Self::build_snapshot(&index, &selected)))
     }
 
     /// Drops every registry's data-pack tag overlay, restoring baked tags.
-    pub(crate) fn clear_all_tag_overlays(&self) {
+    pub(crate) fn clear_all_tag_overlays() {
         steel_registry::REGISTRY.clear_all_tag_overlays();
     }
 
@@ -1155,6 +1156,7 @@ impl FunctionPacks {
     ///
     /// Unreadable entries are logged and skipped rather than failing discovery,
     /// so one broken pack cannot stop the server from starting.
+    #[expect(clippy::too_many_lines, reason = "pack discovery mirrors vanilla's walk")]
     fn prepare_index(root: &Path, allowed_symlinks: &[PathBuf]) -> FunctionPackIndex {
         let mut packs = Vec::new();
         for entry in entries(root, allowed_symlinks) {
@@ -1672,11 +1674,7 @@ impl FunctionPacks {
         let summary = install_tag_overlays(&files);
         // The snapshot records the resolved overlay per registry so callers can
         // report what the reload published without re-reading the registries.
-        let entries = steel_registry::REGISTRY
-            .tag_overlay_summary()
-            .into_iter()
-            .map(|(tag, members)| (tag, members))
-            .collect();
+        let entries = steel_registry::REGISTRY.tag_overlay_summary();
         self.swap_tags(Arc::new(TagRegistrySnapshot { entries }));
         summary
     }
@@ -1779,6 +1777,50 @@ impl RawEntry {
     }
 }
 
+/// Expands one tag's raw entries depth-first.
+///
+/// Expansion needs the finished raw map, so it runs once every pack layer has
+/// been merged. A tag that only exists as a `#tag` reference target is resolved
+/// from the same map.
+fn expand(
+    key: &Identifier,
+    raw: &BTreeMap<Identifier, Vec<RawEntry>>,
+    visiting: &mut BTreeSet<Identifier>,
+    out: &mut Vec<Identifier>,
+    depth: usize,
+) {
+    // Vanilla resolves tag references iteratively; cap the depth so a
+    // pathological pack cannot overflow the stack.
+    const MAX_TAG_DEPTH: usize = 256;
+    if depth > MAX_TAG_DEPTH {
+        log::warn!("Registry tag #{key} nests deeper than {MAX_TAG_DEPTH}; truncating");
+        return;
+    }
+    if !visiting.insert(key.clone()) {
+        log::warn!("Recursive registry tag reference #{key}; ignoring the cycle");
+        return;
+    }
+    if let Some(entries) = raw.get(key) {
+        for entry in entries {
+            match entry {
+                RawEntry::Key(id) => {
+                    if !out.contains(id) {
+                        out.push(id.clone());
+                    }
+                }
+                RawEntry::TagRef { id, required } => {
+                    if raw.contains_key(id) {
+                        expand(id, raw, visiting, out, depth + 1);
+                    } else if *required {
+                        log::warn!("#{key}: missing required tag reference #{id}");
+                    }
+                }
+            }
+        }
+    }
+    visiting.remove(key);
+}
+
 /// Resolves one registry's tags: the baked vanilla members are the base layer and
 /// the data-pack layers merge on top, exactly like vanilla's `Tag.Builder` walks
 /// its pack list (vanilla pack first, then the selected data packs).
@@ -1808,48 +1850,6 @@ fn resolve_registry_tags(
             let entries = raw.entry(tag_id.clone()).or_default();
             entries.extend(layer.values.iter().filter_map(RawEntry::from_pack_entry));
         }
-    }
-
-    // Expansion needs the finished raw map, so it runs once every pack layer has
-    // been merged. A tag that only exists as a `#tag` reference target is
-    // resolved from the same map.
-    fn expand(
-        key: &Identifier,
-        raw: &BTreeMap<Identifier, Vec<RawEntry>>,
-        visiting: &mut BTreeSet<Identifier>,
-        out: &mut Vec<Identifier>,
-        depth: usize,
-    ) {
-        // Vanilla resolves tag references iteratively; cap the depth so a
-        // pathological pack cannot overflow the stack.
-        const MAX_TAG_DEPTH: usize = 256;
-        if depth > MAX_TAG_DEPTH {
-            log::warn!("Registry tag #{key} nests deeper than {MAX_TAG_DEPTH}; truncating");
-            return;
-        }
-        if !visiting.insert(key.clone()) {
-            log::warn!("Recursive registry tag reference #{key}; ignoring the cycle");
-            return;
-        }
-        if let Some(entries) = raw.get(key) {
-            for entry in entries {
-                match entry {
-                    RawEntry::Key(id) => {
-                        if !out.contains(id) {
-                            out.push(id.clone());
-                        }
-                    }
-                    RawEntry::TagRef { id, required } => {
-                        if raw.contains_key(id) {
-                            expand(id, raw, visiting, out, depth + 1);
-                        } else if *required {
-                            log::warn!("#{key}: missing required tag reference #{id}");
-                        }
-                    }
-                }
-            }
-        }
-        visiting.remove(key);
     }
 
     let mut resolved: BTreeMap<Identifier, Vec<Identifier>> = BTreeMap::new();
@@ -1978,15 +1978,14 @@ fn install_tag_overlays(files: &RegistryTagFiles) -> String {
     let mut by_folder: BTreeMap<&str, Vec<(Identifier, Vec<TagLayer>)>> = BTreeMap::new();
     let mut unknown_folder = 0usize;
     for (tag_key, layers) in &files.layers {
-        match split_tag_folder(tag_key) {
-            Some((folder, rest)) => by_folder.entry(folder).or_default().push((
+        if let Some((folder, rest)) = split_tag_folder(tag_key) {
+            by_folder.entry(folder).or_default().push((
                 Identifier::new(tag_key.namespace.clone(), rest.to_owned()),
                 layers.clone(),
-            )),
-            None => {
-                log::warn!("Ignoring registry tag {tag_key}: unknown tag folder");
-                unknown_folder += 1;
-            }
+            ));
+        } else {
+            log::warn!("Ignoring registry tag {tag_key}: unknown tag folder");
+            unknown_folder += 1;
         }
     }
 
@@ -2623,7 +2622,7 @@ mod tests {
     /// Resolves one registry's layers against an empty baked base, so the test
     /// pins the data-pack merge rules rather than the vanilla tag set.
     fn resolve(layers: Vec<(Identifier, Vec<TagLayer>)>) -> BTreeMap<Identifier, Vec<Identifier>> {
-        resolve_registry_tags(&layers, || Vec::new(), |_| Vec::new())
+        resolve_registry_tags(&layers, Vec::new, |_| Vec::new())
     }
 
     #[test]
@@ -2708,7 +2707,7 @@ mod tests {
                 }],
             ),
             (
-                inner.clone(),
+                inner,
                 vec![TagLayer {
                     replace: false,
                     values: tag_values(&["minecraft:emerald_block", "#minecraft:block/outer"]),

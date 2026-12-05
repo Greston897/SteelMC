@@ -52,7 +52,7 @@ fn suggest_block_resources(input: &str, include_tags: bool, builder: &mut Sugges
             for tag in REGISTRY
                 .blocks
                 .tag_keys()
-                .filter(|tag| identifier_matches(prefix, &tag))
+                .filter(|tag| identifier_matches(prefix, tag))
             {
                 builder.suggest(format!("#{tag}"));
             }
@@ -71,7 +71,7 @@ fn suggest_block_resources(input: &str, include_tags: bool, builder: &mut Sugges
         for tag in REGISTRY
             .blocks
             .tag_keys()
-            .filter(|tag| identifier_matches(&lowercase, &tag))
+            .filter(|tag| identifier_matches(&lowercase, tag))
         {
             builder.suggest(format!("#{tag}"));
         }

@@ -54,6 +54,12 @@ jobs:
             /tmp/test.log
             /tmp/SUBSYSTEMS-26.3-ACTIONS.md
           if-no-files-found: error
+      - name: Publish the test log tail when a target fails without a panic
+        if: failure()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .ci/report.py 'Headless test failures' /tmp/test.log
+
       - name: Surface failing tests
         if: failure()
         run: |

@@ -29,7 +29,7 @@ pub mod phases;
 
 use std::cell::Cell;
 use std::f32::consts::PI;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
 use glam::DVec3;
 use simdnbt::borrow::NbtCompound as BorrowedNbtCompoundView;
@@ -60,6 +60,7 @@ use steel_registry::{
     vanilla_damage_types, vanilla_entities, vanilla_game_events, vanilla_game_rules,
     vanilla_particle_types,
 };
+use steel_utils::Identifier;
 use steel_utils::locks::SyncMutex;
 use steel_utils::nbt::NbtValueInput as _;
 use steel_utils::types::GameType;
@@ -153,9 +154,9 @@ const DRAGON_IMMUNE_BLOCKS: &[BlockRef] = &[
 /// Steel's baked tag data does not carry `dragon_immune`, so the list above is
 /// the vanilla membership. Once a data pack defines the tag, `/reload` installs
 /// it and the registry lookup below honours it without a restart.
-fn dragon_immune_tag() -> &'static steel_utils::Identifier {
-    static TAG: std::sync::OnceLock<steel_utils::Identifier> = std::sync::OnceLock::new();
-    TAG.get_or_init(|| steel_utils::Identifier::vanilla_static("dragon_immune"))
+fn dragon_immune_tag() -> &'static Identifier {
+    static TAG: OnceLock<Identifier> = OnceLock::new();
+    TAG.get_or_init(|| Identifier::vanilla_static("dragon_immune"))
 }
 
 /// Whether the dragon refuses to break `block`.
