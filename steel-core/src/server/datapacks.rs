@@ -1970,7 +1970,9 @@ fn split_tag_folder(tag: &Identifier) -> Option<(&str, &str)> {
 ///
 /// Returns a human-readable summary for `/reload`.
 fn install_tag_overlays(files: &RegistryTagFiles) -> String {
-    use steel_registry::{REGISTRY, RegistryTagOverlay, TaggedRegistryExt as _, intern_tag_key};
+    use steel_registry::{
+        REGISTRY, RegistryExt as _, RegistryTagOverlay, TaggedRegistryExt as _, intern_tag_key,
+    };
 
     // Registry folder -> (registry tag id, layers), in pack selection order.
     let mut by_folder: BTreeMap<&str, Vec<(Identifier, Vec<TagLayer>)>> = BTreeMap::new();
@@ -1998,11 +2000,12 @@ fn install_tag_overlays(files: &RegistryTagFiles) -> String {
                     layers,
                     || REGISTRY.$field.baked_tag_ids(),
                     |tag| {
-                        REGISTRY.$field
+                        REGISTRY
+                            .$field
                             .baked_tag_keys(tag)
                             .unwrap_or_default()
-                            .into_iter()
-                            .cloned()
+                            .iter()
+                            .map(|key| (*key).clone())
                             .collect()
                     },
                 );
@@ -2010,11 +2013,11 @@ fn install_tag_overlays(files: &RegistryTagFiles) -> String {
                 for (tag_id, members) in &resolved {
                     // A tag that resolves to itself unchanged needs no overlay
                     // entry; leaving it baked keeps the lock-free fast path.
-                    if REGISTRY
-                        .$field
-                        .baked_tag_keys(tag_id)
-                        .is_some_and(|baked| baked == members.as_slice())
-                    {
+                    let baked_is_current = REGISTRY.$field.baked_tag_keys(tag_id).is_some_and(|baked| {
+                        baked.len() == members.len()
+                            && baked.iter().zip(members).all(|(baked, member)| **baked == *member)
+                    });
+                    if baked_is_current {
                         continue;
                     }
                     let keys: Vec<&'static Identifier> = members

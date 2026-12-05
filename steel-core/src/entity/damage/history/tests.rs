@@ -157,15 +157,11 @@ fn a_second_hit_restarts_the_expiry_window_without_an_extra_scan() {
     // The newest hit happened at tick 30, so it stays readable through tick 70.
     advance_test_game_time_to(world, 69);
     history.expire();
-    assert!(
-        victim.base().damage_history().last_damage_source().is_some(),
-        "a newer hit keeps the record alive past the first window",
-    );
+    let recent = victim.base().damage_history().last_damage_source();
+    assert!(recent.is_some(), "a newer hit keeps the record alive past the first window");
 
     advance_test_game_time_to(world, 71);
     history.expire();
-    assert!(
-        victim.base().damage_history().last_damage_source().is_none(),
-        "the record expires 40 ticks after the newest hit",
-    );
+    let recent = victim.base().damage_history().last_damage_source();
+    assert!(recent.is_none(), "the record expires 40 ticks after the newest hit");
 }

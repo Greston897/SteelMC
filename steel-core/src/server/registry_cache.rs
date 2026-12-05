@@ -175,8 +175,8 @@ impl RegistryCache {
                 let mut tags: Vec<(Identifier, Vec<VarInt>)> =
                     Vec::with_capacity(registry.$field.tag_keys().count());
                 for tag_key in registry.$field.tag_keys() {
-                    let mut ids = Vec::with_capacity(registry.$field.iter_tag(tag_key).count());
-                    for entry in registry.$field.iter_tag(tag_key) {
+                    let mut ids = Vec::with_capacity(registry.$field.iter_tag(&tag_key).count());
+                    for entry in registry.$field.iter_tag(&tag_key) {
                         ids.push(VarInt::from(entry.id()));
                     }
                     tags.push((tag_key.clone(), ids));
@@ -215,7 +215,7 @@ impl RegistryCache {
     fn build_tags_packet_from(order: &[Identifier]) -> CUpdateTags {
         let mut tags_by_registry: TagCollection = Vec::with_capacity(order.len());
         macro_rules! rebuild {
-            ($reg_key:expr, $field:ident) => {
+            ($reg_key:expr, $field:ident) => {{
                 let mut tags: Vec<(Identifier, Vec<VarInt>)> = Vec::new();
                 for tag_key in REGISTRY.$field.tag_keys() {
                     let mut ids = Vec::with_capacity(REGISTRY.$field.iter_tag(&tag_key).count());
@@ -227,7 +227,7 @@ impl RegistryCache {
                 if !tags.is_empty() {
                     tags_by_registry.push(($reg_key, tags));
                 }
-            };
+            }};
         }
         // Same order as `build_tags_packet`; every registry is rebuilt from the
         // live overlay, and a registry that lost all tags is dropped the way
