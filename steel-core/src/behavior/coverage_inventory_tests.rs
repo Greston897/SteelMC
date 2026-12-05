@@ -349,8 +349,10 @@ fn ledger_rows_are_complete() {
     }
 }
 
-/// The ledger must keep reporting the gaps it claims: at least one row of each
-/// status. A ledger that only says "implemented" is a marketing page.
+/// The ledger must keep reporting honest statuses: every row is implemented or
+/// names the missing half. A ledger that only says "implemented" is a marketing
+/// page, so partial work must stay visible; missing rows are only required while
+/// they exist, because closing the last one is the goal rather than a failure.
 #[test]
 fn ledger_statuses_are_complete() {
     let implemented = COVERAGE
@@ -368,7 +370,10 @@ fn ledger_statuses_are_complete() {
 
     assert!(implemented > 0, "no implemented rows");
     assert!(partial > 0, "no partially implemented rows");
-    assert!(missing > 0, "no documented gaps left");
+    assert!(
+        partial + missing > 0,
+        "a ledger with no gap at all is not credible"
+    );
     assert_eq!(
         implemented + partial + missing,
         COVERAGE.len(),
