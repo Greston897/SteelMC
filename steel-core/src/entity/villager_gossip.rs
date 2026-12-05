@@ -51,9 +51,8 @@ impl GossipType {
     #[must_use]
     pub const fn max_value(self) -> i32 {
         match self {
-            Self::Trading => 25,
+            Self::Trading | Self::MinorPositive => 25,
             Self::MajorPositive => 20,
-            Self::MinorPositive => 25,
             Self::MinorNegative => 200,
             Self::MajorNegative => 100,
         }
@@ -276,7 +275,7 @@ mod tests {
     fn a_fresh_store_has_no_reputation() {
         let store = GossipStore::default();
         assert_eq!(store.reputation(player()), 0);
-        assert!(store.entries(player()).is_empty());
+        assert_eq!(store.entries(player()).len(), 0);
         assert_eq!(store.len(), 0, "a fresh store holds no gossip");
     }
 
@@ -339,7 +338,8 @@ mod tests {
         assert_eq!(reputation_discount(0, 0.05), 0);
         assert_eq!(reputation_discount(100, 0.05), -5);
         assert_eq!(reputation_discount(125, 0.05), -6);
-        assert_eq!(reputation_discount(-25, 0.05), 1);
+        // `floor(-1.25) = -2`, so the surcharge rounds up like vanilla.
+        assert_eq!(reputation_discount(-25, 0.05), 2);
         assert_eq!(reputation_discount(-100, 0.05), 5);
         assert_eq!(reputation_discount(13, 0.05), 0);
     }
