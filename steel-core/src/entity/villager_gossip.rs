@@ -21,6 +21,9 @@
 
 use std::collections::BTreeMap;
 
+use simdnbt::borrow::NbtCompound as BorrowedNbtCompoundView;
+use simdnbt::owned::{NbtCompound, NbtList, NbtTag};
+use steel_utils::nbt::NbtValueInput as _;
 use uuid::Uuid;
 
 /// Vanilla `GossipType`: the stored-value cap and the reputation weight.
@@ -56,6 +59,30 @@ impl GossipType {
             Self::MajorPositive => 5,
             Self::MinorNegative => -1,
             Self::MajorNegative => -5,
+        }
+    }
+
+    /// Vanilla `GossipType` serialized name: the JSON codec writes the lowercased
+    /// enum constant, and `Gossips` stores exactly that string.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Trading => "trading",
+            Self::MajorPositive => "major_positive",
+            Self::MinorNegative => "minor_negative",
+            Self::MajorNegative => "major_negative",
+        }
+    }
+
+    /// Parses the NBT form, ignoring unknown names like vanilla's lenient codec.
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "trading" => Some(Self::Trading),
+            "major_positive" => Some(Self::MajorPositive),
+            "minor_negative" => Some(Self::MinorNegative),
+            "major_negative" => Some(Self::MajorNegative),
+            _ => None,
         }
     }
 
@@ -144,6 +171,61 @@ impl GossipStore {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+
+    /// The players this store remembers, in key order.
+    pub fn players(&self) -> impl Iterator<Item = Uuid> + '_ {
+        self.entries.keys().copied()
+    }
+
+    /// Vanilla `Gossips`-shaped NBT: one compound per player with `Target`
+    /// (int-array UUID), `Type` (lowercased name) and `Value`.
+    #[must_use]
+    pub fn to_nbt(&self) -> NbtList {
+        let mut gossip_entries = Vec::with_capacity(self.entries.len());
+        for player in self.players() {
+            let target = player.to_int_array().to_vec();
+            for entry in self.entries(player) {
+                let mut compound = NbtCompound::new();
+                compound.insert("Target", NbtTag::IntArray(target.clone()));
+                compound.insert("Type", NbtTag::String(entry.gossip_type.key().into()));
+                compound.insert("Value", entry.value);
+                gossip_entries.push(compound);
+            }
+        }
+        NbtList::Compound(gossip_entries)
+    }
+
+    /// Rebuilds a store from vanilla `Gossips` NBT.
+    ///
+    /// Malformed entries are skipped the way vanilla's lenient codec drops them,
+    /// and a value of zero is not stored because an empty gossip is the same as
+    /// no gossip.
+    #[must_use]
+    pub fn from_nbt(nbt: BorrowedNbtCompoundView<'_, '_>) -> Self {
+        let mut store = Self::default();
+        let Some(compounds) = nbt.list("Gossips").and_then(|list| list.compounds()) else {
+            return store;
+        };
+        for compound in compounds {
+            let Some(player) = compound
+                .int_array("Target")
+                .and_then(|target| Uuid::from_int_array(&target))
+            else {
+                continue;
+            };
+            let Some(gossip_type) = compound
+                .string("Type")
+                .and_then(|name| GossipType::from_key(&name.to_string()))
+            else {
+                continue;
+            };
+            let Some(value) = compound.int_value("Value") else {
+                continue;
+            };
+            store.add(player, gossip_type, value);
+        }
+        store
+    }
 }
 
 /// Vanilla `Villager.updateSpecialPrices`: the item-count discount a
@@ -164,6 +246,8 @@ pub fn reputation_discount(reputation: i32, price_multiplier: f32) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    use simdnbt::owned::{NbtCompound, NbtTag};
+
     use super::{GossipStore, GossipType, reputation_discount};
 
     fn player() -> uuid::Uuid {
@@ -230,5 +314,54 @@ mod tests {
         assert_eq!(reputation_discount(125, 0.05), -6);
         assert_eq!(reputation_discount(-25, 0.05), 1);
         assert_eq!(reputation_discount(13, 0.05), 0);
+    }
+
+    #[test]
+    fn gossip_survives_a_save_and_load_round_trip() {
+        let player = player();
+        let other = uuid::Uuid::from_u128(0xBEEF);
+        let mut store = GossipStore::default();
+        store.add(player, GossipType::MajorPositive, 20);
+        store.add(player, GossipType::Trading, 7);
+        store.add(other, GossipType::MinorNegative, -13);
+
+        let mut nbt = NbtCompound::new();
+        nbt.insert("Gossips", store.to_nbt());
+        let reloaded = GossipStore::from_nbt((&nbt).into());
+
+        assert_eq!(reloaded.reputation(player), store.reputation(player));
+        assert_eq!(reloaded.reputation(other), store.reputation(other));
+        assert_eq!(reloaded.entries(player), store.entries(player));
+        assert_eq!(reloaded.len(), 2);
+    }
+
+    #[test]
+    fn unknown_gossip_names_and_missing_targets_are_skipped() {
+        let mut unknown = NbtCompound::new();
+        unknown.insert(
+            "Target",
+            NbtTag::IntArray(player().to_int_array().to_vec()),
+        );
+        unknown.insert("Type", NbtTag::String("minor_positive".into()));
+        unknown.insert("Value", 4);
+
+        let mut no_target = NbtCompound::new();
+        no_target.insert("Type", NbtTag::String("trading".into()));
+        no_target.insert("Value", 2);
+
+        let mut nbt = NbtCompound::new();
+        nbt.insert(
+            "Gossips",
+            simdnbt::owned::NbtList::Compound(vec![unknown, no_target]),
+        );
+
+        let store = GossipStore::from_nbt((&nbt).into());
+        assert!(store.is_empty(), "malformed entries must not create gossip");
+    }
+
+    #[test]
+    fn a_null_gossip_list_yields_an_empty_store() {
+        let nbt = NbtCompound::new();
+        assert!(GossipStore::from_nbt((&nbt).into()).is_empty());
     }
 }

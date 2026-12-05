@@ -336,11 +336,19 @@ impl Entity for VillagerEntity {
     fn save_additional(&self, nbt: &mut NbtCompound) {
         self.save_mob(nbt);
         self.save_ageable_mob(nbt);
+        // Vanilla `Villager.addAdditionalSaveData` writes the per-player
+        // gossip, which is what its prices are computed from, so a reloaded
+        // villager keeps the reputation it earned.
+        let gossips = self.gossips.lock();
+        if !gossips.is_empty() {
+            nbt.insert("Gossips", gossips.to_nbt());
+        }
     }
 
     fn load_additional(&self, nbt: BorrowedNbtCompoundView<'_, '_>) {
         self.load_mob(nbt);
         self.load_ageable_mob(nbt);
+        *self.gossips.lock() = GossipStore::from_nbt(nbt);
     }
 }
 
