@@ -304,7 +304,7 @@ pub(crate) struct FunctionPackSnapshot {
     load_pending: AtomicBool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(untagged)]
 enum TagEntry {
     Name(String),
@@ -360,14 +360,60 @@ pub(crate) struct FilterDef {
 
 /// Function resources of one available pack, now including macros, overlays,
 /// and filter definitions extracted from `pack.mcmeta`.
+///
+/// `registry_tags` holds the `data/<namespace>/tags/<registry>/**/*.json` files
+/// for every tagged registry (not just `tags/function`), keyed by the tag id and
+/// carrying the raw tag body so tag resolution can happen once, after every
+/// selected pack has contributed.
 #[derive(Debug, Default)]
 #[expect(dead_code, reason = "pack resources overlaid")]
 struct PackResources {
     functions: BTreeMap<Identifier, Vec<String>>,
     macros: BTreeMap<Identifier, MacroDef>,
     tags: BTreeMap<Identifier, PackTag>,
+    registry_tags: BTreeMap<Identifier, PackTag>,
     overlays: Vec<OverlayDef>,
     filter: Option<FilterDef>,
+}
+
+/// One tag-file layer of one selected pack.
+///
+/// Layers are merged in selection order: a later pack overrides an earlier one,
+/// and `replace` drops everything accumulated so far for that tag, exactly like
+/// vanilla's `TagLoader`/`Tag.Builder`.
+#[derive(Debug, Clone)]
+struct TagLayer {
+    replace: bool,
+    values: Vec<TagEntry>,
+}
+
+/// Parsed `data/<ns>/tags/<registry>/**.json` files of the selected packs,
+/// grouped by the registry folder they belong to.
+#[derive(Debug, Default)]
+pub(crate) struct RegistryTagFiles {
+    layers: BTreeMap<Identifier, Vec<TagLayer>>,
+}
+
+impl RegistryTagFiles {
+    /// Creates an empty set of tag files.
+    #[must_use]
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds one tag layer, preserving selection order.
+    fn push_tag(&mut self, tag: Identifier, replace: bool, values: Vec<TagEntry>) {
+        self.layers
+            .entry(tag)
+            .or_default()
+            .push(TagLayer { replace, values });
+    }
+
+    /// Distinct tag ids the data packs mention.
+    #[must_use]
+    pub(crate) fn tag_count(&self) -> usize {
+        self.layers.len()
+    }
 }
 
 /// One available pack and its resources.
@@ -511,12 +557,27 @@ fn load_allowed_symlinks(root: &Path) -> Vec<PathBuf> {
 ///
 /// Individual unreadable or malformed resources are logged and skipped, the
 /// way vanilla's reload listeners do.
+/// What a pack tree contains; decides the file extension and which resource map
+/// receives the parsed file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TreeKind {
+    /// `function/**.mcfunction`
+    Functions,
+    /// `tags/function/**.json`
+    FunctionTags,
+    /// `tags/<registry>/**.json` for any other tagged registry. The registry
+    /// folder name is carried alongside so `minecraft:tags/block/foo.json`
+    /// becomes `minecraft:block/foo`.
+    RegistryTags,
+}
+
 fn load_tree(
     state: &mut PackResources,
     namespace: &str,
     base: &Path,
     path: &Path,
-    tags: bool,
+    kind: TreeKind,
+    tag_registry: Option<&str>,
     allowed_symlinks: &[PathBuf],
 ) {
     for entry in entries(path, allowed_symlinks) {
@@ -536,13 +597,18 @@ fn load_tree(
                 namespace,
                 base,
                 &entry.path(),
-                tags,
+                kind,
+                tag_registry,
                 allowed_symlinks,
             );
             continue;
         }
         let path = entry.path();
-        let extension = if tags { "json" } else { "mcfunction" };
+        let extension = if kind == TreeKind::Functions {
+            "mcfunction"
+        } else {
+            "json"
+        };
         if path.extension().and_then(|value| value.to_str()) != Some(extension) {
             continue;
         }
@@ -550,12 +616,15 @@ fn load_tree(
             Ok(relative) => relative.with_extension(""),
             Err(_) => continue,
         };
-        let key: Identifier = match format!(
-            "{namespace}:{}",
-            relative.to_string_lossy().replace('\\', "/")
-        )
-        .parse()
-        {
+        let relative = relative.to_string_lossy().replace('\\', "/");
+        // A registry tag's id keeps its registry folder: vanilla stores
+        // `data/minecraft/tags/block/mineable/pickaxe.json` as
+        // `minecraft:mineable/pickaxe`, but the file's registry is the folder.
+        let resource_path = match (kind, tag_registry) {
+            (TreeKind::RegistryTags, Some(registry)) => format!("{registry}/{relative}"),
+            _ => relative,
+        };
+        let key: Identifier = match format!("{namespace}:{resource_path}").parse() {
             Ok(key) => key,
             Err(error) => {
                 log::warn!("Ignoring data pack resource {}: {error}", path.display());
@@ -571,7 +640,7 @@ fn load_tree(
             key,
             &text,
             &path.display().to_string(),
-            tags,
+            kind,
         );
     }
 }
@@ -587,14 +656,26 @@ fn load_resource(
     key: Identifier,
     text: &str,
     source: &str,
-    tags: bool,
+    kind: TreeKind,
 ) {
-    if tags {
+    if kind == TreeKind::FunctionTags {
         match serde_json::from_str::<PackTag>(text) {
             Ok(tag) => {
                 state.tags.insert(key, tag);
             }
             Err(error) => log::warn!("Couldn't read function tag {source}: {error}"),
+        }
+    } else if kind == TreeKind::RegistryTags {
+        // Vanilla `TagLoader` drops a tag file it cannot parse and keeps the
+        // reload going, so a single broken pack tag never fails `/reload`.
+        match serde_json::from_str::<PackTag>(text) {
+            Ok(tag) => {
+                state.registry_tags.entry(key).or_default().push(TagLayer {
+                    replace: tag.replace,
+                    values: tag.values,
+                });
+            }
+            Err(error) => log::warn!("Couldn't read registry tag {source}: {error}"),
         }
     } else if text.trim_start().starts_with('#')
         && text.lines().next().is_some_and(|l| l.starts_with("#macro"))
@@ -857,10 +938,26 @@ fn load_zip(
         if !Identifier::validate_namespace(namespace) || namespace.is_empty() {
             continue;
         }
-        let (relative, tags) = if let Some(relative) = resource.strip_prefix("function/") {
-            (relative.strip_suffix(".mcfunction"), false)
+        let (relative, kind, tag_registry) = if let Some(relative) = resource.strip_prefix("function/") {
+            match relative.strip_suffix(".mcfunction") {
+                Some(relative) => (relative, TreeKind::Functions, None),
+                None => continue,
+            }
         } else if let Some(relative) = resource.strip_prefix("tags/function/") {
-            (relative.strip_suffix(".json"), true)
+            match relative.strip_suffix(".json") {
+                Some(relative) => (relative, TreeKind::FunctionTags, None),
+                None => continue,
+            }
+        } else if let Some(registry_resource) = resource.strip_prefix("tags/") {
+            // `tags/<registry>/<name>.json`: the first path segment names the
+            // tagged registry and the rest is the tag path inside it.
+            let Some((registry, relative)) = registry_resource.split_once('/') else {
+                continue;
+            };
+            let Some(relative) = relative.strip_suffix(".json") else {
+                continue;
+            };
+            (relative, TreeKind::RegistryTags, Some(registry))
         } else {
             continue;
         };
@@ -875,7 +972,11 @@ fn load_zip(
         {
             continue;
         }
-        let key: Identifier = match format!("{namespace}:{relative}").parse() {
+        let resource_path = match tag_registry {
+            Some(registry) => format!("{registry}/{relative}"),
+            None => relative.to_owned(),
+        };
+        let key: Identifier = match format!("{namespace}:{resource_path}").parse() {
             Ok(key) => key,
             Err(error) => {
                 log::warn!("Ignoring ZIP entry {source}!{name}: {error}");
@@ -889,7 +990,7 @@ fn load_zip(
         let Ok(text) = read_bounded_text(entry, &label) else {
             continue;
         };
-        load_resource(&mut resources, namespace, key, &text, &label, tags);
+        load_resource(&mut resources, namespace, key, &text, &label, kind);
     }
     Some((resources, description, pack_format, incompatible))
 }
@@ -994,6 +1095,26 @@ impl FunctionPacks {
         count
     }
 
+    /// Merges the registry tag files of every selected pack, in selection order.
+    ///
+    /// Later packs override earlier ones and `replace` is recorded per layer, so
+    /// [`resolve_registry_tags`] can rebuild the final membership. Runs inside the
+    /// reload's blocking task, never on the tick thread.
+    fn collect_registry_tags(index: &FunctionPackIndex, selected: &[String]) -> RegistryTagFiles {
+        let mut files = RegistryTagFiles::new();
+        for id in selected {
+            let Some(pack) = index.get(id) else {
+                continue;
+            };
+            for (key, layers) in &pack.registry_tags {
+                for layer in layers {
+                    files.push_tag(key.clone(), layer.replace, layer.values.clone());
+                }
+            }
+        }
+        files
+    }
+
     /// Prepares resources off the async executor without publishing them.
     /// Cancelling the caller may leave the blocking read running, but cannot
     /// apply its result.
@@ -1010,7 +1131,23 @@ impl FunctionPacks {
         self.index.store(Arc::new(index));
         let index = self.index.load();
         let selected = Self::rebuild_selected(&index, &enabled);
+        let tags = Self::collect_registry_tags(&index, &selected);
+        // Vanilla applies tags before anything else observes the reload, so the
+        // overlays are installed here, still off the tick thread. A selected pack
+        // set with no tag files restores the baked vanilla tags.
+        if tags.tag_count() > 0 {
+            let summary = self.apply_tag_snapshot(tags);
+            log::info!("Reloaded registry tags: {summary}");
+        } else {
+            self.clear_all_tag_overlays();
+            self.swap_tags(Arc::new(TagRegistrySnapshot::default()));
+        }
         Ok(Some(Self::build_snapshot(&index, &selected)))
+    }
+
+    /// Drops every registry's data-pack tag overlay, restoring baked tags.
+    pub(crate) fn clear_all_tag_overlays(&self) {
+        steel_registry::REGISTRY.clear_all_tag_overlays();
     }
 
     /// Discovers every pack under `root`, mirroring `PackRepository.reload`.
@@ -1084,7 +1221,8 @@ impl FunctionPacks {
                     &namespace_name,
                     &functions,
                     &functions,
-                    false,
+                    TreeKind::Functions,
+                    None,
                     allowed_symlinks,
                 );
                 let tags = namespace.path().join("tags/function");
@@ -1093,9 +1231,34 @@ impl FunctionPacks {
                     &namespace_name,
                     &tags,
                     &tags,
-                    true,
+                    TreeKind::FunctionTags,
+                    None,
                     allowed_symlinks,
                 );
+                // Every other `tags/<registry>/` folder feeds the runtime tag
+                // reload; `tags/function` was handled above.
+                for registry_dir in entries(&namespace.path().join("tags"), allowed_symlinks) {
+                    let Ok(registry_type) = registry_dir.file_type() else {
+                        continue;
+                    };
+                    if !registry_type.is_dir() {
+                        continue;
+                    }
+                    let registry_name = registry_dir.file_name().to_string_lossy().into_owned();
+                    if registry_name == "function" {
+                        continue;
+                    }
+                    let registry_path = registry_dir.path();
+                    load_tree(
+                        &mut resources,
+                        &namespace_name,
+                        &registry_path,
+                        &registry_path,
+                        TreeKind::RegistryTags,
+                        Some(&registry_name),
+                        allowed_symlinks,
+                    );
+                }
             }
             packs.push(AvailablePack {
                 info: PackInfo {
@@ -1490,9 +1653,34 @@ impl FunctionPacks {
         self.registries.advancements.store(Arc::new(next));
     }
 
-    /// Atomically replaces the tags registry.
+    /// Atomically replaces the tags registry snapshot.
+    ///
+    /// The snapshot is the raw view of the loaded files; [`Self::apply_tag_snapshot`]
+    /// is what actually installs the resolved tags into the game registries.
     pub fn swap_tags(&self, next: Arc<TagRegistrySnapshot>) {
         self.registries.tags.store(Arc::new(next));
+    }
+
+    /// Resolves the selected packs' registry tag files and installs them.
+    ///
+    /// Runs the whole resolution off the tick thread (callers wrap it in
+    /// `spawn_blocking`): each tag is rebuilt from its `replace`/`#tag` layers,
+    /// unresolved optional entries are dropped, cycles are broken the way
+    /// vanilla's `TagLoader` breaks them, and the result is published into the
+    /// game registries as a lock-free overlay.
+    ///
+    /// Returns a human-readable count of what was replaced.
+    pub(crate) fn apply_tag_snapshot(&self, files: RegistryTagFiles) -> String {
+        let summary = install_tag_overlays(&files);
+        // The snapshot records the resolved overlay per registry so callers can
+        // report what the reload published without re-reading the registries.
+        let entries = steel_registry::REGISTRY
+            .tag_overlay_summary()
+            .into_iter()
+            .map(|(tag, members)| (tag, members))
+            .collect();
+        self.swap_tags(Arc::new(TagRegistrySnapshot { entries }));
+        summary
     }
 }
 
@@ -1567,6 +1755,231 @@ pub struct AdvancementRegistrySnapshot {
 #[expect(missing_docs, reason = "internal snapshot")]
 pub struct TagRegistrySnapshot {
     pub entries: BTreeMap<Identifier, Vec<u8>>,
+}
+
+/// One raw tag entry before expansion.
+enum RawEntry {
+    /// A direct registry key.
+    Key(Identifier),
+    /// A `#tag` reference; `required` follows vanilla's `required` flag.
+    TagRef { id: Identifier, required: bool },
+}
+
+impl RawEntry {
+    fn from_pack_entry(entry: &TagEntry) -> Option<Self> {
+        let (raw_id, required) = match entry {
+            TagEntry::Name(id) => (id.as_str(), true),
+            TagEntry::Object { id, required } => (id.as_str(), *required),
+        };
+        match raw_id.strip_prefix('#') {
+            Some(name) => Some(Self::TagRef {
+                id: name.parse().ok()?,
+                required,
+            }),
+            None => Some(Self::Key(raw_id.parse().ok()?)),
+        }
+    }
+}
+
+/// Resolves one registry's tags: the baked vanilla members are the base layer and
+/// the data-pack layers merge on top, exactly like vanilla's `Tag.Builder` walks
+/// its pack list (vanilla pack first, then the selected data packs).
+///
+/// `replace: true` clears everything collected so far, `#tag` references expand
+/// depth-first, cycles are logged and truncated, and a `required: false`
+/// reference to a missing tag is ignored.
+fn resolve_registry_tags(
+    layers: &[(Identifier, Vec<TagLayer>)],
+    baked_tag_ids: impl Fn() -> Vec<Identifier>,
+    baked_members: impl Fn(&Identifier) -> Vec<Identifier>,
+) -> BTreeMap<Identifier, Vec<Identifier>> {
+    let mut raw: BTreeMap<Identifier, Vec<RawEntry>> = BTreeMap::new();
+    for tag_id in baked_tag_ids() {
+        let entries = baked_members(&tag_id)
+            .into_iter()
+            .map(RawEntry::Key)
+            .collect();
+        raw.insert(tag_id, entries);
+    }
+
+    for (tag_id, pack_layers) in layers {
+        for layer in pack_layers {
+            if layer.replace {
+                raw.insert(tag_id.clone(), Vec::new());
+            }
+            let entries = raw.entry(tag_id.clone()).or_default();
+            entries.extend(layer.values.iter().filter_map(RawEntry::from_pack_entry));
+        }
+    }
+
+    // Expansion needs the finished raw map, so it runs once every pack layer has
+    // been merged. A tag that only exists as a `#tag` reference target is
+    // resolved from the same map.
+    fn expand(
+        key: &Identifier,
+        raw: &BTreeMap<Identifier, Vec<RawEntry>>,
+        visiting: &mut BTreeSet<Identifier>,
+        out: &mut Vec<Identifier>,
+        depth: usize,
+    ) {
+        // Vanilla resolves tag references iteratively; cap the depth so a
+        // pathological pack cannot overflow the stack.
+        const MAX_TAG_DEPTH: usize = 256;
+        if depth > MAX_TAG_DEPTH {
+            log::warn!("Registry tag #{key} nests deeper than {MAX_TAG_DEPTH}; truncating");
+            return;
+        }
+        if !visiting.insert(key.clone()) {
+            log::warn!("Recursive registry tag reference #{key}; ignoring the cycle");
+            return;
+        }
+        if let Some(entries) = raw.get(key) {
+            for entry in entries {
+                match entry {
+                    RawEntry::Key(id) => {
+                        if !out.contains(id) {
+                            out.push(id.clone());
+                        }
+                    }
+                    RawEntry::TagRef { id, required } => {
+                        if raw.contains_key(id) {
+                            expand(id, raw, visiting, out, depth + 1);
+                        } else if *required {
+                            log::warn!("#{key}: missing required tag reference #{id}");
+                        }
+                    }
+                }
+            }
+        }
+        visiting.remove(key);
+    }
+
+    let mut resolved: BTreeMap<Identifier, Vec<Identifier>> = BTreeMap::new();
+    for tag_id in raw.keys() {
+        let mut out = Vec::new();
+        expand(tag_id, &raw, &mut BTreeSet::new(), &mut out, 0);
+        // Tags whose data-pack layers resolved to nothing keep the baked members
+        // unless a `replace: true` layer emptied them on purpose.
+        resolved.insert(tag_id.clone(), out);
+    }
+    resolved
+}
+
+/// Splits a registry tag id into the folder that names its registry and the tag
+/// path inside that registry.
+///
+/// Steel stores a registry tag as `<registry folder>/<tag path>`, so
+/// `minecraft:block/mineable/pickaxe` came from
+/// `data/minecraft/tags/block/mineable/pickaxe.json` and lives in the `block`
+/// registry as `minecraft:mineable/pickaxe`. The longest matching folder wins so
+/// `worldgen/biome` is preferred over a hypothetical `worldgen`.
+fn split_tag_folder(tag: &Identifier) -> Option<(&str, &str)> {
+    KNOWN_TAG_FOLDERS
+        .iter()
+        .filter_map(|folder| {
+            let rest = tag.path.strip_prefix(folder)?;
+            let rest = rest.strip_prefix('/')?;
+            (!rest.is_empty()).then_some((*folder, rest))
+        })
+        .max_by_key(|(folder, _)| folder.len())
+}
+
+/// Installs resolved tags into the live registries as lock-free overlays.
+///
+/// A registry only receives an overlay when the reload actually changed one of
+/// its tags, so an untouched registry keeps the baked fast path. Entries that do
+/// not exist in the registry are dropped with a log line, matching vanilla's
+/// tolerant `TagLoader`.
+///
+/// Returns a human-readable summary for `/reload`.
+fn install_tag_overlays(files: &RegistryTagFiles) -> String {
+    use steel_registry::{REGISTRY, RegistryTagOverlay, TaggedRegistryExt as _, intern_tag_key};
+
+    // Registry folder -> (registry tag id, layers), in pack selection order.
+    let mut by_folder: BTreeMap<&str, Vec<(Identifier, Vec<TagLayer>)>> = BTreeMap::new();
+    let mut unknown_folder = 0usize;
+    for (tag_key, layers) in &files.layers {
+        match split_tag_folder(tag_key) {
+            Some((folder, rest)) => by_folder
+                .entry(folder)
+                .or_default()
+                .push((
+                    Identifier::new(tag_key.namespace.clone(), rest.to_owned()),
+                    layers.clone(),
+                )),
+            None => {
+                log::warn!("Ignoring registry tag {tag_key}: unknown tag folder");
+                unknown_folder += 1;
+            }
+        }
+    }
+
+    let mut installed = 0usize;
+    let mut registries = 0usize;
+    let mut dropped = 0usize;
+    macro_rules! publish {
+        ($folder:literal, $field:ident) => {
+            if let Some(layers) = by_folder.get($folder) {
+                let resolved = resolve_registry_tags(
+                    layers,
+                    || REGISTRY.$field.baked_tag_ids(),
+                    |tag| {
+                        REGISTRY.$field
+                            .baked_tag_keys(tag)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .cloned()
+                            .collect()
+                    },
+                );
+                let mut overlay = RegistryTagOverlay::new();
+                for (tag_id, members) in &resolved {
+                    // Tags that are exactly the baked membership need no
+                    // overlay entry; keeping them baked keeps the fast path.
+                    let baked: Vec<Identifier> = REGISTRY
+                        .$field
+                        .baked_tag_keys(tag_id)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .cloned()
+                        .collect();
+                    if &baked == members {
+                        continue;
+                    }
+                    let keys: Vec<&'static Identifier> = members
+                        .iter()
+                        .filter_map(|member| {
+                            if REGISTRY.$field.by_key(member).is_some() {
+                                Some(intern_tag_key(member))
+                            } else {
+                                log::warn!(
+                                    "#{}: ignoring {member}, which is not a registered {} entry",
+                                    tag_id,
+                                    $folder
+                                );
+                                dropped += 1;
+                                None
+                            }
+                        })
+                        .collect();
+                    overlay.insert(tag_id.clone(), keys);
+                    installed += 1;
+                }
+                if !overlay.is_empty() {
+                    registries += 1;
+                    REGISTRY.$field.install_tag_overlay(overlay);
+                }
+            }
+        };
+    }
+    tag_registry_targets!(publish);
+
+    if unknown_folder > 0 {
+        log::warn!("{unknown_folder} registry tag file(s) targeted an unknown registry folder");
+    }
+    format!(
+        "{installed} registry tag(s) replaced across {registries} registry/registries, {dropped} unknown entrie(s) dropped"
+    )
 }
 
 #[cfg(test)]
@@ -2125,5 +2538,140 @@ mod tests {
         assert!(read_bounded_text(too_large.as_slice(), "resource").is_err());
         assert!(read_bounded_text([0xff].as_slice(), "resource").is_err());
         Ok(())
+    }
+
+    fn tag_values(entries: &[&str]) -> Vec<TagEntry> {
+        entries
+            .iter()
+            .map(|entry| TagEntry::Name((*entry).to_owned()))
+            .collect()
+    }
+
+    /// Resolves one registry's layers against an empty baked base, so the test
+    /// pins the data-pack merge rules rather than the vanilla tag set.
+    fn resolve(layers: Vec<(Identifier, Vec<TagLayer>)>) -> BTreeMap<Identifier, Vec<Identifier>> {
+        resolve_registry_tags(&layers, || Vec::new(), |_| Vec::new())
+    }
+
+    #[test]
+    fn registry_tag_paths_keep_their_registry_folder() {
+        let steel_bound = Identifier::new_static("minecraft", "worldgen/biome/is_forest");
+        assert_eq!(
+            split_tag_folder(&steel_bound),
+            Some(("worldgen/biome", "is_forest"))
+        );
+        let blocks = Identifier::new_static("minecraft", "block/mineable/pickaxe");
+        assert_eq!(
+            split_tag_folder(&blocks),
+            Some(("block", "mineable/pickaxe"))
+        );
+        let unknown = Identifier::new_static("minecraft", "mineable/pickaxe");
+        assert_eq!(
+            split_tag_folder(&unknown),
+            None,
+            "a tag without a registry folder must not be guessed into a registry"
+        );
+    }
+
+    #[test]
+    fn registry_tag_layers_merge_in_selection_order() {
+        let tag = Identifier::new_static("minecraft", "block/test");
+        let layers = vec![(
+            tag.clone(),
+            vec![
+                TagLayer {
+                    replace: false,
+                    values: tag_values(&["minecraft:stone", "minecraft:dirt"]),
+                },
+                TagLayer {
+                    replace: false,
+                    values: tag_values(&["minecraft:dirt", "minecraft:gravel"]),
+                },
+            ],
+        )];
+        assert_eq!(
+            resolve(layers).remove(&tag).expect("tag resolved"),
+            vec![
+                Identifier::new_static("minecraft", "stone"),
+                Identifier::new_static("minecraft", "dirt"),
+                Identifier::new_static("minecraft", "gravel"),
+            ],
+            "later packs append and duplicates collapse, like vanilla's Tag.Builder"
+        );
+    }
+
+    #[test]
+    fn replace_discards_earlier_packs_for_that_tag() {
+        let tag = Identifier::new_static("minecraft", "block/test");
+        let layers = vec![(
+            tag.clone(),
+            vec![
+                TagLayer {
+                    replace: false,
+                    values: tag_values(&["minecraft:stone"]),
+                },
+                TagLayer {
+                    replace: true,
+                    values: tag_values(&["minecraft:emerald_block"]),
+                },
+            ],
+        )];
+        assert_eq!(
+            resolve(layers).remove(&tag).expect("tag resolved"),
+            vec![Identifier::new_static("minecraft", "emerald_block")]
+        );
+    }
+
+    #[test]
+    fn nested_tag_references_expand_and_cycles_do_not_hang() {
+        let outer = Identifier::new_static("minecraft", "block/outer");
+        let inner = Identifier::new_static("minecraft", "block/inner");
+        let layers = vec![
+            (
+                outer.clone(),
+                vec![TagLayer {
+                    replace: false,
+                    values: tag_values(&["#minecraft:block/inner", "minecraft:stone"]),
+                }],
+            ),
+            (
+                inner.clone(),
+                vec![TagLayer {
+                    replace: false,
+                    values: tag_values(&["minecraft:emerald_block", "#minecraft:block/outer"]),
+                }],
+            ),
+        ];
+        let resolved = resolve(layers);
+        assert_eq!(
+            resolved.get(&outer).expect("outer resolved"),
+            &vec![
+                Identifier::new_static("minecraft", "emerald_block"),
+                Identifier::new_static("minecraft", "stone"),
+            ],
+            "a cycle is cut instead of recursing forever"
+        );
+    }
+
+    #[test]
+    fn optional_missing_tag_references_are_ignored() {
+        let tag = Identifier::new_static("minecraft", "block/test");
+        let layers = vec![(
+            tag.clone(),
+            vec![TagLayer {
+                replace: false,
+                values: vec![
+                    TagEntry::Object {
+                        id: "#minecraft:block/absent".to_owned(),
+                        required: false,
+                    },
+                    TagEntry::Name("minecraft:stone".to_owned()),
+                ],
+            }],
+        )];
+        assert_eq!(
+            resolve(layers).remove(&tag).expect("tag resolved"),
+            vec![Identifier::new_static("minecraft", "stone")]
+        );
     }
 }

@@ -159,9 +159,11 @@ impl JavaTcpClient {
             self.send_packet_now(encoded_packet).await;
         }
 
-        // Send the packet for tags
-        self.send_packet_now(&self.server.registry_cache.tags_packet)
-            .await;
+        // Send the packet for tags. Loaded atomically, so a `/reload` that
+        // installed a tag overlay between configuration steps is reflected in
+        // the tags a joining client receives.
+        let tags_packet = self.server.registry_cache.tags_packet.load_full();
+        self.send_packet_now(&tags_packet).await;
 
         // Vanilla 26.3 `ServerCodeOfConductConfigurationTask`: when a code of
         // conduct is configured, send it before `CFinishConfiguration` and wait

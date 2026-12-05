@@ -5,8 +5,8 @@
 //! Selection order, placement rules, refusal messages, and the chat links follow
 //! vanilla's `DataPackCommand`/`Pack.Position`/`PackLocationInfo`. `reload`
 //! delegates to the server's data-driven state reload (functions, function tags,
-//! game rules, permission groups); recipes, loot tables, advancements and
-//! registry tags are not yet reloaded at runtime.
+//! game rules, permission groups, and registry tags); recipes, loot tables and
+//! advancements are still backed by the baked registry.
 
 use std::{borrow::Cow, sync::Arc};
 

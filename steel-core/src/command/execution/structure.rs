@@ -64,7 +64,7 @@ pub(super) fn suggest_structures(builder: &mut SuggestionsBuilder<'_>) {
         REGISTRY
             .structures
             .tag_keys()
-            .filter(|tag| identifier_matches(tag_prefix, tag))
+            .filter(|tag| identifier_matches(tag_prefix, &tag))
             .map(|tag| format!("#{tag}"))
             .collect::<Vec<_>>()
     } else {
@@ -77,7 +77,7 @@ pub(super) fn suggest_structures(builder: &mut SuggestionsBuilder<'_>) {
                 REGISTRY
                     .structures
                     .tag_keys()
-                    .filter(|tag| identifier_matches(remaining, tag))
+                    .filter(|tag| identifier_matches(remaining, &tag))
                     .map(|tag| format!("#{tag}")),
             )
             .collect()

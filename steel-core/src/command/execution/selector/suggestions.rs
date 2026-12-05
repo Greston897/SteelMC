@@ -487,12 +487,9 @@ fn push_entity_type_tag_suggestions(
 
     let tag_prefix = value_prefix.strip_prefix(&marker).unwrap_or_default();
     let tag_prefix = tag_prefix.strip_prefix("minecraft:").unwrap_or(tag_prefix);
-    let mut tag_keys = REGISTRY.entity_types.tag_keys().collect::<Vec<_>>();
-    tag_keys.sort_by(|left, right| {
-        left.namespace
-            .cmp(&right.namespace)
-            .then_with(|| left.path.cmp(&right.path))
-    });
+    // `tag_keys` is already sorted by namespace then path, including tags that
+    // only exist in a reloaded data pack.
+    let tag_keys = REGISTRY.entity_types.tag_keys().collect::<Vec<_>>();
     suggestions.extend(
         tag_keys
             .into_iter()

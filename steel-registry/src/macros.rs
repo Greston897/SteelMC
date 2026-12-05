@@ -188,9 +188,8 @@ macro_rules! impl_tagged_registry {
             }
 
             fn get_tag(&self, tag: &steel_utils::Identifier) -> Option<Vec<&'static Self::Entry>> {
-                self.tags.get(tag).map(|entry_keys| {
+                self.tags.iter_keys(tag).map(|entry_keys| {
                     entry_keys
-                        .iter()
                         .filter_map(|key| $crate::RegistryExt::by_key(self, key))
                         .collect()
                 })
@@ -200,15 +199,44 @@ macro_rules! impl_tagged_registry {
                 &self,
                 tag: &steel_utils::Identifier,
             ) -> impl Iterator<Item = &'static Self::Entry> + '_ {
-                self.tags.get(tag).into_iter().flat_map(|entry_keys| {
-                    entry_keys
-                        .iter()
-                        .filter_map(|key| $crate::RegistryExt::by_key(self, key))
+                // `iter_keys` resolves the data-pack overlay and yields the baked
+                // slice as a borrowed iterator, so the common case does not copy.
+                self.tags.iter_keys(tag).into_iter().flat_map(|entry_keys| {
+                    entry_keys.filter_map(|key| $crate::RegistryExt::by_key(self, key))
                 })
             }
 
-            fn tag_keys(&self) -> impl Iterator<Item = &steel_utils::Identifier> + '_ {
-                self.tags.keys()
+            fn tag_keys(&self) -> impl Iterator<Item = steel_utils::Identifier> {
+                // Sorted and overlay-aware, so the network tag packet and the
+                // command suggestions stay deterministic across reloads.
+                self.tags.merged_keys().into_iter()
+            }
+
+            fn install_tag_overlay(&self, overlay: $crate::RegistryTagOverlay) {
+                self.tags.install_overlay(overlay);
+            }
+
+            fn clear_tag_overlay(&self) {
+                self.tags.clear_overlay();
+            }
+
+            fn tag_generation(&self) -> u64 {
+                self.tags.generation()
+            }
+
+            fn baked_tag_ids(&self) -> Vec<steel_utils::Identifier> {
+                self.tags.baked_tag_ids()
+            }
+
+            fn baked_tag_keys(
+                &self,
+                tag: &steel_utils::Identifier,
+            ) -> Option<&[&'static steel_utils::Identifier]> {
+                self.tags.baked_tag_keys(tag)
+            }
+
+            fn tag_overlay_summary(&self) -> Vec<(steel_utils::Identifier, Vec<u8>)> {
+                self.tags.overlay_summary()
             }
         }
     };

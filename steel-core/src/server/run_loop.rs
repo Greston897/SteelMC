@@ -1094,6 +1094,8 @@ impl Server {
             }
         }
         let damage_history_start = prof_enabled.then(Instant::now);
+        // `expire` short-circuits internally when nothing is retained, so the
+        // call stays unconditional: branching here would cost the same check.
         self.damage_history.expire();
         if let Some(start) = damage_history_start {
             self.mspt_profiler.record_span(

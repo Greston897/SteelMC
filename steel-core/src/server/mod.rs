@@ -768,8 +768,17 @@ impl Server {
             Ok(false) => reloaded.push("permission groups (no store)".to_owned()),
             Err(error) => return Err(format!("permission groups: {error}")),
         }
+        // Vanilla `ReloadCommand` finishes by pushing the rebuilt tag list to
+        // every connected client (`ClientboundUpdateTagsPacket`), because a
+        // tag the client already resolved (tool tiers, enchantment lists) would
+        // otherwise stay stale until the next reconfiguration.
         let functions =
             prepared_functions.map_or(0, |snapshot| self.function_packs.publish(snapshot));
+        let tags_packet = self.registry_cache.reload_tags_packet();
+        self.online_players.iter_players(|_, player| {
+            player.connection.send_encoded((*tags_packet).clone());
+            true
+        });
         // Vanilla writes the selected pack ids back into the primary level data
         // during a reload; keep Steel's persisted selection in step.
         self.persist_pack_selection(&self.function_packs.selection());
@@ -814,8 +823,12 @@ impl Server {
             worlds.len()
         ));
 
+        reloaded.push(format!(
+            "registry tags pushed to {} client(s)",
+            self.online_players.len()
+        ));
         Ok(format!(
-            "Partial reload: {}; data-pack recipes, loot, advancements and registry tags were not reloaded",
+            "Reloaded: {}; recipes, loot tables and advancements stay baked (no runtime overlay yet)",
             reloaded.join(", ")
         ))
     }

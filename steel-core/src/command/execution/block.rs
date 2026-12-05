@@ -257,7 +257,7 @@ fn parse_tag_predicate(
     let start = reader.checkpoint();
     reader.skip();
     let key = parse_identifier(reader)?;
-    if !REGISTRY.blocks.tag_keys().any(|tag| tag == &key) {
+    if !REGISTRY.blocks.tag_keys().any(|tag| tag == key) {
         reader.restore(start);
         return Err(unknown_block_tag(reader, &key));
     }

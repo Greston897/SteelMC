@@ -30,6 +30,7 @@ use steel_utils::Identifier;
 use steel_utils::codec::VarInt;
 
 use steel_protocol::packet_traits::CompressionInfo;
+use arc_swap::ArcSwap;
 
 /// Caches compressed registry packets to avoid re-compressing them for every player.
 pub struct RegistryCache {
@@ -38,8 +39,13 @@ pub struct RegistryCache {
     /// The cached registry data packets with entry contents elided (id-only
     /// entries), for clients that negotiated our known packs.
     pub elided_registry_packets: Arc<[EncodedPacket]>,
-    /// The cached tags packet.
-    pub tags_packet: Arc<EncodedPacket>,
+    /// The cached tags packet. Replaced atomically when `/reload` installs a
+    /// data-pack tag overlay, so a joining client always receives the current
+    /// tags without waiting for the next reload.
+    pub tags_packet: ArcSwap<EncodedPacket>,
+    /// The compression the tags packet was encoded with, kept so a reload can
+    /// re-encode it without a connection to read it from.
+    compression: Option<CompressionInfo>,
 }
 
 impl RegistryCache {
@@ -63,8 +69,26 @@ impl RegistryCache {
         Self {
             registry_packets,
             elided_registry_packets,
-            tags_packet: Arc::new(tags_packet),
+            tags_packet: ArcSwap::from_pointee(tags_packet),
+            compression,
         }
+    }
+
+    /// Re-encodes and publishes the tags packet from the registry's current tag
+    /// overlay, returning the encoded packet so the caller can broadcast it.
+    ///
+    /// Called from `/reload` after every registry overlay has been installed.
+    /// # Panics
+    /// Panics if the tags packet cannot be compressed, matching [`Self::new`].
+    pub fn reload_tags_packet(&self) -> Arc<EncodedPacket> {
+        // The registry entry lists cannot change at runtime, only which tags
+        // exist and who belongs to them, so the registry order is reused and
+        // only the tag membership is rebuilt.
+        let packet = Self::build_tags_packet_from(&synced_tag_registries());
+        let encoded = compress_packet(packet, self.compression).expect("Failed to compress tags packet");
+        let encoded = Arc::new(encoded);
+        self.tags_packet.store(Arc::clone(&encoded));
+        encoded
     }
 
     fn build_registry_packets(registry: &Registry, include_data: bool) -> Vec<CRegistryData> {
@@ -133,6 +157,9 @@ impl RegistryCache {
     }
 
     fn build_tags_packet(registry: &Registry) -> CUpdateTags {
+        // Vanilla sends every synchronised tag registry in registry order; the
+        // per-registry payload is rebuilt from the live tag overlay on reload.
+
         // All 15 vanilla MC 26.3 synced tag registries (vanilla
         // `TagNetworkSerialization.serializeTagsToNetwork` over
         // `networkSafeRegistries`, skipping empty payloads: every static
@@ -176,6 +203,82 @@ impl RegistryCache {
         // Build and return a CUpdateTagsPacket based on the registry data
         CUpdateTags::new(tags_by_registry)
     }
+
+    /// Rebuilds the per-registry tag payload from the registry's live tag
+    /// overlay, walking the vanilla `SYNCHRONIZED_REGISTRIES` order.
+    ///
+    /// Vanilla `TagNetworkSerialization.serializeTagsToNetwork` re-serialises
+    /// every tag from the freshly loaded tag maps and no longer sends a registry
+    /// whose tag map became empty, so the reload path drops emptied registries
+    /// instead of sending a stale empty payload.
+    fn build_tags_packet_from(order: &[Identifier]) -> CUpdateTags {
+        let mut tags_by_registry: TagCollection = Vec::with_capacity(order.len());
+        macro_rules! rebuild {
+            ($reg_key:expr, $field:ident) => {
+                let mut tags: Vec<(Identifier, Vec<VarInt>)> = Vec::new();
+                for tag_key in REGISTRY.$field.tag_keys() {
+                    let mut ids = Vec::with_capacity(REGISTRY.$field.iter_tag(&tag_key).count());
+                    for entry in REGISTRY.$field.iter_tag(&tag_key) {
+                        ids.push(VarInt::from(entry.id()));
+                    }
+                    tags.push((tag_key, ids));
+                }
+                if !tags.is_empty() {
+                    tags_by_registry.push(($reg_key, tags));
+                }
+            };
+        }
+        // Same order as `build_tags_packet`; every registry is rebuilt from the
+        // live overlay, and a registry that lost all tags is dropped the way
+        // vanilla's serializer skips empty maps.
+        for registry_key in order {
+            match registry_key {
+                key if key == &BLOCKS_REGISTRY => rebuild!(BLOCKS_REGISTRY, blocks),
+                key if key == &ITEMS_REGISTRY => rebuild!(ITEMS_REGISTRY, items),
+                key if key == &FLUID_REGISTRY => rebuild!(FLUID_REGISTRY, fluids),
+                key if key == &ENTITY_TYPE_REGISTRY => rebuild!(ENTITY_TYPE_REGISTRY, entity_types),
+                key if key == &GAME_EVENT_REGISTRY => rebuild!(GAME_EVENT_REGISTRY, game_events),
+                key if key == &BIOMES_REGISTRY => rebuild!(BIOMES_REGISTRY, biomes),
+                key if key == &DAMAGE_TYPE_REGISTRY => rebuild!(DAMAGE_TYPE_REGISTRY, damage_types),
+                key if key == &ENCHANTMENT_REGISTRY => rebuild!(ENCHANTMENT_REGISTRY, enchantments),
+                key if key == &INSTRUMENT_REGISTRY => rebuild!(INSTRUMENT_REGISTRY, instruments),
+                key if key == &PAINTING_VARIANT_REGISTRY => {
+                    rebuild!(PAINTING_VARIANT_REGISTRY, painting_variants)
+                }
+                key if key == &BANNER_PATTERN_REGISTRY => {
+                    rebuild!(BANNER_PATTERN_REGISTRY, banner_patterns)
+                }
+                key if key == &DIALOG_REGISTRY => rebuild!(DIALOG_REGISTRY, dialogs),
+                key if key == &TIMELINE_REGISTRY => rebuild!(TIMELINE_REGISTRY, timelines),
+                key if key == &POI_TYPE_REGISTRY => rebuild!(POI_TYPE_REGISTRY, poi_types),
+                key if key == &POTION_REGISTRY => rebuild!(POTION_REGISTRY, potions),
+                key => log::warn!("Unknown synchronized tag registry: {key}"),
+            }
+        }
+        CUpdateTags::new(tags_by_registry)
+    }
+}
+
+/// The 15 tag registries vanilla sends in `ClientboundUpdateTagsPacket`, in the
+/// order its `TagNetworkSerialization` walks them.
+fn synced_tag_registries() -> Vec<Identifier> {
+    vec![
+        BLOCKS_REGISTRY,
+        ITEMS_REGISTRY,
+        FLUID_REGISTRY,
+        ENTITY_TYPE_REGISTRY,
+        GAME_EVENT_REGISTRY,
+        BIOMES_REGISTRY,
+        DAMAGE_TYPE_REGISTRY,
+        ENCHANTMENT_REGISTRY,
+        INSTRUMENT_REGISTRY,
+        PAINTING_VARIANT_REGISTRY,
+        BANNER_PATTERN_REGISTRY,
+        DIALOG_REGISTRY,
+        TIMELINE_REGISTRY,
+        POI_TYPE_REGISTRY,
+        POTION_REGISTRY,
+    ]
 }
 
 /// Compresses a packet.

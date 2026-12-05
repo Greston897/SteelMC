@@ -86,11 +86,11 @@ impl DamageHistoryBinding {
         state.removed = true;
         let victim = state.victim.as_ref()?;
         let history = victim.history.upgrade()?;
-        let released = history
-            .records
-            .lock()
-            .get_mut(&victim.generation)
-            .and_then(|record| record.retained.take());
+        // Vanilla drops `lastDamageSource` with the entity, so the record is
+        // removed here instead of waiting for the next expiry sweep: that keeps
+        // `DamageHistory::expire` free of a per-tick ownership scan.
+        let removed = history.records.lock().remove(&victim.generation);
+        let released = removed.and_then(|record| record.retained);
         Some((history, released))
     }
 

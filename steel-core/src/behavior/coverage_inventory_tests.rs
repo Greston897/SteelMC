@@ -269,9 +269,9 @@ pub(crate) const COVERAGE: &[Entry] = &[
     },
     Entry {
         name: "Registry tag reload",
-        location: "command/builtins/datapack.rs",
-        status: Status::Missing,
-        note: "tags are baked at build time and never reloaded at runtime",
+        location: "server/datapacks.rs",
+        status: Status::Implemented,
+        note: "/reload rebuilds every tagged registry from data/<ns>/tags/<registry>/**/*.json, resolves #tag references with replace/required and republishes the tag packet",
     },
     Entry {
         name: "dragon_immune block tag",

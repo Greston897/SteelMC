@@ -131,3 +131,45 @@ fn victim_lifetime_expiry_unlocks_records_before_destroying_retained_entities() 
     history.expire();
     assert!(dropped.load(Ordering::Relaxed));
 }
+
+#[test]
+fn a_second_hit_restarts_the_expiry_window_without_an_extra_scan() {
+    let world_fixture = fresh_test_world("history_repeat_hit_window");
+    let world = &world_fixture.world;
+    let history = Arc::new(DamageHistory::default());
+    let victim = TestEntity::shared(1, DVec3::ZERO, Weak::new(), &vanilla_entities::ITEM);
+    let _owner = victim.base().damage_history().retain_owner();
+    let source = TestEntity::shared(2, DVec3::ZERO, Weak::new(), &vanilla_entities::ITEM);
+
+    history.record(
+        victim.base(),
+        &DamageSource::direct(&vanilla_damage_types::GENERIC, Arc::clone(&source)),
+        &world.game_time,
+    );
+    advance_test_game_time_to(world, 30);
+    // The second hit re-queues the victim; the first queue entry is now stale and
+    // must not expire the still-fresh record.
+    history.record(
+        victim.base(),
+        &DamageSource::direct(&vanilla_damage_types::GENERIC, Arc::clone(&source)),
+        &world.game_time,
+    );
+    // The newest hit happened at tick 30, so it stays readable through tick 70.
+    advance_test_game_time_to(world, 69);
+    history.expire();
+    assert!(
+        victim.base().damage_history().last_damage_source().is_some(),
+        "a newer hit keeps the record alive past the first window"
+    );
+
+    advance_test_game_time_to(world, 71);
+    history.expire();
+    assert!(
+        victim
+            .base()
+            .damage_history()
+            .last_damage_source()
+            .is_none(),
+        "the record expires 40 ticks after the newest hit"
+    );
+}

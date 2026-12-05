@@ -147,6 +147,24 @@ const DRAGON_IMMUNE_BLOCKS: &[BlockRef] = &[
     &vanilla_blocks::TEST_INSTANCE_BLOCK,
 ];
 
+/// `minecraft:dragon_immune`, checked in addition to [`DRAGON_IMMUNE_BLOCKS`].
+///
+/// Steel's baked tag data does not carry `dragon_immune`, so the list above is
+/// the vanilla membership. Once a data pack defines the tag, `/reload` installs
+/// it and the registry lookup below honours it without a restart.
+fn dragon_immune_tag() -> &'static steel_utils::Identifier {
+    static TAG: std::sync::OnceLock<steel_utils::Identifier> = std::sync::OnceLock::new();
+    TAG.get_or_init(|| steel_utils::Identifier::vanilla_static("dragon_immune"))
+}
+
+/// Whether the dragon refuses to break `block`.
+fn is_dragon_immune(block: BlockRef) -> bool {
+    DRAGON_IMMUNE_BLOCKS.contains(&block)
+        || steel_registry::REGISTRY
+            .blocks
+            .is_in_tag(block, dragon_immune_tag())
+}
+
 /// Vanilla `BlockTags.DRAGON_TRANSPARENT`: light plus the fire tag.
 const DRAGON_TRANSPARENT_BLOCKS: &[BlockRef] = &[
     &vanilla_blocks::LIGHT,
@@ -1110,7 +1128,7 @@ impl EnderDragonEntity {
                     if state.is_air() || DRAGON_TRANSPARENT_BLOCKS.contains(&block) {
                         continue;
                     }
-                    if !mob_griefing || DRAGON_IMMUNE_BLOCKS.contains(&block) {
+                    if !mob_griefing || is_dragon_immune(block) {
                         hit_wall = true;
                         continue;
                     }

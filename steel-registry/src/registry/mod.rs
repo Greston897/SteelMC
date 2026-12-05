@@ -8,7 +8,9 @@ mod tags;
 pub use holder::{RegistryHolder, RegistryHolderEntry};
 pub use holder_set::{RegistryHolderSet, RegistryHolderSetEntry};
 pub use reference::{RegistryReference, RegistryReferenceEntry};
-pub use tags::RegistryTags;
+pub use tags::{
+    RegistryTagOverlay, TagKeyIter, intern_tag_key, RegistryTags,
+};
 
 use crate::advancement::registry::AdvancementRegistry;
 use crate::context_provider::{
@@ -192,7 +194,20 @@ pub trait TaggedRegistryExt: RegistryExt {
     fn is_in_tag(&self, entry: &'static Self::Entry, tag: &Identifier) -> bool;
     fn get_tag(&self, tag: &Identifier) -> Option<Vec<&'static Self::Entry>>;
     fn iter_tag(&self, tag: &Identifier) -> impl Iterator<Item = &'static Self::Entry> + '_;
-    fn tag_keys(&self) -> impl Iterator<Item = &Identifier> + '_;
+    /// Tag ids, baked set first, sorted; includes data-pack tags.
+    fn tag_keys(&self) -> impl Iterator<Item = Identifier>;
+    /// Installs a resolved data-pack tag overlay for this registry.
+    fn install_tag_overlay(&self, overlay: RegistryTagOverlay);
+    /// Drops the data-pack tag overlay, restoring the baked tag set.
+    fn clear_tag_overlay(&self);
+    /// Publication counter of the tag overlay.
+    fn tag_generation(&self) -> u64;
+    /// Baked (vanilla) tag ids, sorted; excludes data-pack additions.
+    fn baked_tag_ids(&self) -> Vec<Identifier>;
+    /// Baked member keys of `tag`, ignoring the data-pack overlay.
+    fn baked_tag_keys(&self, tag: &Identifier) -> Option<&[&'static Identifier]>;
+    /// Human-readable snapshot of the installed overlay.
+    fn tag_overlay_summary(&self) -> Vec<(Identifier, Vec<u8>)>;
 }
 
 pub const ADVANCEMENT_REGISTRY: Identifier = Identifier::vanilla_static("advancement");
@@ -373,6 +388,96 @@ impl Debug for Registry {
 }
 
 impl Registry {
+    /// Drops every data-pack tag overlay, restoring the baked vanilla tags.
+    ///
+    /// `/reload` of a pack set that ships no tag files calls this so a removed
+    /// pack cannot leave a stale membership behind.
+    pub fn clear_all_tag_overlays(&self) {
+        self.attributes.clear_tag_overlay();
+        self.blocks.clear_tag_overlay();
+        self.items.clear_tag_overlay();
+        self.biomes.clear_tag_overlay();
+        self.trim_patterns.clear_tag_overlay();
+        self.trim_materials.clear_tag_overlay();
+        self.painting_variants.clear_tag_overlay();
+        self.villager_types.clear_tag_overlay();
+        self.damage_types.clear_tag_overlay();
+        self.block_transformers.clear_tag_overlay();
+        self.banner_patterns.clear_tag_overlay();
+        self.jukebox_songs.clear_tag_overlay();
+        self.instruments.clear_tag_overlay();
+        self.dialogs.clear_tag_overlay();
+        self.mob_effects.clear_tag_overlay();
+        self.potions.clear_tag_overlay();
+        self.timelines.clear_tag_overlay();
+        self.entity_types.clear_tag_overlay();
+        self.game_events.clear_tag_overlay();
+        self.fluids.clear_tag_overlay();
+        self.poi_types.clear_tag_overlay();
+        self.enchantments.clear_tag_overlay();
+        self.world_clocks.clear_tag_overlay();
+        self.configured_features.clear_tag_overlay();
+        self.block_state_providers.clear_tag_overlay();
+        self.structures.clear_tag_overlay();
+        self.sulfur_cube_archetypes.clear_tag_overlay();
+        self.test_environments.clear_tag_overlay();
+        self.test_instances.clear_tag_overlay();
+        self.villager_trades.clear_tag_overlay();
+        self.flat_level_generator_presets.clear_tag_overlay();
+        self.world_presets.clear_tag_overlay();
+    }
+
+    /// Snapshot of every registry's data-pack tag overlay, merged for bookkeeping.
+    ///
+    /// Keys are fully qualified (`<registry folder>/<tag path>`) so the reload
+    /// report names the same tag ids the data packs used.
+    #[must_use]
+    pub fn tag_overlay_summary(&self) -> Vec<(Identifier, Vec<u8>)> {
+        let mut summary: Vec<(Identifier, Vec<u8>)> = Vec::new();
+        macro_rules! collect {
+            ($field:ident, $folder:literal) => {
+                for (tag, members) in self.$field.tag_overlay_summary() {
+                    summary.push((
+                        Identifier::new(
+                            tag.namespace.clone(),
+                            format!("{$folder}/{}", tag.path),
+                        ),
+                        members,
+                    ));
+                }
+            };
+        }
+        collect!(blocks, "block");
+        collect!(items, "item");
+        collect!(fluids, "fluid");
+        collect!(entity_types, "entity_type");
+        collect!(game_events, "game_event");
+        collect!(biomes, "worldgen/biome");
+        collect!(damage_types, "damage_type");
+        collect!(enchantments, "enchantment");
+        collect!(instruments, "instrument");
+        collect!(painting_variants, "painting_variant");
+        collect!(banner_patterns, "banner_pattern");
+        collect!(dialogs, "dialog");
+        collect!(timelines, "timeline");
+        collect!(poi_types, "point_of_interest_type");
+        collect!(potions, "potion");
+        collect!(block_transformers, "block_transformer");
+        collect!(block_state_providers, "block_state_provider");
+        collect!(structures, "worldgen/structure");
+        collect!(configured_features, "worldgen/feature");
+        collect!(flat_level_generator_presets, "worldgen/flat_level_generator_preset");
+        collect!(world_presets, "worldgen/world_preset");
+        collect!(villager_trades, "villager_trade");
+        collect!(world_clocks, "world_clock");
+        collect!(trim_materials, "trim_material");
+        collect!(trim_patterns, "trim_pattern");
+        collect!(test_environments, "test_environment");
+        collect!(test_instances, "test_instance");
+        collect!(sulfur_cube_archetypes, "sulfur_cube_archetype");
+        summary
+    }
+
     #[must_use]
     pub fn new_vanilla() -> Self {
         let mut registry = Self::new_empty();

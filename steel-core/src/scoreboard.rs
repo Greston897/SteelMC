@@ -8,7 +8,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
     io,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 
 use serde::{Deserialize, Serialize};
@@ -372,6 +372,10 @@ pub struct Scoreboard {
     state: SyncRwLock<PersistentScoreboard>,
     revision: AtomicU64,
     saved_revision: AtomicU64,
+    /// Number of named stopwatches, mirrored outside the state lock so
+    /// `tick_stopwatches` (once per server tick) can skip the write lock
+    /// entirely on the overwhelmingly common "no stopwatch defined" case.
+    stopwatch_count: AtomicUsize,
 }
 
 impl Scoreboard {
@@ -382,15 +386,18 @@ impl Scoreboard {
             state: SyncRwLock::new(PersistentScoreboard::default()),
             revision: AtomicU64::new(0),
             saved_revision: AtomicU64::new(0),
+            stopwatch_count: AtomicUsize::new(0),
         }
     }
 
     fn from_persistent(state: PersistentScoreboard) -> Result<Self, ScoreboardError> {
         validate_persistent_scoreboard(&state)?;
+        let stopwatch_count = AtomicUsize::new(state.stopwatches.len());
         Ok(Self {
             state: SyncRwLock::new(state),
             revision: AtomicU64::new(0),
             saved_revision: AtomicU64::new(0),
+            stopwatch_count,
         })
     }
 
@@ -421,6 +428,7 @@ impl Scoreboard {
         state
             .stopwatches
             .insert(name.to_owned(), StopwatchState::default());
+        self.stopwatch_count.store(state.stopwatches.len(), Ordering::Relaxed);
         self.mark_dirty();
         true
     }
@@ -430,6 +438,7 @@ impl Scoreboard {
         let mut state = self.state.write();
         let removed = state.stopwatches.remove(name).is_some();
         if removed {
+            self.stopwatch_count.store(state.stopwatches.len(), Ordering::Relaxed);
             self.mark_dirty();
         }
         removed
@@ -467,6 +476,10 @@ impl Scoreboard {
     /// Called once per game tick from the world tick phase, exactly where
     /// vanilla advances `ServerScoreboard` stopwatches.
     pub fn tick_stopwatches(&self) {
+        // No stopwatch ever defined: skip the write lock and the state probe.
+        if self.stopwatch_count.load(Ordering::Relaxed) == 0 {
+            return;
+        }
         let mut state = self.state.write();
         if state.stopwatches.is_empty() {
             return;

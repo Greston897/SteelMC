@@ -1,6 +1,6 @@
 # Vanilla coverage inventory (MC 26.3)
 
-Сгенерировано из `steel-core/src/behavior/coverage_inventory_tests.rs` на коммите `681992c12ac10802da48d5ddcbf4e4aa49bb75aa` скриптом `.ci/coverage_inventory.py`.
+Сгенерировано из `steel-core/src/behavior/coverage_inventory_tests.rs` на коммите `80e4166cca66c03f0e45730e18728ed3070230bc` скриптом `.ci/coverage_inventory.py`.
 
 Таблица — это **ledger, собранный по коду**, а не по шапкам файлов. Статусы проверяются тестами `ledger_rows_are_complete`, `ledger_statuses_are_complete` и `ledger_locations_exist_on_disk`: пустая ячейка или переименованный файл ломают сборку. «есть» значит «есть живой путь в коде и тест в этом крейте», «частично» — часть ванильного поведения отсутствует (что именно — в примечании), «нет» — пути в коде нет вообще.
 
@@ -8,9 +8,9 @@
 
 | Статус | Механик |
 |---|---:|
-| есть | 34 |
+| есть | 35 |
 | частично | 3 |
-| нет | 1 |
+| нет | 0 |
 | **всего** | **38** |
 
 ## Механики
@@ -53,7 +53,7 @@
 | Loot give, spawn, insert and mine | есть | `command/builtins/loot.rs` | all four destinations, with insert failing on a container-less block |
 | Axe shield disable | есть | `entity/living_entity.rs` | minecraft:weapon.disable_blocking_for_seconds holds the victim's shield down |
 | Scoreboard commands | частично | `command/builtins/scoreboard.rs` | objectives and players work, part of the vanilla command tree is absent |
-| Registry tag reload | нет | `command/builtins/datapack.rs` | tags are baked at build time and never reloaded at runtime |
+| Registry tag reload | есть | `server/datapacks.rs` | /reload rebuilds every tagged registry from data/<ns>/tags/<registry>/**/*.json, resolves #tag references with replace/required and republishes the tag packet |
 | dragon_immune block tag | есть | `entity/entities/mobs/bosses/ender_dragon/mod.rs` | hardcoded list pinned against 26_3_synced_tags.json |
 
 ## Блоки и предметы: покрытие классами поведения

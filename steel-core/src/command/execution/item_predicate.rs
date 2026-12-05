@@ -1315,7 +1315,7 @@ pub(super) fn suggest_item_predicate(builder: &mut SuggestionsBuilder<'_>) {
 fn suggest_item_targets(input: &str, builder: &mut SuggestionsBuilder<'_>) {
     if let Some(prefix) = input.strip_prefix('#') {
         for key in REGISTRY.items.tag_keys() {
-            if resource_matches(prefix, key) {
+            if resource_matches(prefix, &key) {
                 builder.suggest(format!("#{key}"));
             }
         }

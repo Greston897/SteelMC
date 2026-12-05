@@ -69,7 +69,7 @@ pub(super) fn parse_biome_or_tag(
             return Err(error);
         }
     };
-    if REGISTRY.biomes.tag_keys().any(|tag| tag == &key) {
+    if REGISTRY.biomes.tag_keys().any(|tag| tag == key) {
         return Ok(BiomeOrTag::Tag(key));
     }
 
@@ -87,7 +87,7 @@ pub(super) fn suggest_biomes(builder: &mut SuggestionsBuilder<'_>) {
         REGISTRY
             .biomes
             .tag_keys()
-            .filter(|tag| identifier_matches(tag_prefix, tag))
+            .filter(|tag| identifier_matches(tag_prefix, &tag))
             .map(|tag| format!("#{tag}"))
             .collect::<Vec<_>>()
     } else {
@@ -100,7 +100,7 @@ pub(super) fn suggest_biomes(builder: &mut SuggestionsBuilder<'_>) {
                 REGISTRY
                     .biomes
                     .tag_keys()
-                    .filter(|tag| identifier_matches(remaining, tag))
+                    .filter(|tag| identifier_matches(remaining, &tag))
                     .map(|tag| format!("#{tag}")),
             )
             .collect()
