@@ -1674,7 +1674,10 @@ impl FunctionPacks {
         let summary = install_tag_overlays(&files);
         // The snapshot records the resolved overlay per registry so callers can
         // report what the reload published without re-reading the registries.
-        let entries = steel_registry::REGISTRY.tag_overlay_summary();
+        let entries = steel_registry::REGISTRY
+            .tag_overlay_summary()
+            .into_iter()
+            .collect();
         self.swap_tags(Arc::new(TagRegistrySnapshot { entries }));
         summary
     }
