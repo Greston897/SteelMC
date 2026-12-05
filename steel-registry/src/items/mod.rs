@@ -202,7 +202,7 @@ mod tests {
     use super::Item;
     use crate::{
         REGISTRY,
-        data_components::vanilla_components::{ITEM_MODEL, ITEM_NAME},
+        data_components::vanilla_components::{ITEM_MODEL, ITEM_NAME, TOOL},
         init_vanilla_registry, vanilla_blocks, vanilla_items,
     };
 
@@ -265,6 +265,110 @@ mod tests {
                 .items
                 .is_block_item(&vanilla_items::DIAMOND_PICKAXE)
         );
+    }
+
+    /// Vanilla mining speed and drop rules live in the `mineable/*` and
+    /// `incorrect_for_*_tool` block tags. A build that drops them makes every
+    /// tool mine at hand speed and drop nothing, so the tag contents are pinned
+    /// here against the vanilla 26.3 fixture.
+    #[test]
+    fn vanilla_tool_tags_are_loaded_with_their_vanilla_membership() {
+        init_vanilla_registry();
+
+        let fixture = include_str!("../../../steel-core/test_assets/26_3_synced_tags.json");
+        let synced_tags: serde_json::Value =
+            serde_json::from_str(fixture).expect("vanilla tag fixture parses");
+        let blocks = synced_tags["registries"]["minecraft:block"]
+            .as_object()
+            .expect("fixture carries the block registry");
+
+        for path in [
+            "mineable/pickaxe",
+            "mineable/axe",
+            "mineable/shovel",
+            "mineable/hoe",
+            "needs_stone_tool",
+            "needs_iron_tool",
+            "needs_diamond_tool",
+            "incorrect_for_wooden_tool",
+            "incorrect_for_stone_tool",
+            "incorrect_for_iron_tool",
+            "incorrect_for_diamond_tool",
+            "incorrect_for_netherite_tool",
+            "incorrect_for_gold_tool",
+            "incorrect_for_copper_tool",
+            "shears_extreme_breaking_speed",
+            "shears_major_breaking_speed",
+            "shears_minor_breaking_speed",
+            "sword_efficient",
+            "sword_instantly_mines",
+        ] {
+            let tag = Identifier::vanilla_static(path);
+            let expected = blocks
+                .get(&format!("minecraft:{path}"))
+                .and_then(|values| values.as_array())
+                .expect("fixture lists every vanilla tool tag");
+            let actual: Vec<String> = REGISTRY
+                .blocks
+                .iter_tag(&tag)
+                .map(|block| format!("minecraft:{}", block.key.path))
+                .collect();
+            assert_eq!(
+                actual.len(),
+                expected.len(),
+                "#{path} has {} members, vanilla has {}",
+                actual.len(),
+                expected.len()
+            );
+            assert_eq!(
+                actual,
+                expected
+                    .iter()
+                    .map(|value| value.as_str().expect("tag entries are strings").to_owned())
+                    .collect::<Vec<_>>(),
+                "#{path} membership drifted from vanilla"
+            );
+        }
+    }
+
+    /// Bedrock is the canonical unbreakable block: a positive destroy time here
+    /// would let survival players mine it.
+    #[test]
+    fn bedrock_stays_unbreakable() {
+        init_vanilla_registry();
+
+        let bedrock = &*vanilla_blocks::BEDROCK;
+        assert!(
+            bedrock.config.destroy_time < 0.0,
+            "bedrock must keep a negative destroy time, got {}",
+            bedrock.config.destroy_time
+        );
+        assert!(bedrock.config.requires_correct_tool_for_drops);
+    }
+
+    /// A pickaxe must actually be fast on stone and a shovel must not be, which
+    /// only holds when the `mineable/*` tags are populated.
+    #[test]
+    fn tool_speeds_follow_the_vanilla_tags() {
+        init_vanilla_registry();
+
+        let stone = vanilla_blocks::STONE.default_state();
+        let dirt = vanilla_blocks::DIRT.default_state();
+        let pickaxe = vanilla_items::IRON_PICKAXE
+            .components
+            .get_ref(TOOL)
+            .expect("pickaxe tool");
+        let shovel = vanilla_items::IRON_SHOVEL
+            .components
+            .get_ref(TOOL)
+            .expect("shovel tool");
+
+        assert_eq!(pickaxe.get_mining_speed(stone), 6.0);
+        assert!(pickaxe.is_correct_for_drops(stone));
+        assert_eq!(pickaxe.get_mining_speed(dirt), 1.0);
+        assert_eq!(shovel.get_mining_speed(dirt), 6.0);
+        assert!(shovel.is_correct_for_drops(dirt));
+        assert_eq!(shovel.get_mining_speed(stone), 1.0);
     }
 }
 
