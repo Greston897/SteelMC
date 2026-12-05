@@ -1175,6 +1175,17 @@ pub trait LivingEntity: Entity {
         if ticks > 0 {
             let was_blocking = self.is_blocking();
             self.living_base().disable_shield(ticks);
+            // Vanilla `ItemCooldownManager.addCooldown` also greys the raised
+            // shield out on the client for the same 5 seconds, so the player can
+            // see that the guard is gone instead of guessing.
+            if let Some(player) = self.as_player()
+                && let Some(hand) = player.active_item_use_hand()
+            {
+                let shield = player.inventory.lock().get_item_in_hand(hand).clone();
+                if shield.has(BLOCKS_ATTACKS) {
+                    player.set_item_cooldown(shield.item().key.clone(), ticks);
+                }
+            }
             if was_blocking {
                 // Vanilla replaces the block sound with the shield-break sound
                 // when an axe knocks the guard away.
@@ -1187,9 +1198,9 @@ pub trait LivingEntity: Entity {
     /// `blocks_attacks` damage reduction when the entity blocks an attack that
     /// arrives inside the blocking arc.
     ///
-    /// Vanilla also checks `block_delay_seconds`; Steel starts blocking on the
-    /// first use tick and has no shield-disable timer yet, so only the arc and
-    /// the per-rule reduction are applied.
+    /// Vanilla `LivingEntity.applyItemBlocking` also refuses to block during the
+    /// shield's `block_delay_seconds` (0.25 s for the vanilla shield): raising the
+    /// shield costs a quarter of a second before it protects anything.
     fn block_using_item(&self, _world: &World, source: &DamageSource, damage: f32) -> f32 {
         if !self.is_blocking() {
             return damage;
@@ -1203,6 +1214,14 @@ pub trait LivingEntity: Entity {
         else {
             return damage;
         };
+        // Vanilla `Math.round(blockDelaySeconds * 20.0F)` ticks of raise delay.
+        // Steel decrements `remaining_ticks` as the shield ticks, so the elapsed
+        // use is the difference from the original duration.
+        let block_delay_ticks = (blocks_attacks.block_delay_seconds() * 20.0).round() as i32;
+        let raised_ticks = use_state.duration() - use_state.remaining_ticks();
+        if block_delay_ticks > 0 && raised_ticks < block_delay_ticks {
+            return damage;
+        }
         if blocks_attacks
             .bypassed_by()
             .is_some_and(|types| types.contains(source.damage_type))

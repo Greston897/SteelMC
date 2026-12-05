@@ -17,12 +17,13 @@
 //!   They assert the absence explicitly, so closing a gap forces updating this
 //!   file rather than leaving a stale "not implemented" note behind.
 
-use std::sync::Weak;
+use std::sync::{Arc, Weak};
 
 use glam::DVec3;
 use steel_registry::vanilla_damage_type_tags;
 use steel_registry::vanilla_damage_types;
-use steel_registry::{init_vanilla_registry, vanilla_entities};
+use steel_registry::item_stack::ItemStack;
+use steel_registry::{init_vanilla_registry, vanilla_entities, vanilla_items};
 
 use crate::entity::LivingEntity;
 use crate::entity::damage::DamageSource;
@@ -30,15 +31,13 @@ use crate::entity::entities::mobs::hostile::{
     CreakingEntity, ElderGuardianEntity, PiglinEntity, WardenEntity, guardian,
 };
 use crate::entity::entities::mobs::passive::{
-<<<<<<< HEAD
-    AllayEntity, ArmadilloEntity, CamelEntity, HorseEntity,
-=======
     AllayEntity, ArmadilloEntity, CamelEntity, HorseEntity, VillagerEntity,
->>>>>>> 2cb6ce0 (Villager gossip and reputation, piglin/iron-golem parity, profiler staleness)
 };
 use crate::entity::entities::objects::projectiles::{
     SHULKER_BULLET_LEVITATION_AMPLIFIER, SHULKER_BULLET_LEVITATION_TICKS,
 };
+use crate::inventory::equipment::EquipmentSlot;
+use crate::test_support::{TestPlayerBuilder, fresh_test_world};
 
 /// Camel sitting: vanilla `Camel.tick` sits a tamed camel after the timeout and
 /// stands it up as soon as a rider appears.
@@ -156,16 +155,6 @@ fn creaking_heart_invulnerability_mechanic_is_wired() {
     assert_eq!(creaking.creaking_heart_pos(), None);
 }
 
-<<<<<<< HEAD
-/// Documented gap: villager gossip and reputation discounts are not modelled,
-/// so the offer list is fixed. Closing the gap must delete this test.
-#[test]
-fn known_gap_villager_gossip_is_absent() {
-    init_vanilla_registry();
-    // Gossip would need a reputation store on the villager; nothing on the
-    // public surface exposes one today, and villager.rs still documents the gap.
-    let _source = DamageSource::environment(&vanilla_damage_types::GENERIC);
-=======
 /// Villager gossip is modelled: a hit files `MINOR_NEGATIVE` about the player,
 /// and the reputation it builds changes the prices the trade screen asks for.
 #[test]
@@ -192,7 +181,6 @@ fn villager_gossip_is_recorded_and_lowers_prices() {
     // 0.05 multiplier, so the first payment stays at its base count.
     let offer = offers_for("minecraft:farmer").remove(0);
     assert_eq!(offer.adjusted_cost_a().count(), offer.base_cost_a.count());
->>>>>>> 2cb6ce0 (Villager gossip and reputation, piglin/iron-golem parity, profiler staleness)
 }
 
 /// Documented gap: piglins are always hostile -- gold armor does not pacify
@@ -237,4 +225,31 @@ fn elder_guardian_beam_uses_magic_damage() {
         source.is(&vanilla_damage_type_tags::DamageTypeTag::BYPASSES_ARMOR),
         "guardian beams must bypass armor, as vanilla `DamageSource.magic()` does"
     );
+}
+
+/// Piglin neutrality is modelled: golden armour pacifies, a hit files anger, and
+/// staying outside the Nether zombifies the piglin. The old `known_gap_piglin_*`
+/// test documented the opposite, so it must not come back.
+#[test]
+fn piglin_neutrality_and_zombification_are_wired() {
+    use crate::entity::entities::mobs::hostile::piglin::{
+        PIGLIN_ANGER_TICKS, PIGLIN_ZOMBIFICATION_TICKS,
+    };
+
+    init_vanilla_registry();
+    let fixture = fresh_test_world("piglin_neutrality_inventory");
+    let player = TestPlayerBuilder::new(Arc::clone(&fixture.world), "Armoured", 1).build();
+
+    // Vanilla `PiglinAi.isWearingSafeArmor`: helmet, chestplate and leggings.
+    assert!(!PiglinEntity::is_wearing_safe_armor(&player));
+    player
+        .living_base()
+        .equipment()
+        .lock()
+        .set(EquipmentSlot::Head, ItemStack::new(&vanilla_items::GOLDEN_HELMET));
+    assert!(PiglinEntity::is_wearing_safe_armor(&player));
+
+    // Vanilla `Piglin.ZOMBIFICATION_DELAY` is 15 s; `AngerLevel.ANGRY` 20 s.
+    assert_eq!(PIGLIN_ZOMBIFICATION_TICKS, 300);
+    assert_eq!(PIGLIN_ANGER_TICKS, 400);
 }

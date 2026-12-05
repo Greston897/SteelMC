@@ -46,7 +46,7 @@ use steel_protocol::packets::game::{EquipmentSlotItem, SPlayerInput, SSetCreativ
 use steel_registry::blocks::block_state_ext::BlockStateExt as _;
 use steel_registry::blocks::properties::{BlockStateProperties, Direction};
 use steel_registry::data_component_predicate::DataComponentMatchers;
-use steel_registry::data_components::vanilla_components::{CAN_BREAK, EQUIPPABLE};
+use steel_registry::data_components::vanilla_components::{BLOCKS_ATTACKS, CAN_BREAK, EQUIPPABLE};
 use steel_registry::data_components::{AdventureModePredicate, BlockPredicate};
 use steel_registry::items::ItemRef;
 use steel_registry::packets::play::{
@@ -2589,4 +2589,59 @@ fn player_attack_dispatches_mace_smash_and_post_hit_fall_reset() {
     assert_eq!(attacker.fall_distance(), 0.0);
     assert_eq!(attacker.velocity().y, f64::from(0.01_f32));
     assert!(attacker.is_ignoring_fall_damage_from_current_impulse());
+}
+
+/// Vanilla `LivingEntity.applyItemBlocking` ignores damage during the shield's
+/// `minecraft:blocks_attacks.block_delay_seconds` (0.25 s = 5 ticks for the
+/// vanilla shield). Steel used to protect from the very first tick, which made a
+/// shield usable as instant damage immunity instead of a timed guard.
+#[test]
+fn a_shield_does_not_block_before_its_raise_delay_elapses() {
+    init_vanilla_registry();
+    init_behaviors();
+    let world_fixture = fresh_test_world("shield_block_delay");
+    let world = &world_fixture.world;
+    insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+    let player = test_player(Arc::clone(world));
+    let player_entity: SharedEntity = Arc::<Player>::clone(&player);
+
+    // The shield faces north; the attacker stands in front of it.
+    player.set_rotation(0.0, 0.0);
+    player.inventory.lock().set_item_in_hand(
+        InteractionHand::MainHand,
+        ItemStack::new(&vanilla_items::SHIELD),
+    );
+    player.start_using_item(InteractionHand::MainHand);
+
+    let attacker_position = player.position() + DVec3::new(0.0, 0.0, 2.0);
+    let source = DamageSource::environment(&vanilla_damage_types::MOB_ATTACK)
+        .with_source_position(attacker_position);
+
+    // Vanilla `Math.round(0.25 * 20.0)` is a 5-tick raise delay.
+    let delay = (shield_raise_delay_seconds() * 20.0).round() as i32;
+    assert_eq!(delay, 5, "the vanilla shield raises in a quarter of a second");
+
+    // Inside the delay the shield must not reduce anything.
+    for _ in 0..delay - 1 {
+        assert!(
+            (LivingEntity::block_using_item(&*player, world, &source, 10.0) - 10.0).abs()
+                < f32::EPSILON,
+            "a shield still being raised must not block"
+        );
+        player.tick_active_item_use(&player_entity);
+    }
+
+    // Once the delay has elapsed the shield blocks the same hit.
+    assert!(
+        LivingEntity::block_using_item(&*player, world, &source, 10.0) < 10.0,
+        "a fully raised shield must block"
+    );
+}
+
+/// The vanilla shield's `minecraft:blocks_attacks.block_delay_seconds`.
+fn shield_raise_delay_seconds() -> f32 {
+    ItemStack::new(&vanilla_items::SHIELD)
+        .get(BLOCKS_ATTACKS)
+        .expect("the shield declares blocks_attacks")
+        .block_delay_seconds()
 }

@@ -675,7 +675,6 @@ impl MsptProfiler {
 
         for (key, entry) in &state.entries {
             let total_ms = entry.total_nanos as f64 / NANOS_PER_MS;
-            let avg_ms_per_tick = total_ms / divisor_ticks;
 
             scratch.clear();
             scratch.extend(entry.recent_tick_nanos.iter().copied());
@@ -687,6 +686,11 @@ impl MsptProfiler {
                 scratch.sort_unstable();
                 (ravg, percentile_ms(&scratch, 95))
             };
+
+            // `avg` stays an average over every sampled tick, so a row's share of
+            // the tick is honest; whether the row is still live is a separate
+            // question answered by `idle_ticks`/`is_stale` below.
+            let avg_ms_per_tick = total_ms / divisor_ticks;
 
             let share_percent = if overall_avg_tick_ms > 0.0 {
                 (avg_ms_per_tick / overall_avg_tick_ms) * 100.0

@@ -134,8 +134,8 @@ pub(crate) const COVERAGE: &[Entry] = &[
     Entry {
         name: "Iron golem offering a flower",
         location: "entity/entities/mobs/hostile/iron_golem.rs",
-        status: Status::Missing,
-        note: "no OfferFlowerGoal: golems never pick up a poppy, hold it, or take it back when hit",
+        status: Status::Implemented,
+        note: "a poppy sets the synced flag for 400 ticks; a hit drops the flower",
     },
     Entry {
         name: "Villager gossip and reputation",
@@ -146,8 +146,8 @@ pub(crate) const COVERAGE: &[Entry] = &[
     Entry {
         name: "Piglin neutrality",
         location: "entity/entities/mobs/hostile/piglin.rs",
-        status: Status::Missing,
-        note: "gold armour never pacifies a piglin and piglins never zombify",
+        status: Status::Implemented,
+        note: "golden helmet/chestplate/leggings pacify; 300 ticks outside the Nether zombify",
     },
     // ---- blocks ----
     Entry {

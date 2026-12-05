@@ -68,6 +68,7 @@ impl NavigatingMobTracker {
         self.mobs.lock().keys().copied().collect()
     }
 
+
     pub(super) fn collect_recompute_requests(
         &self,
         pos: BlockPos,
