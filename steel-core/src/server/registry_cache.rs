@@ -85,8 +85,8 @@ impl RegistryCache {
         // exist and who belongs to them, so the registry order is reused and
         // only the tag membership is rebuilt.
         let packet = Self::build_tags_packet_from(&synced_tag_registries());
-        let encoded = compress_packet(packet, self.compression)
-            .expect("Failed to compress tags packet");
+        let encoded =
+            compress_packet(packet, self.compression).expect("Failed to compress tags packet");
         let encoded = Arc::new(encoded);
         self.tags_packet.store(Arc::clone(&encoded));
         encoded

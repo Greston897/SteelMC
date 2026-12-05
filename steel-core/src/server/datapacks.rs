@@ -938,34 +938,30 @@ fn load_zip(
         if !Identifier::validate_namespace(namespace) || namespace.is_empty() {
             continue;
         }
-        let (relative, kind, tag_registry) = if let Some(relative) =
-            resource.strip_prefix("function/")
-        {
-            match relative.strip_suffix(".mcfunction") {
-                Some(relative) => (relative, TreeKind::Functions, None),
-                None => continue,
-            }
-        } else if let Some(relative) = resource.strip_prefix("tags/function/") {
-            match relative.strip_suffix(".json") {
-                Some(relative) => (relative, TreeKind::FunctionTags, None),
-                None => continue,
-            }
-        } else if let Some(registry_resource) = resource.strip_prefix("tags/") {
-            // `tags/<registry>/<name>.json`: the first path segment names the
-            // tagged registry and the rest is the tag path inside it.
-            let Some((registry, relative)) = registry_resource.split_once('/') else {
+        let (relative, kind, tag_registry) =
+            if let Some(relative) = resource.strip_prefix("function/") {
+                match relative.strip_suffix(".mcfunction") {
+                    Some(relative) => (relative, TreeKind::Functions, None),
+                    None => continue,
+                }
+            } else if let Some(relative) = resource.strip_prefix("tags/function/") {
+                match relative.strip_suffix(".json") {
+                    Some(relative) => (relative, TreeKind::FunctionTags, None),
+                    None => continue,
+                }
+            } else if let Some(registry_resource) = resource.strip_prefix("tags/") {
+                // `tags/<registry>/<name>.json`: the first segment names the
+                // tagged registry and the rest is the tag path inside it.
+                let Some((registry, relative)) = registry_resource.split_once('/') else {
+                    continue;
+                };
+                let Some(relative) = relative.strip_suffix(".json") else {
+                    continue;
+                };
+                (relative, TreeKind::RegistryTags, Some(registry))
+            } else {
                 continue;
             };
-            let Some(relative) = relative.strip_suffix(".json") else {
-                continue;
-            };
-            (relative, TreeKind::RegistryTags, Some(registry))
-        } else {
-            continue;
-        };
-        let Some(relative) = relative else {
-            continue;
-        };
         if relative.is_empty()
             || relative
                 .split('/')
@@ -1931,7 +1927,10 @@ macro_rules! tag_registry_targets {
         $mac!("potion", potions);
         $mac!("worldgen/structure", structures);
         $mac!("worldgen/feature", configured_features);
-        $mac!("worldgen/flat_level_generator_preset", flat_level_generator_presets);
+        $mac!(
+            "worldgen/flat_level_generator_preset",
+            flat_level_generator_presets
+        );
         $mac!("worldgen/world_preset", world_presets);
         $mac!("villager_trade", villager_trades);
         $mac!("world_clock", world_clocks);
@@ -1978,13 +1977,10 @@ fn install_tag_overlays(files: &RegistryTagFiles) -> String {
     let mut unknown_folder = 0usize;
     for (tag_key, layers) in &files.layers {
         match split_tag_folder(tag_key) {
-            Some((folder, rest)) => by_folder
-                .entry(folder)
-                .or_default()
-                .push((
-                    Identifier::new(tag_key.namespace.clone(), rest.to_owned()),
-                    layers.clone(),
-                )),
+            Some((folder, rest)) => by_folder.entry(folder).or_default().push((
+                Identifier::new(tag_key.namespace.clone(), rest.to_owned()),
+                layers.clone(),
+            )),
             None => {
                 log::warn!("Ignoring registry tag {tag_key}: unknown tag folder");
                 unknown_folder += 1;

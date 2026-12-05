@@ -493,7 +493,7 @@ fn push_entity_type_tag_suggestions(
     suggestions.extend(
         tag_keys
             .into_iter()
-            .filter(|key| !state.tags_seen.iter().any(|seen| seen == *key))
+            .filter(|key| !state.tags_seen.contains(key))
             .filter(|key| {
                 if key.namespace == Identifier::VANILLA_NAMESPACE {
                     return matches_substring(tag_prefix, &key.path);

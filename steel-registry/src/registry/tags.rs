@@ -212,9 +212,7 @@ impl RegistryTags {
     pub fn iter_keys(&self, tag: &Identifier) -> Option<TagKeyIter<'_>> {
         let overlay = self.overlay.load();
         if let Some(runtime) = overlay.tags.get(tag) {
-            return Some(TagKeyIter::Owned(
-                runtime.ordered_keys.clone().into_iter(),
-            ));
+            return Some(TagKeyIter::Owned(runtime.ordered_keys.clone().into_iter()));
         }
         drop(overlay);
         self.baked(tag).map(|keys| TagKeyIter::Baked(keys.iter()))

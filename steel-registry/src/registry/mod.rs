@@ -457,7 +457,10 @@ impl Registry {
         collect!(potions, "potion");
         collect!(structures, "worldgen/structure");
         collect!(configured_features, "worldgen/feature");
-        collect!(flat_level_generator_presets, "worldgen/flat_level_generator_preset");
+        collect!(
+            flat_level_generator_presets,
+            "worldgen/flat_level_generator_preset"
+        );
         collect!(world_presets, "worldgen/world_preset");
         collect!(villager_trades, "villager_trade");
         collect!(world_clocks, "world_clock");
