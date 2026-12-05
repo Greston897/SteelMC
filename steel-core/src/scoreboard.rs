@@ -428,7 +428,8 @@ impl Scoreboard {
         state
             .stopwatches
             .insert(name.to_owned(), StopwatchState::default());
-        self.stopwatch_count.store(state.stopwatches.len(), Ordering::Relaxed);
+        self.stopwatch_count
+            .store(state.stopwatches.len(), Ordering::Relaxed);
         self.mark_dirty();
         true
     }
@@ -438,7 +439,8 @@ impl Scoreboard {
         let mut state = self.state.write();
         let removed = state.stopwatches.remove(name).is_some();
         if removed {
-            self.stopwatch_count.store(state.stopwatches.len(), Ordering::Relaxed);
+            self.stopwatch_count
+                .store(state.stopwatches.len(), Ordering::Relaxed);
             self.mark_dirty();
         }
         removed

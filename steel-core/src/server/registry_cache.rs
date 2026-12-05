@@ -29,8 +29,8 @@ use steel_registry::{
 use steel_utils::Identifier;
 use steel_utils::codec::VarInt;
 
-use steel_protocol::packet_traits::CompressionInfo;
 use arc_swap::ArcSwap;
+use steel_protocol::packet_traits::CompressionInfo;
 
 /// Caches compressed registry packets to avoid re-compressing them for every player.
 pub struct RegistryCache {
@@ -85,7 +85,8 @@ impl RegistryCache {
         // exist and who belongs to them, so the registry order is reused and
         // only the tag membership is rebuilt.
         let packet = Self::build_tags_packet_from(&synced_tag_registries());
-        let encoded = compress_packet(packet, self.compression).expect("Failed to compress tags packet");
+        let encoded = compress_packet(packet, self.compression)
+            .expect("Failed to compress tags packet");
         let encoded = Arc::new(encoded);
         self.tags_packet.store(Arc::clone(&encoded));
         encoded
@@ -157,7 +158,7 @@ impl RegistryCache {
     }
 
     fn build_tags_packet(registry: &Registry) -> CUpdateTags {
-        // Vanilla sends every synchronised tag registry in registry order; the
+        // Vanilla sends every synchronized tag registry in registry order; the
         // per-registry payload is rebuilt from the live tag overlay on reload.
 
         // All 15 vanilla MC 26.3 synced tag registries (vanilla
@@ -207,7 +208,7 @@ impl RegistryCache {
     /// Rebuilds the per-registry tag payload from the registry's live tag
     /// overlay, walking the vanilla `SYNCHRONIZED_REGISTRIES` order.
     ///
-    /// Vanilla `TagNetworkSerialization.serializeTagsToNetwork` re-serialises
+    /// Vanilla `TagNetworkSerialization.serializeTagsToNetwork` re-serializes
     /// every tag from the freshly loaded tag maps and no longer sends a registry
     /// whose tag map became empty, so the reload path drops emptied registries
     /// instead of sending a stale empty payload.

@@ -8,9 +8,7 @@ mod tags;
 pub use holder::{RegistryHolder, RegistryHolderEntry};
 pub use holder_set::{RegistryHolderSet, RegistryHolderSetEntry};
 pub use reference::{RegistryReference, RegistryReferenceEntry};
-pub use tags::{
-    RegistryTagOverlay, TagKeyIter, intern_tag_key, RegistryTags,
-};
+pub use tags::{RegistryTagOverlay, RegistryTags, TagKeyIter, intern_tag_key};
 
 use crate::advancement::registry::AdvancementRegistry;
 use crate::context_provider::{
@@ -402,7 +400,6 @@ impl Registry {
         self.painting_variants.clear_tag_overlay();
         self.villager_types.clear_tag_overlay();
         self.damage_types.clear_tag_overlay();
-        self.block_transformers.clear_tag_overlay();
         self.banner_patterns.clear_tag_overlay();
         self.jukebox_songs.clear_tag_overlay();
         self.instruments.clear_tag_overlay();
@@ -417,7 +414,6 @@ impl Registry {
         self.enchantments.clear_tag_overlay();
         self.world_clocks.clear_tag_overlay();
         self.configured_features.clear_tag_overlay();
-        self.block_state_providers.clear_tag_overlay();
         self.structures.clear_tag_overlay();
         self.sulfur_cube_archetypes.clear_tag_overlay();
         self.test_environments.clear_tag_overlay();
@@ -438,10 +434,7 @@ impl Registry {
             ($field:ident, $folder:literal) => {
                 for (tag, members) in self.$field.tag_overlay_summary() {
                     summary.push((
-                        Identifier::new(
-                            tag.namespace.clone(),
-                            format!("{$folder}/{}", tag.path),
-                        ),
+                        Identifier::new(tag.namespace.clone(), format!("{}/{}", $folder, tag.path)),
                         members,
                     ));
                 }
@@ -462,8 +455,6 @@ impl Registry {
         collect!(timelines, "timeline");
         collect!(poi_types, "point_of_interest_type");
         collect!(potions, "potion");
-        collect!(block_transformers, "block_transformer");
-        collect!(block_state_providers, "block_state_provider");
         collect!(structures, "worldgen/structure");
         collect!(configured_features, "worldgen/feature");
         collect!(flat_level_generator_presets, "worldgen/flat_level_generator_preset");

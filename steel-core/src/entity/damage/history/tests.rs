@@ -165,11 +165,7 @@ fn a_second_hit_restarts_the_expiry_window_without_an_extra_scan() {
     advance_test_game_time_to(world, 71);
     history.expire();
     assert!(
-        victim
-            .base()
-            .damage_history()
-            .last_damage_source()
-            .is_none(),
+        victim.base().damage_history().last_damage_source().is_none(),
         "the record expires 40 ticks after the newest hit"
     );
 }

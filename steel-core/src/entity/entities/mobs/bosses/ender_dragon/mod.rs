@@ -56,8 +56,9 @@ use steel_registry::vanilla_entity_data::EnderDragonEntityData;
 use steel_registry::vanilla_mob_effects::INSTANT_DAMAGE;
 use steel_registry::vanilla_particle_types::DRAGON_BREATH;
 use steel_registry::{
-    vanilla_attributes, vanilla_blocks, vanilla_damage_type_tags, vanilla_damage_types,
-    vanilla_entities, vanilla_game_events, vanilla_game_rules, vanilla_particle_types,
+    REGISTRY, TaggedRegistryExt as _, vanilla_attributes, vanilla_blocks, vanilla_damage_type_tags,
+    vanilla_damage_types, vanilla_entities, vanilla_game_events, vanilla_game_rules,
+    vanilla_particle_types,
 };
 use steel_utils::locks::SyncMutex;
 use steel_utils::nbt::NbtValueInput as _;
@@ -159,10 +160,7 @@ fn dragon_immune_tag() -> &'static steel_utils::Identifier {
 
 /// Whether the dragon refuses to break `block`.
 fn is_dragon_immune(block: BlockRef) -> bool {
-    DRAGON_IMMUNE_BLOCKS.contains(&block)
-        || steel_registry::REGISTRY
-            .blocks
-            .is_in_tag(block, dragon_immune_tag())
+    DRAGON_IMMUNE_BLOCKS.contains(&block) || REGISTRY.blocks.is_in_tag(block, dragon_immune_tag())
 }
 
 /// Vanilla `BlockTags.DRAGON_TRANSPARENT`: light plus the fire tag.

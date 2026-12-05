@@ -938,7 +938,9 @@ fn load_zip(
         if !Identifier::validate_namespace(namespace) || namespace.is_empty() {
             continue;
         }
-        let (relative, kind, tag_registry) = if let Some(relative) = resource.strip_prefix("function/") {
+        let (relative, kind, tag_registry) = if let Some(relative) =
+            resource.strip_prefix("function/")
+        {
             match relative.strip_suffix(".mcfunction") {
                 Some(relative) => (relative, TreeKind::Functions, None),
                 None => continue,
@@ -1865,6 +1867,82 @@ fn resolve_registry_tags(
     resolved
 }
 
+/// Tag folders a data pack can define, longest-first so `worldgen/biome` wins
+/// over a hypothetical `worldgen` prefix.
+///
+/// Every entry maps a `data/<ns>/tags/<folder>/` directory to a Steel registry
+/// that implements `impl_tagged_registry!`; a folder that names no registry is
+/// logged and skipped instead of being silently swallowed.
+const KNOWN_TAG_FOLDERS: &[&str] = &[
+    "worldgen/flat_level_generator_preset",
+    "worldgen/placed_feature",
+    "worldgen/processor_list",
+    "worldgen/world_preset",
+    "worldgen/block_state_provider",
+    "worldgen/structure",
+    "worldgen/feature",
+    "worldgen/carver",
+    "worldgen/biome",
+    "point_of_interest_type",
+    "sulfur_cube_archetype",
+    "zombie_nautilus_variant",
+    "environment_attribute",
+    "block_transformer",
+    "block_state_provider",
+    "villager_trade",
+    "world_clock",
+    "trim_material",
+    "trim_pattern",
+    "test_environment",
+    "test_instance",
+    "villager_type",
+    "painting_variant",
+    "banner_pattern",
+    "damage_type",
+    "enchantment",
+    "entity_type",
+    "game_event",
+    "instrument",
+    "timeline",
+    "dialog",
+    "potion",
+    "fluid",
+    "block",
+    "item",
+];
+
+/// Invokes `$mac!(folder, registry_field)` for every registry that carries tags.
+macro_rules! tag_registry_targets {
+    ($mac:ident) => {
+        $mac!("block", blocks);
+        $mac!("item", items);
+        $mac!("fluid", fluids);
+        $mac!("entity_type", entity_types);
+        $mac!("game_event", game_events);
+        $mac!("worldgen/biome", biomes);
+        $mac!("damage_type", damage_types);
+        $mac!("enchantment", enchantments);
+        $mac!("instrument", instruments);
+        $mac!("painting_variant", painting_variants);
+        $mac!("banner_pattern", banner_patterns);
+        $mac!("dialog", dialogs);
+        $mac!("timeline", timelines);
+        $mac!("point_of_interest_type", poi_types);
+        $mac!("potion", potions);
+        $mac!("worldgen/structure", structures);
+        $mac!("worldgen/feature", configured_features);
+        $mac!("worldgen/flat_level_generator_preset", flat_level_generator_presets);
+        $mac!("worldgen/world_preset", world_presets);
+        $mac!("villager_trade", villager_trades);
+        $mac!("world_clock", world_clocks);
+        $mac!("trim_material", trim_materials);
+        $mac!("trim_pattern", trim_patterns);
+        $mac!("test_environment", test_environments);
+        $mac!("test_instance", test_instances);
+        $mac!("sulfur_cube_archetype", sulfur_cube_archetypes);
+    };
+}
+
 /// Splits a registry tag id into the folder that names its registry and the tag
 /// path inside that registry.
 ///
@@ -1934,16 +2012,13 @@ fn install_tag_overlays(files: &RegistryTagFiles) -> String {
                 );
                 let mut overlay = RegistryTagOverlay::new();
                 for (tag_id, members) in &resolved {
-                    // Tags that are exactly the baked membership need no
-                    // overlay entry; keeping them baked keeps the fast path.
-                    let baked: Vec<Identifier> = REGISTRY
+                    // A tag that resolves to itself unchanged needs no overlay
+                    // entry; leaving it baked keeps the lock-free fast path.
+                    if REGISTRY
                         .$field
                         .baked_tag_keys(tag_id)
-                        .unwrap_or_default()
-                        .into_iter()
-                        .cloned()
-                        .collect();
-                    if &baked == members {
+                        .is_some_and(|baked| baked == members.as_slice())
+                    {
                         continue;
                     }
                     let keys: Vec<&'static Identifier> = members
@@ -1953,8 +2028,7 @@ fn install_tag_overlays(files: &RegistryTagFiles) -> String {
                                 Some(intern_tag_key(member))
                             } else {
                                 log::warn!(
-                                    "#{}: ignoring {member}, which is not a registered {} entry",
-                                    tag_id,
+                                    "#{tag_id}: ignoring {member}, which is not a registered {} entry",
                                     $folder
                                 );
                                 dropped += 1;
@@ -1978,7 +2052,7 @@ fn install_tag_overlays(files: &RegistryTagFiles) -> String {
         log::warn!("{unknown_folder} registry tag file(s) targeted an unknown registry folder");
     }
     format!(
-        "{installed} registry tag(s) replaced across {registries} registry/registries, {dropped} unknown entrie(s) dropped"
+        "{installed} registry tag(s) replaced across {registries} registry/registries, {dropped} unknown entries dropped"
     )
 }
 
