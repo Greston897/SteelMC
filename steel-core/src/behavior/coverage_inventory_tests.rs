@@ -139,9 +139,9 @@ pub(crate) const COVERAGE: &[Entry] = &[
     },
     Entry {
         name: "Villager gossip and reputation",
-        location: "entity/entities/mobs/passive/villager.rs",
-        status: Status::Missing,
-        note: "no gossip store, so trades never get a reputation discount",
+        location: "entity/villager_gossip.rs",
+        status: Status::Implemented,
+        note: "hits file MINOR_NEGATIVE, murders file MAJOR_NEGATIVE with witnesses, trades file Trading, and the reputation lowers the offer prices",
     },
     Entry {
         name: "Piglin neutrality",

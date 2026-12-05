@@ -31,7 +31,7 @@ pub use ender_chest_menu::{EnderChestKind, ender_chest};
 pub use furnace_menu::{FurnaceMenuKind, furnace_menu};
 pub use grindstone_menu::{GrindstoneKind, grindstone};
 pub use inventory_menu::{INVENTORY_MENU_CONTAINER_ID, InventoryKind, inventory_menu};
-pub use merchant_menu::{MerchantKind, SharedTrades, merchant};
+pub use merchant_menu::{MerchantKind, SharedTrades, merchant, merchant_with_gossip};
 pub use mount_menu::{
     INVENTORY_ROWS, MountKind, SLOT_BODY_ARMOR, SLOT_INVENTORY_START, SLOT_SADDLE, inventory_size,
     mount, send_mount_screen,

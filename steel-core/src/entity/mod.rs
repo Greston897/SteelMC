@@ -832,6 +832,7 @@ mod storage;
 mod synced_data;
 mod ticking;
 mod tracker;
+pub mod villager_gossip;
 pub mod villager_trades;
 
 use crate::portal::{

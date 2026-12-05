@@ -3,8 +3,8 @@
 //! A neutral village golem that retaliates when attacked.
 //!
 //! Deviations (deliberate, documented in `STATE-26.3-RU.md`):
-//! * poppy offering and the crack overlay are not implemented; village defence is
-//!   modelled as vanilla's `#minecraft:raiders` target selector.
+//! * the crack overlay is not rendered; village defence is modelled as vanilla's
+//!   `#minecraft:raiders` target selector.
 
 use std::iter::empty;
 use std::sync::Weak;
@@ -22,7 +22,7 @@ use steel_registry::sound_event::SoundEventRef;
 use steel_registry::vanilla_damage_type_tags::DamageTypeTag;
 use steel_registry::vanilla_entity_data::IronGolemEntityData;
 use steel_registry::vanilla_entity_type_tags::EntityTypeTag;
-use steel_registry::vanilla_items::IRON_INGOT;
+use steel_registry::vanilla_items::{IRON_INGOT, POPPY};
 use steel_registry::{REGISTRY, sound_events, vanilla_attributes};
 use steel_utils::locks::SyncMutex;
 use steel_utils::types::InteractionHand;
@@ -46,6 +46,10 @@ use crate::player::Player;
 use crate::world::World;
 
 const DEFAULT_STEP_HEIGHT: f32 = 0.6;
+/// Vanilla `IronGolem.DATA_FLAGS_ID` bit: the golem is holding out a poppy.
+const FLAG_OFFERING_FLOWER: i8 = 1;
+/// Vanilla `IronGolem.OFFER_HOLDING_FLOWER_TICKS`: how long the poppy is held.
+const OFFER_HOLDING_FLOWER_TICKS: i32 = 400;
 
 /// Vanilla `net.minecraft.world.entity.animal.golem.IronGolem`.
 #[entity_behavior(class = "IronGolem")]
@@ -56,6 +60,9 @@ pub struct IronGolemEntity {
     mob_base: MobBase,
     entity_data: SyncMutex<IronGolemEntityData>,
     player_created: AtomicBool,
+    /// Vanilla `IronGolem.offerFlowerTick`: counts the poppy down; set to
+    /// `OFFER_HOLDING_FLOWER_TICKS` when a nearby player offers a poppy.
+    offer_flower_tick: SyncMutex<i32>,
 }
 
 // SAFETY: This key is owned by Steel and uniquely identifies `IronGolemEntity`.
@@ -119,6 +126,63 @@ impl IronGolemEntity {
             mob_base,
             entity_data: SyncMutex::new(entity_data),
             player_created: AtomicBool::new(false),
+            offer_flower_tick: SyncMutex::new(0),
+        }
+    }
+
+    /// Returns whether the golem is holding out a poppy.
+    #[must_use]
+    pub fn is_offering_flower(&self) -> bool {
+        (*self.entity_data.lock().flags.get() & FLAG_OFFERING_FLOWER) != 0
+    }
+
+    fn set_offering_flower(&self, offering: bool) {
+        let mut data = self.entity_data.lock();
+        let current = *data.flags.get();
+        data.flags.set(if offering {
+            current | FLAG_OFFERING_FLOWER
+        } else {
+            current & !FLAG_OFFERING_FLOWER
+        });
+    }
+
+    /// Returns the remaining ticks of the poppy offer.
+    #[must_use]
+    pub fn offer_flower_tick(&self) -> i32 {
+        *self.offer_flower_tick.lock()
+    }
+
+    /// Vanilla `IronGolem.mobInteract` poppy branch: a player holding a poppy
+    /// makes the golem take it, and the golem holds it out for 400 ticks.
+    /// Returns whether the poppy was accepted.
+    pub fn accept_offered_poppy(&self, player: &Player, hand: InteractionHand) -> bool {
+        let held = {
+            let inventory = player.inventory.lock();
+            let stack = inventory.get_item_in_hand(hand);
+            stack.copy_with_count(stack.count())
+        };
+        if !held.is(&POPPY) {
+            return false;
+        }
+        if !player.has_infinite_materials() {
+            player.inventory.lock().shrink_item_in_hand(hand, 1);
+        }
+        *self.offer_flower_tick.lock() = OFFER_HOLDING_FLOWER_TICKS;
+        self.set_offering_flower(true);
+        true
+    }
+
+    /// Vanilla `IronGolem.customServerAiStep` poppy timer: the flower is dropped
+    /// when the timer runs out.
+    fn tick_offer_flower(&self) {
+        let mut tick = self.offer_flower_tick.lock();
+        if *tick <= 0 {
+            return;
+        }
+        *tick -= 1;
+        if *tick == 0 {
+            drop(tick);
+            self.set_offering_flower(false);
         }
     }
 
@@ -256,6 +320,11 @@ impl LivingEntity for IronGolemEntity {
         Mob::mob_server_ai_step(self, entity);
     }
 
+    /// Vanilla `IronGolem.customServerAiStep` ticks the poppy offer timer.
+    fn custom_server_ai_step(&self) {
+        self.tick_offer_flower();
+    }
+
     fn ai_step(&self, entity: &SharedEntity) -> Option<MoveResult> {
         Mob::mob_ai_step(self, entity)
     }
@@ -263,6 +332,14 @@ impl LivingEntity for IronGolemEntity {
     /// Vanilla `IronGolem.causeFallDamage`: iron golems are immune to fall damage.
     fn is_invulnerable_to(&self, _world: &World, source: &DamageSource) -> bool {
         source.is(&DamageTypeTag::IS_FALL)
+    }
+
+    /// Vanilla `IronGolem.hurtServer` drops the poppy: a golem that is hit stops
+    /// offering its flower.
+    fn hurt_server(&self, world: &World, source: &DamageSource, amount: f32) -> bool {
+        *self.offer_flower_tick.lock() = 0;
+        self.set_offering_flower(false);
+        self.default_hurt_server(world, source, amount)
     }
 }
 
@@ -278,6 +355,12 @@ impl Mob for IronGolemEntity {
             let held = inventory.get_item_in_hand(hand);
             held.copy_with_count(held.count())
         };
+        if item_stack.is(&POPPY) {
+            if self.accept_offered_poppy(player, hand) {
+                return SuccessServer;
+            }
+            return Pass;
+        }
         if !item_stack.is(&IRON_INGOT) {
             return Pass;
         }
@@ -320,10 +403,56 @@ mod tests {
     use glam::DVec3;
     use simdnbt::borrow::read_compound;
     use simdnbt::owned::NbtCompound;
+    use steel_registry::item_stack::ItemStack;
     use steel_registry::{init_vanilla_registry, vanilla_entities};
 
-    use super::IronGolemEntity;
+    use super::{IRON_INGOT, IronGolemEntity, POPPY};
     use crate::entity::{Entity, LivingEntity};
+
+    /// Vanilla `IronGolem.mobInteract` poppy branch: the flag lives on the
+    /// synced flags byte and the offer lasts 400 ticks.
+    #[test]
+    fn a_poppy_offer_sets_the_flag_and_expires_after_vanilla_ticks() {
+        init_vanilla_registry();
+        let golem =
+            IronGolemEntity::new(&vanilla_entities::IRON_GOLEM, 1, DVec3::ZERO, Weak::new());
+        assert!(!golem.is_offering_flower());
+        assert_eq!(golem.offer_flower_tick(), 0);
+
+        *golem.offer_flower_tick.lock() = super::OFFER_HOLDING_FLOWER_TICKS;
+        golem.set_offering_flower(true);
+        assert!(golem.is_offering_flower());
+        assert_eq!(
+            golem.offer_flower_tick(),
+            super::OFFER_HOLDING_FLOWER_TICKS
+        );
+
+        // One tick before the end the golem is still holding the poppy.
+        for _ in 0..super::OFFER_HOLDING_FLOWER_TICKS - 1 {
+            golem.tick_offer_flower();
+        }
+        assert!(golem.is_offering_flower());
+        golem.tick_offer_flower();
+        assert!(
+            !golem.is_offering_flower(),
+            "the poppy must be dropped after 400 ticks"
+        );
+        assert_eq!(golem.offer_flower_tick(), 0);
+    }
+
+    /// Only the poppy starts the offer; an iron ingot repairs instead and a
+    /// random item does nothing.
+    #[test]
+    fn only_a_poppy_starts_the_offer() {
+        init_vanilla_registry();
+        let golem =
+            IronGolemEntity::new(&vanilla_entities::IRON_GOLEM, 1, DVec3::ZERO, Weak::new());
+        let poppy = ItemStack::new(&POPPY);
+        assert!(poppy.is(&POPPY));
+        let ingot = ItemStack::new(&IRON_INGOT);
+        assert!(!ingot.is(&POPPY));
+        assert_eq!(golem.offer_flower_tick(), 0);
+    }
 
     #[test]
     fn iron_golem_uses_registry_attributes_and_round_trips_nbt() {

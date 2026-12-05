@@ -1,14 +1,18 @@
 //! Vanilla `net.minecraft.world.entity.npc.villager.Villager`.
 //!
 //! Deviations (deliberate, documented in `STATE-26.3-RU.md`):
-//! * trading covers the novice tier of every profession; levelling, restocking
-//!   and gossip-driven prices are not modelled, so the offer list is fixed for
-//!   the villager's lifetime.
+//! * trading covers the novice tier of every profession; levelling and
+//!   restocking are not modelled, so the offer list is fixed for the villager's
+//!   lifetime. Gossip and reputation *are* modelled: hits and murders file
+//!   negative gossip with the villagers in range, trades file positive gossip,
+//!   and the reputation lowers the prices in the trade screen.
 //! * the `villager_data` synced component is stored as-is.
 //! * no natural spawning: vanilla villages place villagers through structure
 //!   generation and the wandering trader arrives with the trader event, both of
 //!   which Steel does not run yet.
 use std::sync::{Arc, Weak};
+
+use uuid::Uuid;
 
 use glam::DVec3;
 use simdnbt::borrow::NbtCompound as BorrowedNbtCompoundView;
@@ -21,7 +25,7 @@ use steel_registry::sound_event::SoundEventRef;
 use steel_registry::vanilla_entity_data::VillagerEntityData;
 use steel_registry::{sound_events, vanilla_attributes};
 use steel_utils::locks::SyncMutex;
-use steel_utils::{DowncastType, DowncastTypeKey};
+use steel_utils::{Downcast as _, DowncastType, DowncastTypeKey};
 
 use crate::entity::ai::goal::{
     AvoidEntityGoal, BreedGoal, FloatGoal, FollowParentGoal, LookAtPlayerGoal,
@@ -31,13 +35,14 @@ use crate::entity::ai::goal::{
 
 use crate::behavior::InteractionResult;
 use crate::entity::damage::DamageSource;
+use crate::entity::villager_gossip::{GossipStore, GossipType};
 use crate::entity::villager_trades;
 use crate::entity::{
     AgeableMob, AgeableMobBase, DefaultEntityPush, Entity, EntityBase, EntityBaseLoad, EntityPose,
     EntitySyncedData, LivingEntity, LivingEntityBase, Mob, MobBase, PathfinderMob, SharedEntity,
     sync_dirty_mob_effects,
 };
-use crate::inventory::menu::kinds::{SharedTrades, merchant};
+use crate::inventory::menu::kinds::{SharedTrades, merchant_with_gossip};
 use crate::physics::MoveResult;
 use crate::player::Player;
 use crate::world::World;
@@ -66,7 +71,21 @@ pub struct VillagerEntity {
     /// The villager's trades, shared with the open merchant screen so a
     /// completed trade lowers the stock the entity reports on the next open.
     trades: SharedTrades,
+    /// Vanilla `Villager.gossips`: what this villager remembers about each
+    /// player, which is what its prices and the iron golems react to.
+    gossips: Arc<SyncMutex<GossipStore>>,
 }
+
+/// Vanilla `AbstractVillager` gossip radius: witnesses are gathered inside this
+/// inflation of the villager's bounding box.
+const GOSSIP_WITNESS_RADIUS: f64 = 16.0;
+/// Vanilla files 25 points of `MINOR_NEGATIVE` on every hit (vanilla splits it
+/// between `MINOR_NEGATIVE` and a reduced `MAJOR_NEGATIVE` after 5 hits; the
+/// single accumulator reaches the same negative cap here).
+const HIT_GOSSIP: i32 = 25;
+/// Vanilla files 25 points of `MAJOR_NEGATIVE` with every nearby villager when a
+/// villager is killed.
+const MURDER_GOSSIP: i32 = 25;
 
 // SAFETY: This key is owned by Steel and uniquely identifies `VillagerEntity`.
 unsafe impl DowncastType for VillagerEntity {
@@ -143,6 +162,62 @@ impl VillagerEntity {
             ageable_base,
             entity_data: SyncMutex::new(entity_data),
             trades,
+            gossips: Arc::new(SyncMutex::new(GossipStore::default())),
+        }
+    }
+
+    /// The gossip store, shared with the trade screen so the customer's
+    /// reputation applies to the prices they see.
+    #[must_use]
+    pub const fn gossips(&self) -> &Arc<SyncMutex<GossipStore>> {
+        &self.gossips
+    }
+
+    /// Vanilla `Villager.getPlayerReputation`.
+    #[must_use]
+    pub fn reputation_of(&self, player: Uuid) -> i32 {
+        self.gossips.lock().reputation(player)
+    }
+
+    /// Vanilla `Villager.onReputationEventFrom`.
+    pub fn add_gossip(&self, player: Uuid, gossip_type: GossipType, value: i32) {
+        self.gossips.lock().add(player, gossip_type, value);
+    }
+
+    /// Vanilla `Villager.setLastHurtByMob`: a hit from a player files
+    /// `MINOR_NEGATIVE` gossip about that player.
+    fn file_hit_gossip(&self, source: &DamageSource) {
+        let Some(player) = source
+            .causing_entity()
+            .and_then(|entity| entity.as_player())
+        else {
+            return;
+        };
+        self.add_gossip(player.uuid(), GossipType::MinorNegative, HIT_GOSSIP);
+    }
+
+    /// Vanilla `Villager.tellWitnessesThatIWasMurdered`: every villager inside
+    /// the gossip radius files `MAJOR_NEGATIVE` about the killer.
+    fn tell_witnesses_that_i_was_murdered(&self, source: &DamageSource) {
+        let Some(world) = self.level() else {
+            return;
+        };
+        let Some(killer) = source
+            .causing_entity()
+            .filter(|entity| entity.as_player().is_some())
+        else {
+            return;
+        };
+        let killer = killer.uuid();
+        let reach = self.bounding_box().inflate(GOSSIP_WITNESS_RADIUS);
+        let witnesses = world.get_entities_in_aabb_matching(&reach, |entity| {
+            entity.id() != self.id() && entity.downcast_ref::<VillagerEntity>().is_some()
+        });
+        for witness in witnesses {
+            let Some(witness) = witness.downcast_ref::<VillagerEntity>() else {
+                continue;
+            };
+            witness.add_gossip(killer, GossipType::MajorNegative, MURDER_GOSSIP);
         }
     }
 
@@ -191,8 +266,11 @@ impl VillagerEntity {
         }
 
         let inventory = Arc::clone(&player.inventory);
+        let gossips = Arc::clone(&self.gossips);
         player.open_menu(self.display_name(), move |context| {
-            merchant(inventory, context.container_id, trades)
+            // Vanilla applies the customer's reputation to the prices before the
+            // offers are sent, so the gossip store travels into the menu.
+            merchant_with_gossip(inventory, context.container_id, trades, gossips)
         });
         InteractionResult::Success
     }
@@ -295,6 +373,18 @@ impl LivingEntity for VillagerEntity {
 
     fn death_sound(&self) -> Option<SoundEventRef> {
         Some(&sound_events::ENTITY_VILLAGER_DEATH)
+    }
+
+    /// Vanilla `Villager.hurtServer` calls `updateSpecialPrices` and files
+    /// `MINOR_NEGATIVE` gossip about the player who hit it.
+    fn hurt_server(&self, world: &World, source: &DamageSource, amount: f32) -> bool {
+        self.file_hit_gossip(source);
+        self.default_hurt_server(world, source, amount)
+    }
+
+    /// Vanilla `Villager.die` tells nearby villagers who the killer was.
+    fn on_death(&self, source: &DamageSource) {
+        self.tell_witnesses_that_i_was_murdered(source);
     }
 
     fn server_ai_step(&self, entity: &SharedEntity) {

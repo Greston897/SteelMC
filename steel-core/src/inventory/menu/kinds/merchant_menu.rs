@@ -21,6 +21,7 @@ use steel_registry::item_stack::ItemStack;
 use steel_registry::{vanilla_criteria_triggers, vanilla_custom_stats, vanilla_menu_types};
 use steel_utils::locks::SyncMutex;
 
+use crate::entity::villager_gossip::{GossipStore, GossipType};
 use crate::entity::villager_trades::TradeOffer;
 use crate::inventory::click::{Click, ClickOutcome};
 use crate::inventory::lock::ContainerLockGuard;
@@ -37,6 +38,10 @@ const COST_SLOT_A: usize = 0;
 const COST_SLOT_B: usize = 1;
 /// Index of the result slot.
 const RESULT_SLOT: usize = 2;
+/// Vanilla `MerchantOffer.priceMultiplier` for the built-in trade table.
+const PRICE_MULTIPLIER: f32 = 0.05;
+/// Vanilla files two points of Trading gossip per completed trade.
+const TRADE_GOSSIP: i32 = 2;
 /// Number of trade-specific slots, i.e. where the player inventory starts.
 const TRADE_SLOTS: usize = 3;
 
@@ -64,6 +69,12 @@ pub struct MerchantKind {
     /// `FnOnce` is not: the callback is moved out through the mutex, which is
     /// the same access pattern as the plain `take` it replaces.
     on_close: SyncMutex<Option<OnClose>>,
+    /// The villager's gossip, used to apply the reputation discount on open.
+    /// A wandering trader has no gossip store and passes `None`.
+    gossip: Option<Arc<SyncMutex<GossipStore>>>,
+    /// The reputation discount currently folded into every offer, so it can be
+    /// replaced or removed exactly once.
+    customer_discount: i32,
 }
 
 // SAFETY: This Steel-owned key uniquely identifies the concrete menu kind
@@ -81,6 +92,69 @@ impl MerchantKind {
             trades,
             trade_container,
             on_close: SyncMutex::new(None),
+            gossip: None,
+            customer_discount: 0,
+        }
+    }
+
+    /// Shares the villager's gossip with the menu so `update_special_prices`
+    /// can lower the prices for the customer who is browsing.
+    #[must_use]
+    pub fn with_gossip(mut self, gossip: Arc<SyncMutex<GossipStore>>) -> Self {
+        self.gossip = Some(gossip);
+        self
+    }
+
+    /// Vanilla `Villager.updateSpecialPrices`: the customer's reputation lowers
+    /// the first payment of every offer.
+    ///
+    /// Vanilla applies the discount when the offers are sent and clears it when
+    /// the screen closes (`stopTrading`). The applied delta is remembered so a
+    /// reopen or a close can replace it instead of stacking it.
+    pub fn update_special_prices(&mut self, player: &Player, price_multiplier: f32) {
+        let discount = self
+            .gossip
+            .as_ref()
+            .map_or(0, |gossip| {
+                crate::entity::villager_gossip::reputation_discount(
+                    gossip.lock().reputation(player.uuid()),
+                    price_multiplier,
+                )
+            });
+        self.apply_price_delta(discount);
+    }
+
+    /// The first-payment counts the current offers would ask for, in offer
+    /// order. The tests use it to observe the applied price delta.
+    #[cfg(test)]
+    fn apply_discount_counts(&self) -> Vec<i32> {
+        self.trades
+            .lock()
+            .iter()
+            .map(TradeOffer::adjusted_cost_a)
+            .map(|cost| cost.count())
+            .collect()
+    }
+
+    /// Removes every reputation discount, as vanilla `stopTrading` does.
+    pub fn reset_special_prices(&mut self) {
+        self.apply_price_delta(0);
+    }
+
+    /// Folds `discount` into every offer, replacing the one applied before.
+    pub(crate) fn apply_price_delta(&mut self, discount: i32) {
+        let previous = self.customer_discount;
+        if previous == discount {
+            return;
+        }
+        self.customer_discount = discount;
+        let change = discount.saturating_sub(previous);
+        if change == 0 {
+            return;
+        }
+        let mut trades = self.trades.lock();
+        for offer in trades.iter_mut() {
+            offer.add_to_special_price_diff(change);
         }
     }
 
@@ -131,7 +205,7 @@ fn offer_to_packet(offer: &TradeOffer) -> MerchantOffer {
         max_uses: offer.max_uses,
         xp: offer.xp,
         special_price_diff: offer.special_price_diff,
-        price_multiplier: 0.05,
+        price_multiplier: PRICE_MULTIPLIER,
         demand: offer.demand,
     }
 }
@@ -164,8 +238,31 @@ pub fn merchant(
     builder.build(MerchantKind::new(trades, trade_container))
 }
 
+/// Builds the merchant menu over a villager's trade list and gossip store, so
+/// the customer's reputation lowers the prices they see.
+#[must_use]
+pub fn merchant_with_gossip(
+    inventory: Shared<PlayerInventory>,
+    container_id: u8,
+    trades: SharedTrades,
+    gossip: Arc<SyncMutex<GossipStore>>,
+) -> Menu {
+    let trade_container: ContainerRef = SimpleContainer::new(TRADE_SLOTS).into_shared().into();
+
+    let mut builder = MenuBuilder::new(&vanilla_menu_types::MERCHANT, container_id);
+    let trade = builder.section(&trade_container, TRADE_SLOTS);
+    let player = builder.player_inventory(&inventory);
+
+    builder.route(trade, player.all(), FillDirection::Backward);
+    builder.route(player.all(), trade, FillDirection::Forward);
+
+    builder.build(MerchantKind::new(trades, trade_container).with_gossip(gossip))
+}
+
 impl MenuKind for MerchantKind {
     fn removed(&mut self, _behavior: &mut MenuBehavior, player: &Player) {
+        // Vanilla `AbstractVillager.stopTrading` drops the customer's prices.
+        self.reset_special_prices();
         let on_close = self.on_close.lock().take();
         if let Some(on_close) = on_close {
             on_close(player);
@@ -190,6 +287,9 @@ impl MenuKind for MerchantKind {
         _guard: &mut ContainerLockGuard,
         player: &Player,
     ) {
+        // Vanilla `Villager.startTrading` runs `updateSpecialPrices` before the
+        // offers travel, so the customer sees the reputation-adjusted price.
+        self.update_special_prices(player, PRICE_MULTIPLIER);
         // Vanilla sends the offers right after the screen packet, before the
         // slot contents: the client needs them to draw the trade list and to
         // work out which recipe the payment slots match.
@@ -301,6 +401,13 @@ impl MenuKind for MerchantKind {
 
         offer.record_use();
         drop(trades);
+        // Vanilla `MerchantResultSlot` files two points of Trading gossip per
+        // completed trade, which is what earns the reputation discount back.
+        if let Some(gossip) = self.gossip.as_ref() {
+            gossip
+                .lock()
+                .add(player.uuid(), GossipType::Trading, TRADE_GOSSIP);
+        }
 
         let _ = guard.remove_item(container_id, COST_SLOT_A, cost_a.count());
         if !cost_b.is_empty() {
@@ -354,6 +461,38 @@ mod tests {
         assert!(!matches_payment(&cost, &short));
         assert!(!matches_payment(&cost, &other));
         assert!(!matches_payment(&cost, &ItemStack::empty()));
+    }
+
+    #[test]
+    fn a_reputation_discount_lowers_the_price_once_and_is_reversible() {
+        let trades = Arc::new(SyncMutex::new(offers_for("minecraft:farmer")));
+        let base: Vec<i32> = trades
+            .lock()
+            .iter()
+            .map(TradeOffer::adjusted_cost_a)
+            .map(|cost| cost.count())
+            .collect();
+        let container: ContainerRef = SimpleContainer::new(TRADE_SLOTS).into_shared().into();
+        let mut kind = MerchantKind::new(Arc::clone(&trades), container);
+
+        // Reputation 100 at the vanilla 0.05 multiplier is a five-item discount.
+        kind.apply_price_delta(-5);
+        assert_eq!(kind.apply_discount_counts(), discounted(&base, -5));
+
+        // Re-applying the same delta must not stack.
+        kind.apply_price_delta(-5);
+        assert_eq!(kind.apply_discount_counts(), discounted(&base, -5));
+
+        // Closing the screen restores the untouched prices.
+        kind.apply_price_delta(0);
+        assert_eq!(kind.apply_discount_counts(), base);
+    }
+
+    /// The first-payment counts a menu would offer, for the price tests.
+    fn discounted(base: &[i32], percent: i32) -> Vec<i32> {
+        base.iter()
+            .map(|count| (count + count * percent / 100).max(1))
+            .collect()
     }
 
     #[test]

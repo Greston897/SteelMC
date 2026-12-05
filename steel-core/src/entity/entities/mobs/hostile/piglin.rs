@@ -32,7 +32,11 @@ use steel_registry::entity_type::{EntityDimensions, EntityTypeRef};
 use steel_registry::loot_table::LootContext;
 use steel_registry::sound_event::SoundEventRef;
 use steel_registry::vanilla_entity_data::PiglinEntityData;
-use steel_registry::{sound_events, vanilla_attributes, vanilla_items, vanilla_loot_tables};
+use steel_registry::items::ItemRef;
+use steel_registry::{
+    sound_events, vanilla_attributes, vanilla_dimension_types, vanilla_entities, vanilla_items,
+    vanilla_loot_tables,
+};
 use steel_utils::locks::SyncMutex;
 use steel_utils::types::InteractionHand;
 use steel_utils::{BlockPos, BlockStateId, DowncastType, DowncastTypeKey};
@@ -45,12 +49,14 @@ use crate::entity::ai::goal::{
     FloatGoal, HurtByTargetGoal, LookAtPlayerGoal, MeleeAttackGoal, NearestAttackableTargetGoal,
     RandomLookAroundGoal, WaterAvoidingRandomStrollGoal,
 };
+use crate::entity::conversion::{AfterConversion, ConversionParams};
 use crate::entity::damage::DamageSource;
 use crate::entity::{
     DefaultEntityPush, Entity, EntityBase, EntityBaseLoad, EntityMovementEmission, EntityPose,
     EntitySyncedData, LivingEntity, LivingEntityBase, Mob, MobBase, Monster, PathfinderMob,
     SharedEntity, entity_loot_ref, living_loot_equipment, sync_dirty_mob_effects,
 };
+use crate::inventory::equipment::EquipmentSlot;
 use crate::physics::MoveResult;
 use crate::player::Player;
 use crate::world::World;
@@ -82,7 +88,18 @@ pub struct PiglinEntity {
     /// UUID of the player the current barter belongs to, matching vanilla's
     /// remembered `barteringPlayer`.
     bartering_player: SyncMutex<Option<Uuid>>,
+    /// Vanilla `Piglin.zombificationTime`: ticks spent outside the Nether.
+    zombification_ticks: SyncMutex<i32>,
+    /// Vanilla `Piglin` anger bookkeeping: the last player it was hurt by plus
+    /// the remaining anger ticks (`AngerLevel`'s 400-tick expiry).
+    anger: SyncMutex<Option<(Uuid, i32)>>,
 }
+
+/// Vanilla `AngerLevel.PASSIVE`/`ANGRY` expiry: 400 ticks of remembered anger.
+pub const PIGLIN_ANGER_TICKS: i32 = 400;
+
+/// Vanilla `Piglin.ZOMBIFICATION_DELAY` (15 s) in ticks.
+pub const PIGLIN_ZOMBIFICATION_TICKS: i32 = 300;
 
 // SAFETY: This key is owned by Steel and uniquely identifies `PiglinEntity`.
 unsafe impl DowncastType for PiglinEntity {
@@ -127,7 +144,11 @@ impl PiglinEntity {
             target_selector.add_goal(1, HurtByTargetGoal::new().set_alert_others(empty()));
             target_selector.add_goal(
                 2,
-                NearestAttackableTargetGoal::new_for_players(true, |_, _| true),
+                NearestAttackableTargetGoal::new_for_players(true, |candidate, _| {
+                    candidate
+                        .as_player()
+                        .is_none_or(|player| !Self::is_wearing_safe_armor(player))
+                }),
             );
         }
 
@@ -139,6 +160,8 @@ impl PiglinEntity {
             entity_data: SyncMutex::new(entity_data),
             barter_ticks: SyncMutex::new(0),
             bartering_player: SyncMutex::new(None),
+            zombification_ticks: SyncMutex::new(0),
+            anger: SyncMutex::new(None),
         }
     }
 
@@ -247,6 +270,95 @@ impl PiglinEntity {
 }
 
 impl DefaultEntityPush for PiglinEntity {}
+
+impl PiglinEntity {
+    /// Vanilla `PiglinAi.isWearingSafeArmor`: only the helmet, chestplate and
+    /// leggings count - golden boots do not stop a piglin from attacking.
+    ///
+    /// Vanilla reads the `#minecraft:piglin_safe_armor` item tag. Steel's tag
+    /// set is generated from the datapack asset bundle, which does not ship that
+    /// entry, so the three pieces are compared directly.
+    #[must_use]
+    pub fn is_wearing_safe_armor(player: &Player) -> bool {
+        const SAFE_ARMOR: [ItemRef; 3] = [
+            &vanilla_items::GOLDEN_HELMET,
+            &vanilla_items::GOLDEN_CHESTPLATE,
+            &vanilla_items::GOLDEN_LEGGINGS,
+        ];
+        let equipment = player.living_base().equipment().lock();
+        [
+            EquipmentSlot::Head,
+            EquipmentSlot::Chest,
+            EquipmentSlot::Legs,
+        ]
+        .iter()
+        .any(|slot| {
+            let stack = equipment.get_ref(*slot);
+            !stack.is_empty() && SAFE_ARMOR.iter().any(|armor| stack.is(armor))
+        })
+    }
+
+    /// Vanilla `PiglinAi.isPlayerHoldingLovedItem` counterpart used by the
+    /// neutrality rule: a piglin ignores a player in golden armour unless that
+    /// player has angered it.
+    #[must_use]
+    pub fn is_neutral_to(&self, player: &Player) -> bool {
+        let angry = self.is_angry_at(player.uuid());
+        !angry && Self::is_wearing_safe_armor(player)
+    }
+
+    /// Whether this piglin still remembers anger at `uuid`.
+    #[must_use]
+    pub fn is_angry_at(&self, uuid: Uuid) -> bool {
+        self.anger
+            .lock()
+            .as_ref()
+            .is_some_and(|(target, ticks)| *target == uuid && *ticks > 0)
+    }
+
+    /// Vanilla `PiglinAi.angerNearbyPiglins`/`HurtByTargetGoal`: being hurt by a
+    /// player makes the piglin hostile for [`PIGLIN_ANGER_TICKS`].
+    pub fn anger_at(&self, uuid: Uuid) {
+        *self.anger.lock() = Some((uuid, PIGLIN_ANGER_TICKS));
+    }
+
+    fn tick_anger(&self) {
+        let mut anger = self.anger.lock();
+        if let Some((_, ticks)) = anger.as_mut() {
+            *ticks -= 1;
+            if *ticks <= 0 {
+                *anger = None;
+            }
+        }
+    }
+
+    /// Vanilla `Piglin.customServerAiStep` zombification: a piglin that is not
+    /// in the Nether shivers for 15 seconds and then becomes a zombified piglin.
+    fn tick_zombification(&self) {
+        let Some(world) = self.level() else {
+            return;
+        };
+        if world.dimension_type == &vanilla_dimension_types::THE_NETHER {
+            *self.zombification_ticks.lock() = 0;
+            return;
+        }
+        let mut ticks = self.zombification_ticks.lock();
+        if *ticks == 0 {
+            self.play_sound(&sound_events::ENTITY_PIGLIN_ANGRY, 1.0, 1.0);
+        }
+        *ticks += 1;
+        if *ticks < PIGLIN_ZOMBIFICATION_TICKS {
+            return;
+        }
+        *ticks = 0;
+        drop(ticks);
+
+        // Vanilla `Piglin.customServerAiStep`: keep the equipment, drop the loot.
+        let after: AfterConversion<'_> = &|_zombified| {};
+        let params = ConversionParams::single(true, true);
+        let _ = self.convert_to(&vanilla_entities::ZOMBIFIED_PIGLIN, params, Some(after));
+    }
+}
 
 impl Entity for PiglinEntity {
     fn is_hard_collision_relevant(&self) -> bool {
@@ -373,6 +485,12 @@ impl LivingEntity for PiglinEntity {
     /// while admiring confuses the ingot, so the gold is lost and no item is
     /// ever thrown.
     fn hurt_server(&self, world: &World, source: &DamageSource, amount: f32) -> bool {
+        if let Some(player) = source
+            .causing_entity()
+            .and_then(|entity| entity.as_player())
+        {
+            self.anger_at(player.uuid());
+        }
         self.stop_bartering();
         self.default_hurt_server(world, source, amount)
     }
@@ -401,9 +519,12 @@ impl Mob for PiglinEntity {
         Success
     }
 
-    /// Vanilla `Piglin.customServerAiStep` runs the barter timer every tick.
+    /// Vanilla `Piglin.customServerAiStep` runs the barter timer and the
+    /// zombification timer every tick.
     fn custom_server_ai_step(&self) {
         self.tick_bartering();
+        self.tick_zombification();
+        self.tick_anger();
     }
 
     fn tick_goal_selectors(&self, entity: &SharedEntity) {
@@ -445,14 +566,113 @@ mod tests {
     use steel_registry::{init_vanilla_registry, vanilla_entities, vanilla_items};
     use steel_utils::types::InteractionHand;
 
-    use super::{BARTER_DURATION_TICKS, PiglinEntity};
+    use super::{
+        BARTER_DURATION_TICKS, PIGLIN_ANGER_TICKS, PIGLIN_ZOMBIFICATION_TICKS, PiglinEntity,
+    };
     use crate::behavior::InteractionResult;
+    use crate::entity::conversion::{AfterConversion, ConversionParams, convert_to};
     use crate::entity::damage::DamageSource;
     use crate::entity::{Entity, LivingEntity, Mob};
+    use crate::inventory::equipment::{EntityEquipment, EquipmentSlot};
     use crate::test_support::{TestPlayerBuilder, fresh_test_world};
 
     fn stack_of(item: ItemRef, count: i32) -> ItemStack {
         ItemStack::with_count(item, count)
+    }
+
+    /// Vanilla `AngerLevel.ANGRY` remembers the player for 20 seconds.
+    #[test]
+    fn piglin_anger_lasts_vanilla_ticks_and_breaks_golden_armor_neutrality() {
+        init_vanilla_registry();
+        let fixture = fresh_test_world("piglin_anger");
+        let player = TestPlayerBuilder::new(Arc::clone(&fixture.world), "Hit", 1).build();
+        let piglin = PiglinEntity::new(&vanilla_entities::PIGLIN, 2, DVec3::ZERO, Weak::new());
+        let uuid = player.uuid();
+
+        assert_eq!(PIGLIN_ANGER_TICKS, 400);
+        piglin
+            .living_base()
+            .equipment()
+            .lock()
+            .set(EquipmentSlot::Head, ItemStack::new(&vanilla_items::GOLDEN_HELMET));
+        assert!(piglin.is_neutral_to(&player));
+
+        piglin.anger_at(uuid);
+        assert!(piglin.is_angry_at(uuid));
+        assert!(
+            !piglin.is_neutral_to(&player),
+            "anger must override the golden-helmet truce"
+        );
+
+        for _ in 0..PIGLIN_ANGER_TICKS {
+            piglin.tick_anger();
+        }
+        assert!(!piglin.is_angry_at(uuid));
+        assert!(
+            piglin.is_neutral_to(&player),
+            "the truce returns once the anger expires"
+        );
+    }
+
+    /// Vanilla `Piglin.ZOMBIFICATION_DELAY` is 15 seconds, i.e. 300 ticks.
+    #[test]
+    fn piglin_zombification_delay_matches_vanilla() {
+        assert_eq!(PIGLIN_ZOMBIFICATION_TICKS, 300);
+    }
+
+    /// Vanilla `PiglinAi.isWearingSafeArmor`: a golden helmet, chestplate or
+    /// leggings pacifies a piglin; golden boots do not.
+    #[test]
+    fn golden_armor_pacifies_a_piglin_but_golden_boots_do_not() {
+        init_vanilla_registry();
+        let fixture = fresh_test_world("piglin_safe_armor");
+        let player = TestPlayerBuilder::new(Arc::clone(&fixture.world), "Gold", 1).build();
+        let piglin = PiglinEntity::new(&vanilla_entities::PIGLIN, 2, DVec3::ZERO, Weak::new());
+
+        assert!(
+            !piglin.is_neutral_to(&player),
+            "an unarmoured player must not be ignored"
+        );
+
+        for armor in [
+            &vanilla_items::GOLDEN_HELMET,
+            &vanilla_items::GOLDEN_CHESTPLATE,
+            &vanilla_items::GOLDEN_LEGGINGS,
+        ] {
+            let slot = match armor.key.path.as_ref() {
+                "golden_helmet" => EquipmentSlot::Head,
+                "golden_chestplate" => EquipmentSlot::Chest,
+                _ => EquipmentSlot::Legs,
+            };
+            player
+                .living_base()
+                .equipment()
+                .lock()
+                .set(slot, ItemStack::new(armor));
+            assert!(
+                piglin.is_neutral_to(&player),
+                "{} must pacify a piglin",
+                armor.key
+            );
+            player
+                .living_base()
+                .equipment()
+                .lock()
+                .set(slot, ItemStack::empty());
+        }
+
+        player
+            .living_base()
+            .equipment()
+            .lock()
+            .set(
+                EquipmentSlot::Feet,
+                ItemStack::new(&vanilla_items::GOLDEN_BOOTS),
+            );
+        assert!(
+            !piglin.is_neutral_to(&player),
+            "vanilla explicitly excludes boots from piglin_safe_armor"
+        );
     }
 
     #[test]

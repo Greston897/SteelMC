@@ -211,10 +211,27 @@ pub struct MsptProcessStats {
     pub total_ms: f64,
     /// Number of ticks in which this process executed.
     pub active_ticks: u64,
+    /// Server ticks since this process last executed; `0` means it ran on the
+    /// most recent tick. A large value means the row is historical only.
+    pub idle_ticks: u64,
     /// Source file / subsystem location for fixing the bottleneck.
     pub code_location: &'static str,
     /// Concise optimization hint for this process.
     pub fix_hint: &'static str,
+}
+
+impl MsptProcessStats {
+    /// Number of ticks after which a silent process is treated as history.
+    ///
+    /// Matches the rolling report window, so a process that has not run for the
+    /// whole window is no longer reported as a live bottleneck.
+    pub const STALE_AFTER_TICKS: u64 = ROLLING_WINDOW_TICKS as u64;
+
+    /// Whether this row stopped running long enough ago to be historical only.
+    #[must_use]
+    pub const fn is_stale(&self) -> bool {
+        self.idle_ticks > Self::STALE_AFTER_TICKS
+    }
 }
 
 /// Complete profiler snapshot used to render `/msptcheck` pages and reports.
@@ -263,6 +280,8 @@ struct ProcessEntry {
     max_tick_nanos: u64,
     max_call_nanos: u64,
     recent_tick_nanos: VecDeque<u64>,
+    /// Server tick counter of the last flush that touched this process.
+    last_active_tick: u64,
     code_location: &'static str,
     fix_hint: &'static str,
 }
@@ -276,12 +295,14 @@ impl ProcessEntry {
             max_tick_nanos: 0,
             max_call_nanos: 0,
             recent_tick_nanos: VecDeque::with_capacity(ROLLING_WINDOW_TICKS),
+            last_active_tick: 0,
             code_location,
             fix_hint,
         }
     }
 
-    fn record(&mut self, tick_nanos: u64, calls: u64, max_call_nanos: u64) {
+    fn record(&mut self, tick_nanos: u64, calls: u64, max_call_nanos: u64, tick: u64) {
+        self.last_active_tick = tick;
         self.total_nanos = self.total_nanos.saturating_add(tick_nanos);
         self.total_calls = self.total_calls.saturating_add(calls);
         self.active_ticks = self.active_ticks.saturating_add(1);
@@ -399,15 +420,16 @@ impl ProfilerState {
             scope,
             name,
         };
+        let tick = self.sampled_ticks;
         if let Some(entry) = self.entries.get_mut(&key) {
-            entry.record(tick_nanos, calls, max_call_nanos);
+            entry.record(tick_nanos, calls, max_call_nanos, tick);
             return;
         }
         if self.entries.len() >= MAX_TRACKED_KEYS {
             return;
         }
         let mut entry = ProcessEntry::new(code_location, fix_hint);
-        entry.record(tick_nanos, calls, max_call_nanos);
+        entry.record(tick_nanos, calls, max_call_nanos, tick);
         self.entries.insert(key, entry);
     }
 }
@@ -687,6 +709,7 @@ impl MsptProfiler {
                 total_calls: entry.total_calls,
                 total_ms,
                 active_ticks: entry.active_ticks,
+                idle_ticks: sampled_ticks.saturating_sub(entry.last_active_tick),
                 code_location: entry.code_location,
                 fix_hint: entry.fix_hint,
             });
@@ -743,6 +766,12 @@ impl MsptProfiler {
 }
 
 fn compare_entries(a: &MsptProcessStats, b: &MsptProcessStats, sort_by: MsptSortBy) -> CmpOrdering {
+    // Rows that stopped running sink below every live row, whatever the metric:
+    // they cannot be the current bottleneck.
+    let staleness = a.is_stale().cmp(&b.is_stale());
+    if staleness != CmpOrdering::Equal {
+        return staleness;
+    }
     let primary = match sort_by {
         MsptSortBy::Avg => b.avg_ms_per_tick.total_cmp(&a.avg_ms_per_tick),
         MsptSortBy::Max => b.max_tick_ms.total_cmp(&a.max_tick_ms),
@@ -831,6 +860,12 @@ fn append_findings_section(out: &mut String, snapshot: &MsptReportSnapshot) {
         if is_aggregate_rollup(row) {
             continue;
         }
+        // A process that stopped running is history, not a bottleneck. Primed
+        // TNT used to keep its 283 ms spike at the top of the report forever
+        // after the blast, which read as "the TNT still eats MSPT".
+        if row.is_stale() {
+            continue;
+        }
         if row.avg_ms_per_tick >= 2.0 {
             findings.push(format!(
                 "HOT_AVG #{}: [{}] {}::{} avg={:.3}ms/t ({:.1}%) p95={:.3}ms max={:.3}ms calls/t={:.1} @ {} -> {}",
@@ -892,12 +927,17 @@ fn append_table_and_hints(
     let reserve_tail = 120usize;
     let mut truncated_rows = 0usize;
     for row in &snapshot.entries {
+        let name = if row.is_stale() {
+            format!("{} (idle {}t)", row.name, row.idle_ticks)
+        } else {
+            row.name.clone()
+        };
         let line = format!(
             "#{:<3} | {} | {} | {} | {:.4} | {:.4} | {:.4} | {:.4} | {:.1}% | {:.1} | {} | {:.2} | {}\n",
             row.rank,
             row.category.tag(),
             row.scope,
-            row.name,
+            name,
             row.avg_ms_per_tick,
             row.p95_ms,
             row.max_tick_ms,

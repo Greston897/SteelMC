@@ -92,10 +92,18 @@ impl TradeOffer {
         self.demand = (self.demand + 1).min(self.max_uses - self.uses.max(0));
     }
 
-    /// Resets the trade to full stock, as a villager does when it restocks.
+    /// Vanilla `MerchantOffer.addToSpecialPriceDiff`: reputation and Hero of the
+    /// Village stack their discounts on the same accumulator.
+    pub fn add_to_special_price_diff(&mut self, delta: i32) {
+        self.special_price_diff = self.special_price_diff.saturating_add(delta);
+    }
+
+    /// Resets the trade to full stock and drops every reputation discount, as a
+    /// villager does when it restocks (`updateSpecialPrices` without a customer).
     pub const fn restock(&mut self) {
         self.uses = 0;
         self.demand = 0;
+        self.special_price_diff = 0;
     }
 }
 

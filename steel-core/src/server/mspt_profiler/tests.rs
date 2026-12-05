@@ -1338,3 +1338,98 @@ fn profiler_disable_and_rolling_percentiles_work() {
     assert!((snap.p95_tick_ms - 95.0).abs() <= 2.0);
     assert!((snap.max_tick_ms - 100.0).abs() <= 0.1);
 }
+
+/// A process that stopped running must not keep its old average at the top of
+/// the report. The live reports showed `entity:tnt` stuck at 2.5 ms/t with a
+/// 283 ms peak long after the blast: the row was history, not a live cost.
+#[test]
+fn idle_processes_are_marked_stale_and_sink_below_live_ones() {
+    let profiler = MsptProfiler::new();
+    let stale_name = "entity:tnt_idle_probe";
+    let live_name = "entity:pig_live_probe";
+    let hint = "test hint";
+    let location = "mspt_profiler/tests.rs";
+
+    for _ in 0..4 {
+        profiler.record_tick_total(Duration::from_millis(2));
+        profiler.record_dynamic_span(
+            MsptCategory::Entity,
+            "minecraft:overworld",
+            stale_name,
+            Duration::from_millis(40),
+            1,
+            location,
+            hint,
+        );
+    }
+
+    let warm = profiler.snapshot(MsptSortBy::Avg, MAX_TOP_ENTRIES);
+    let stale_row = warm
+        .entries
+        .iter()
+        .find(|row| row.name == stale_name)
+        .expect("the probe should be tracked");
+    assert_eq!(stale_row.idle_ticks, 0, "it just ran");
+    assert!(!stale_row.is_stale());
+    assert_eq!(warm.entries[0].name, stale_name, "the hot row ranks first");
+
+    // Let the TNT row go silent for longer than the rolling window.
+    let idle_ticks = super::MsptProcessStats::STALE_AFTER_TICKS + 5;
+    for _ in 0..idle_ticks {
+        profiler.record_tick_total(Duration::from_millis(2));
+    }
+    profiler.record_dynamic_span(
+        MsptCategory::Entity,
+        "minecraft:overworld",
+        live_name,
+        Duration::from_micros(500),
+        1,
+        location,
+        hint,
+    );
+
+    let cold = profiler.snapshot(MsptSortBy::Avg, MAX_TOP_ENTRIES);
+    let stale_row = cold
+        .entries
+        .iter()
+        .find(|row| row.name == stale_name)
+        .expect("historical rows stay listed");
+    assert!(stale_row.idle_ticks >= idle_ticks);
+    assert!(stale_row.is_stale(), "an idle process is not a bottleneck");
+    assert!(
+        stale_row.avg_ms_per_tick > 1.0,
+        "the historical average is still there, it is just not live"
+    );
+
+    let live_rank = cold
+        .entries
+        .iter()
+        .position(|row| row.name == live_name)
+        .expect("the live probe should be tracked");
+    let stale_rank = cold
+        .entries
+        .iter()
+        .position(|row| row.name == stale_name)
+        .expect("the stale probe should stay listed");
+    assert!(
+        live_rank < stale_rank,
+        "a live 0.0005 ms row must outrank a stale 40 ms row"
+    );
+
+    let report = profiler.format_full_report(MsptSortBy::Avg, None);
+    assert!(
+        report.contains(&format!("{stale_name} (idle")),
+        "the report must label historical rows: {report}"
+    );
+    let findings = report
+        .split("--- Detected MSPT Bottlenecks & Spikes ---")
+        .nth(1)
+        .unwrap_or_default()
+        .split("--- TOP-")
+        .next()
+        .unwrap_or_default();
+    assert!(
+        !findings.contains(stale_name),
+        "a stale row must not be reported as a live bottleneck"
+    );
+}

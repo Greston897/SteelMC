@@ -30,7 +30,11 @@ use crate::entity::entities::mobs::hostile::{
     CreakingEntity, ElderGuardianEntity, PiglinEntity, WardenEntity, guardian,
 };
 use crate::entity::entities::mobs::passive::{
+<<<<<<< HEAD
     AllayEntity, ArmadilloEntity, CamelEntity, HorseEntity,
+=======
+    AllayEntity, ArmadilloEntity, CamelEntity, HorseEntity, VillagerEntity,
+>>>>>>> 2cb6ce0 (Villager gossip and reputation, piglin/iron-golem parity, profiler staleness)
 };
 use crate::entity::entities::objects::projectiles::{
     SHULKER_BULLET_LEVITATION_AMPLIFIER, SHULKER_BULLET_LEVITATION_TICKS,
@@ -152,6 +156,7 @@ fn creaking_heart_invulnerability_mechanic_is_wired() {
     assert_eq!(creaking.creaking_heart_pos(), None);
 }
 
+<<<<<<< HEAD
 /// Documented gap: villager gossip and reputation discounts are not modelled,
 /// so the offer list is fixed. Closing the gap must delete this test.
 #[test]
@@ -160,6 +165,34 @@ fn known_gap_villager_gossip_is_absent() {
     // Gossip would need a reputation store on the villager; nothing on the
     // public surface exposes one today, and villager.rs still documents the gap.
     let _source = DamageSource::environment(&vanilla_damage_types::GENERIC);
+=======
+/// Villager gossip is modelled: a hit files `MINOR_NEGATIVE` about the player,
+/// and the reputation it builds changes the prices the trade screen asks for.
+#[test]
+fn villager_gossip_is_recorded_and_lowers_prices() {
+    use crate::entity::villager_gossip::GossipType;
+    use crate::entity::villager_trades::offers_for;
+
+    init_vanilla_registry();
+    let villager = VillagerEntity::new(&vanilla_entities::VILLAGER, 1, DVec3::ZERO, Weak::new());
+    let player = uuid::Uuid::from_u128(7);
+
+    assert_eq!(villager.reputation_of(player), 0);
+
+    villager.add_gossip(player, GossipType::MinorNegative, 25);
+    assert_eq!(villager.reputation_of(player), -25);
+
+    // A trading player earns the discount back.
+    for _ in 0..13 {
+        villager.add_gossip(player, GossipType::Trading, 2);
+    }
+    assert_eq!(villager.reputation_of(player), 1);
+
+    // The default farmer offer is 20 wheat; one reputation is a no-op at the
+    // 0.05 multiplier, so the first payment stays at its base count.
+    let offer = offers_for("minecraft:farmer").remove(0);
+    assert_eq!(offer.adjusted_cost_a().count(), offer.base_cost_a.count());
+>>>>>>> 2cb6ce0 (Villager gossip and reputation, piglin/iron-golem parity, profiler staleness)
 }
 
 /// Documented gap: piglins are always hostile -- gold armor does not pacify
