@@ -2,6 +2,7 @@ use steel_math::{DEGREE_90, trig};
 use steel_registry::data_components::vanilla_components::{
     BLOCKS_ATTACKS, DEATH_PROTECTION, USE_EFFECTS, WEAPON,
 };
+use steel_registry::data_components::components::BlocksAttacks;
 use steel_registry::item_stack::ItemStack;
 use steel_registry::stat::vanilla_stat_types;
 use steel_registry::vanilla_criteria_triggers;
@@ -1256,10 +1257,39 @@ pub trait LivingEntity: Entity {
             if reduced < damage {
                 // Vanilla plays the shield's own block sound on a successful block.
                 self.play_sound(&sound_events::ITEM_SHIELD_BLOCK, 1.0, 1.0);
+                self.damage_blocking_item(&blocks_attacks, source, damage);
             }
             return reduced;
         }
         damage
+    }
+
+    /// Vanilla `BlocksAttacks.itemDamage`: a blocked hit above the component's
+    /// `threshold` costs the shield `base + damage * factor` durability, so a
+    /// raised shield does not absorb blows for free.
+    fn damage_blocking_item(
+        &self,
+        blocks_attacks: &BlocksAttacks,
+        _source: &DamageSource,
+        damage: f32,
+    ) {
+        let item_damage = blocks_attacks.item_damage();
+        if damage <= item_damage.threshold() {
+            return;
+        }
+        // Vanilla `Mth.ceil(base + damage * factor)`.
+        let amount = (item_damage.base() + damage * item_damage.factor()).ceil() as i32;
+        if amount <= 0 {
+            return;
+        }
+        let Some(player) = self.as_player() else {
+            return;
+        };
+        let Some(hand) = player.active_item_use_hand() else {
+            return;
+        };
+        let infinite = player.has_infinite_materials();
+        player.inventory.lock().hurt_item_in_hand(hand, amount, infinite);
     }
 
     /// Uses a held death-protection item to survive lethal damage. Returns whether one was used.
