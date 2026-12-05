@@ -8,6 +8,41 @@ pub(in crate::world) use neighbor_updater::{CollectingNeighborUpdater, ShapeUpda
 
 static LARGE_BLOCK_REGION_WARNING_EMITTED: AtomicBool = AtomicBool::new(false);
 
+/// Scoped switch that batches the navigating-mob fixup of block changes.
+///
+/// An explosion replaces thousands of blocks; without batching each of them
+/// walks the whole world's navigating-mob map. Dropping the outermost scope
+/// flushes the collected changes exactly once, so the mobs still see the same
+/// final state and the pathfinding cache is invalidated for every position as
+/// before. Nested scopes (a creeper killed by a blast) only bump a depth counter
+/// and leave the flush to the outer blast.
+pub(crate) struct DeferredNavigatingMobUpdates<'a> {
+    world: &'a Arc<World>,
+}
+
+impl<'a> DeferredNavigatingMobUpdates<'a> {
+    /// Starts batching on `world`.
+    pub(crate) fn enter(world: &'a Arc<World>) -> Self {
+        world
+            .deferred_navigating_mob_depth
+            .fetch_add(1, Ordering::AcqRel);
+        Self { world }
+    }
+}
+
+impl Drop for DeferredNavigatingMobUpdates<'_> {
+    fn drop(&mut self) {
+        if self
+            .world
+            .deferred_navigating_mob_depth
+            .fetch_sub(1, Ordering::AcqRel)
+            == 1
+        {
+            self.world.flush_navigating_mob_updates();
+        }
+    }
+}
+
 impl World {
     /// Vanilla block-update recursion limit (`Block.UPDATE_LIMIT`).
     pub const UPDATE_LIMIT: i32 = 512;
@@ -274,6 +309,29 @@ impl World {
         }
     }
 
+    /// Marks a block change for the batch that suppresses the per-position
+    /// navigating-mob scan and records it instead.
+    ///
+    /// Only the explosion path uses this: it replaces thousands of blocks inside
+    /// one tick, and the mobs are then fixed up once for the whole batch.
+    pub(super) fn defer_navigating_mob_update(
+        &self,
+        pos: BlockPos,
+        old_state: BlockStateId,
+        new_state: BlockStateId,
+    ) {
+        self.deferred_block_changes
+            .lock()
+            .push((pos, old_state, new_state));
+    }
+
+    /// Runs the navigating-mob bookkeeping once for every block change deferred
+    /// since the last call.
+    pub(super) fn flush_navigating_mob_updates(self: &Arc<Self>) {
+        let changes = std::mem::take(&mut *self.deferred_block_changes.lock());
+        self.update_navigating_mobs_after_block_collision_changes(&changes);
+    }
+
     pub(super) fn finish_block_set(
         self: &Arc<Self>,
         pos: BlockPos,
@@ -292,7 +350,16 @@ impl World {
             && self.chunk_map.is_block_ticking_full_chunk_loaded(chunk_pos)
         {
             self.chunk_map.block_changed(pos);
-            self.update_navigating_mobs_after_block_collision_change(pos, old_state, block_state);
+            // Queue the fixup only when a blast is running *and* some mob is
+            // actually pathing; with no navigating mobs the plain path is a
+            // couple of atomics, cheaper than a queue push.
+            if self.deferred_navigating_mob_depth.load(Ordering::Acquire) > 0
+                && !self.navigating_mobs.is_empty()
+            {
+                self.defer_navigating_mob_update(pos, old_state, block_state);
+            } else {
+                self.update_navigating_mobs_after_block_collision_change(pos, old_state, block_state);
+            }
         }
 
         let block_behaviors = &*BLOCK_BEHAVIORS;
@@ -344,6 +411,46 @@ impl World {
             self.poi_storage
                 .lock()
                 .on_block_state_change(pos, old_state, new_state);
+        }
+    }
+
+    /// Handles the navigating-mob bookkeeping for a whole batch of block
+    /// changes in one pass.
+    ///
+    /// Vanilla lets `Mob` react to a chunk's block changes as a set; Steel walks
+    /// its navigating-mob map per changed position. For an explosion-sized batch
+    /// that is a quadratic scan of the same small map, so the batch path collects
+    /// the affected positions once and invalidates each navigating mob once.
+    pub(super) fn update_navigating_mobs_after_block_collision_changes(
+        self: &Arc<Self>,
+        changes: &[(BlockPos, BlockStateId, BlockStateId)],
+    ) {
+        if changes.is_empty() {
+            return;
+        }
+        for (pos, _, _) in changes {
+            self.invalidate_path_type(*pos);
+        }
+        if self.navigating_mobs.is_empty() {
+            return;
+        }
+        let mut collision_positions = Vec::new();
+        for (pos, old_state, new_state) in changes {
+            if self.block_collision_shape_changed(*pos, *old_state, *new_state) {
+                collision_positions.push(*pos);
+            }
+        }
+        if collision_positions.is_empty() {
+            return;
+        }
+        let game_time = self.game_time();
+        let pending = self
+            .navigating_mobs
+            .collect_recompute_requests_for_blocks(&collision_positions, game_time);
+        for (entity, request) in pending {
+            if let Some(pathfinder) = entity.as_pathfinder_mob() {
+                pathfinder.recompute_path(request);
+            }
         }
     }
 

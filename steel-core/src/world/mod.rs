@@ -409,6 +409,14 @@ pub struct World {
     entity_tracker: EntityTracker,
     /// Runtime IDs for pathfinder mobs currently visible to the active world.
     navigating_mobs: NavigatingMobTracker,
+    /// Block changes whose navigating-mob fixup waits for the enclosing blast.
+    ///
+    /// Populated only while [`Self::deferred_navigating_mob_depth`] is non-zero,
+    /// i.e. inside one explosion, so the normal single-block path stays
+    /// allocation-free.
+    deferred_block_changes: SyncMutex<Vec<(BlockPos, BlockStateId, BlockStateId)>>,
+    /// Nesting depth of `DeferredNavigatingMobUpdates` scopes currently active.
+    deferred_navigating_mob_depth: AtomicI32,
     /// World-shared path-type cache (vanilla `ServerLevel.pathTypesByPosCache`) and reusable
     /// walk node evaluator scratch buffers shared across mob pathfinding calls.
     pathfinding_scratch: SyncMutex<WorldPathfindingScratch>,
@@ -675,6 +683,8 @@ impl World {
                 game_event_listener_count: GameEventListenerCount::shared(),
                 entity_tracker: EntityTracker::new(),
                 navigating_mobs: NavigatingMobTracker::new(),
+                deferred_block_changes: SyncMutex::new(Vec::new()),
+                deferred_navigating_mob_depth: AtomicI32::new(0),
                 pathfinding_scratch: SyncMutex::new(WorldPathfindingScratch::new()),
                 has_path_type_cache_entries: AtomicBool::new(false),
                 weather: SyncMutex::new(weather),

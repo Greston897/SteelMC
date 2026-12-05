@@ -1,6 +1,7 @@
 //! Vanilla server explosion orchestration.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use glam::DVec3;
 use rustc_hash::FxHashMap;
@@ -10,7 +11,9 @@ use steel_utils::random::{Random as _, legacy_random::LegacyRandom};
 
 use crate::entity::damage::DamageSource;
 use crate::entity::{Entity, SharedEntity};
+use crate::server::mspt_profiler::MsptCategory;
 use crate::world::World;
+use crate::world::block_updates::DeferredNavigatingMobUpdates;
 use crate::world::game_event::GameEventContext;
 
 use super::{
@@ -92,13 +95,58 @@ impl<'a> ServerExplosion<'a> {
         );
         // Live randomness is scoped to each blast rather than stored on the world.
         let mut random = LegacyRandom::from_seed(rand::random());
+        let profiler = self.world.mspt_profiler();
+        let world_tag = self.world.profiler_world_tag();
+        let ray_start = profiler.as_ref().map(|_| Instant::now());
         let mut affected = self.calculate_exploded_positions(|| random.next_f32());
+        if let (Some(prof), Some(start)) = (profiler.as_deref(), ray_start) {
+            prof.record_world_span(
+                MsptCategory::World,
+                world_tag,
+                "world.explosion.raycast",
+                start.elapsed(),
+                1,
+                "steel-core/src/world/explosion/server.rs (ServerExplosion::explode)",
+                "Ray traversal + resistance cache; a TNT chain multiplies this by the blast count.",
+            );
+        }
+        let entities_start = profiler.as_ref().map(|_| Instant::now());
         self.hurt_entities();
+        if let (Some(prof), Some(start)) = (profiler.as_deref(), entities_start) {
+            prof.record_world_span(
+                MsptCategory::World,
+                world_tag,
+                "world.explosion.entities",
+                start.elapsed(),
+                1,
+                "steel-core/src/world/explosion/server.rs (ServerExplosion::explode)",
+                "Entity exposure/knockback pass; grows with the entity count in radius.",
+            );
+        }
+        let blocks_start = profiler.as_ref().map(|_| Instant::now());
+        // A blast marks thousands of blocks in one tick. Batching the
+        // navigating-mob fixup keeps that a single pass over the mob map instead
+        // of one pass per destroyed block, which is what made TNT storms spike.
+        let deferred_navigation = DeferredNavigatingMobUpdates::enter(self.world);
         if self.interacts_with_blocks() {
             self.interact_with_blocks(&mut affected, &mut random);
         }
         if self.fire {
             self.create_fire(&affected, &mut random);
+        }
+        // Closing the scope flushes the batched navigating-mob fixup, so it is
+        // measured as part of the block phase where its cost belongs.
+        drop(deferred_navigation);
+        if let (Some(prof), Some(start)) = (profiler.as_deref(), blocks_start) {
+            prof.record_world_span(
+                MsptCategory::World,
+                world_tag,
+                "world.explosion.blocks",
+                start.elapsed(),
+                1,
+                "steel-core/src/world/explosion/server.rs (ServerExplosion::explode)",
+                "Block loot, removal and the batched navigating-mob flush.",
+            );
         }
         affected.len()
     }

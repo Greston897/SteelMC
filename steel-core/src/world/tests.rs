@@ -19,6 +19,7 @@ use crate::player::ResetReason;
 use crate::test_support::{
     TestPlayerBuilder, fresh_test_world, insert_ready_full_chunk, test_world,
 };
+use crate::world::block_updates::DeferredNavigatingMobUpdates;
 
 const FIRST_HALF: BlockLocalAabb = BlockLocalAabb::new(0.0, 0.0, 0.0, 0.5, 1.0, 1.0);
 const SECOND_HALF: BlockLocalAabb = BlockLocalAabb::new(0.5, 0.0, 0.0, 1.0, 1.0, 1.0);
@@ -922,4 +923,103 @@ fn runtime_freezing_checks_temperature_water_edges_and_block_light_without_rain(
         world.get_block_state(pos).get_block(),
         &vanilla_blocks::WATER
     );
+}
+
+/// An explosion marks thousands of blocks in one tick. The batch scope must keep
+/// the navigating-mob work out of the per-block path and flush it exactly once,
+/// otherwise a TNT chain keeps walking the mob map for every destroyed block.
+#[test]
+fn explosion_batches_navigating_mob_updates_into_one_flush() {
+    init_vanilla_registry();
+    init_behaviors();
+    let world_fixture = fresh_test_world("explosion_batches_navigation");
+    let world = &world_fixture.world;
+    insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+    // The batch only engages while something in the world is pathing.
+    let pig = navigating_test_pig();
+    world.navigating_mobs.track(&pig);
+
+    let stone = vanilla_blocks::STONE.default_state();
+    let first = BlockPos::new(8, 65, 8);
+    let second = BlockPos::new(9, 65, 8);
+    assert!(world.set_block(first, stone, UpdateFlags::UPDATE_ALL));
+    assert!(world.set_block(second, stone, UpdateFlags::UPDATE_ALL));
+    assert!(
+        world.deferred_block_changes.lock().is_empty(),
+        "the single-block path must not queue anything"
+    );
+
+    {
+        let _scope = DeferredNavigatingMobUpdates::enter(world);
+        assert!(world.set_block(
+            first,
+            vanilla_blocks::AIR.default_state(),
+            UpdateFlags::UPDATE_ALL
+        ));
+        assert!(world.set_block(
+            second,
+            vanilla_blocks::AIR.default_state(),
+            UpdateFlags::UPDATE_ALL
+        ));
+        assert_eq!(
+            world.deferred_block_changes.lock().len(),
+            2,
+            "both removals wait for the batch"
+        );
+    }
+
+    assert_eq!(
+        world.deferred_navigating_mob_depth.load(Ordering::Acquire),
+        0
+    );
+    assert!(
+        world.deferred_block_changes.lock().is_empty(),
+        "dropping the outer scope flushes the batch"
+    );
+}
+
+/// A creeper ignited by another blast enters a nested scope; the inner drop must
+/// not flush a partial batch and leave the outer one to finish the job.
+#[test]
+fn nested_explosion_scopes_flush_only_at_the_outermost_drop() {
+    init_vanilla_registry();
+    init_behaviors();
+    let world_fixture = fresh_test_world("nested_explosion_scope");
+    let world = &world_fixture.world;
+    insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+    let pig = navigating_test_pig();
+    world.navigating_mobs.track(&pig);
+    let pos = BlockPos::new(8, 65, 8);
+
+    let outer = DeferredNavigatingMobUpdates::enter(world);
+    {
+        let _inner = DeferredNavigatingMobUpdates::enter(world);
+        assert!(world.set_block(
+            pos,
+            vanilla_blocks::STONE.default_state(),
+            UpdateFlags::UPDATE_ALL
+        ));
+    }
+    assert_eq!(
+        world.deferred_navigating_mob_depth.load(Ordering::Acquire),
+        1
+    );
+    assert_eq!(
+        world.deferred_block_changes.lock().len(),
+        1,
+        "the inner scope must leave the batch alone"
+    );
+
+    drop(outer);
+    assert!(world.deferred_block_changes.lock().is_empty());
+}
+
+/// A registered pathfinder mob so the navigating-mob batch has work to defer.
+fn navigating_test_pig() -> SharedEntity {
+    Arc::new(PigEntity::new(
+        &vanilla_entities::PIG,
+        next_entity_id(),
+        DVec3::ZERO,
+        Weak::new(),
+    ))
 }
