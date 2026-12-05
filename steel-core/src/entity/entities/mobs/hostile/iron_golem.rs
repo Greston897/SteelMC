@@ -419,10 +419,7 @@ mod tests {
         *golem.offer_flower_tick.lock() = super::OFFER_HOLDING_FLOWER_TICKS;
         golem.set_offering_flower(true);
         assert!(golem.is_offering_flower());
-        assert_eq!(
-            golem.offer_flower_tick(),
-            super::OFFER_HOLDING_FLOWER_TICKS
-        );
+        assert_eq!(golem.offer_flower_tick(), super::OFFER_HOLDING_FLOWER_TICKS);
 
         // One tick before the end the golem is still holding the poppy.
         for _ in 0..super::OFFER_HOLDING_FLOWER_TICKS - 1 {

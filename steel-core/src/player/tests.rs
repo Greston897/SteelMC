@@ -2619,7 +2619,10 @@ fn a_shield_does_not_block_before_its_raise_delay_elapses() {
 
     // Vanilla `Math.round(0.25 * 20.0)` is a 5-tick raise delay.
     let delay = (shield_raise_delay_seconds() * 20.0).round() as i32;
-    assert_eq!(delay, 5, "the vanilla shield raises in a quarter of a second");
+    assert_eq!(
+        delay, 5,
+        "the vanilla shield raises in a quarter of a second"
+    );
 
     // Inside the delay the shield must not reduce anything.
     for raised in 0..delay {

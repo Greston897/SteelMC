@@ -1,8 +1,8 @@
 use steel_math::{DEGREE_90, trig};
+use steel_registry::data_components::components::BlocksAttacks;
 use steel_registry::data_components::vanilla_components::{
     BLOCKS_ATTACKS, DEATH_PROTECTION, USE_EFFECTS, WEAPON,
 };
-use steel_registry::data_components::components::BlocksAttacks;
 use steel_registry::item_stack::ItemStack;
 use steel_registry::stat::vanilla_stat_types;
 use steel_registry::vanilla_criteria_triggers;
@@ -1289,7 +1289,10 @@ pub trait LivingEntity: Entity {
             return;
         };
         let infinite = player.has_infinite_materials();
-        player.inventory.lock().hurt_item_in_hand(hand, amount, infinite);
+        player
+            .inventory
+            .lock()
+            .hurt_item_in_hand(hand, amount, infinite);
     }
 
     /// Uses a held death-protection item to survive lethal damage. Returns whether one was used.

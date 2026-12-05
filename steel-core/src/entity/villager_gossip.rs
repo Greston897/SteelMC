@@ -238,14 +238,20 @@ impl GossipStore {
 /// Vanilla computes `-floor(reputation × priceMultiplier)` and adds it to the
 /// offer's `specialPriceDiff`. A negative reputation yields a negative
 /// discount, i.e. a surcharge.
+///
+/// The product stays in `f32` on purpose: vanilla's expression is
+/// `Mth.floor(reputation * priceMultiplier)` with a `float` reputation, so
+/// `-100 × 0.05f32` is exactly `-5.0` and the surcharge is 5. Widening to
+/// `f64` first would expose the `0.05f32` rounding (`0.050000000745…`) and
+/// return 6.
 #[must_use]
 pub fn reputation_discount(reputation: i32, price_multiplier: f32) -> i32 {
     if reputation == 0 {
         return 0;
     }
-    // `-floor(rep × mult)`; `floor` keeps the sign, so a negative reputation
-    // floors toward −∞ exactly like vanilla's `Mth.floor`.
-    -((f64::from(reputation) * f64::from(price_multiplier)).floor() as i32)
+    // `-floor(rep × mult)` in vanilla's `float` domain; `floor` keeps the sign,
+    // so a negative reputation floors toward −∞ exactly like `Mth.floor`.
+    -((reputation as f32 * price_multiplier).floor() as i32)
 }
 
 #[cfg(test)]
@@ -366,10 +372,7 @@ mod tests {
     #[test]
     fn unknown_gossip_names_and_missing_targets_are_skipped() {
         let mut unknown = NbtCompound::new();
-        unknown.insert(
-            "Target",
-            NbtTag::IntArray(player().to_int_array().to_vec()),
-        );
+        unknown.insert("Target", NbtTag::IntArray(player().to_int_array().to_vec()));
         unknown.insert("Type", NbtTag::String("not_a_gossip".into()));
         unknown.insert("Value", 4);
 

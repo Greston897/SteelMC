@@ -20,9 +20,9 @@
 use std::sync::{Arc, Weak};
 
 use glam::DVec3;
+use steel_registry::item_stack::ItemStack;
 use steel_registry::vanilla_damage_type_tags;
 use steel_registry::vanilla_damage_types;
-use steel_registry::item_stack::ItemStack;
 use steel_registry::{init_vanilla_registry, vanilla_entities, vanilla_items};
 
 use crate::entity::LivingEntity;
@@ -244,14 +244,10 @@ fn piglin_neutrality_and_zombification_are_wired() {
 
     // Vanilla `PiglinAi.isWearingSafeArmor`: helmet, chestplate and leggings.
     assert!(!PiglinEntity::is_wearing_safe_armor(&player));
-    player
-        .living_base()
-        .equipment()
-        .lock()
-        .set(
-            EquipmentSlot::Head,
-            ItemStack::new(&vanilla_items::GOLDEN_HELMET),
-        );
+    player.living_base().equipment().lock().set(
+        EquipmentSlot::Head,
+        ItemStack::new(&vanilla_items::GOLDEN_HELMET),
+    );
     assert!(PiglinEntity::is_wearing_safe_armor(&player));
 
     // Vanilla `Piglin.ZOMBIFICATION_DELAY` is 15 s; `AngerLevel.ANGRY` 20 s.

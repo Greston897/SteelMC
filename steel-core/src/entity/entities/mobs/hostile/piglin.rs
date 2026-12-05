@@ -30,9 +30,9 @@ use simdnbt::owned::NbtCompound;
 use steel_macros::entity_behavior;
 use steel_protocol::packets::game::SoundSource;
 use steel_registry::entity_type::{EntityDimensions, EntityTypeRef};
+use steel_registry::items::ItemRef;
 use steel_registry::loot_table::LootContext;
 use steel_registry::sound_event::SoundEventRef;
-use steel_registry::items::ItemRef;
 use steel_registry::vanilla_entity_data::PiglinEntityData;
 use steel_registry::{
     sound_events, vanilla_attributes, vanilla_dimension_types, vanilla_entities, vanilla_items,
@@ -590,14 +590,10 @@ mod tests {
 
         assert_eq!(PIGLIN_ANGER_TICKS, 400);
         // Vanilla `PiglinAi.isWearingSafeArmor` reads the *player's* armour.
-        player
-            .living_base()
-            .equipment()
-            .lock()
-            .set(
-                EquipmentSlot::Head,
-                ItemStack::new(&vanilla_items::GOLDEN_HELMET),
-            );
+        player.living_base().equipment().lock().set(
+            EquipmentSlot::Head,
+            ItemStack::new(&vanilla_items::GOLDEN_HELMET),
+        );
         assert!(piglin.is_neutral_to(&player));
 
         piglin.anger_at(uuid);
@@ -657,17 +653,17 @@ mod tests {
                 "{} must pacify a piglin",
                 armor.key
             );
-            player.living_base().equipment().lock().set(slot, ItemStack::empty());
+            player
+                .living_base()
+                .equipment()
+                .lock()
+                .set(slot, ItemStack::empty());
         }
 
-        player
-            .living_base()
-            .equipment()
-            .lock()
-            .set(
-                EquipmentSlot::Feet,
-                ItemStack::new(&vanilla_items::GOLDEN_BOOTS),
-            );
+        player.living_base().equipment().lock().set(
+            EquipmentSlot::Feet,
+            ItemStack::new(&vanilla_items::GOLDEN_BOOTS),
+        );
         assert!(
             !piglin.is_neutral_to(&player),
             "vanilla explicitly excludes boots from piglin_safe_armor"
