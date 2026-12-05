@@ -1,6 +1,6 @@
 # Vanilla coverage inventory (MC 26.3)
 
-Сгенерировано из `steel-core/src/behavior/coverage_inventory_tests.rs` на коммите `b6014c21883d944469ac8ca6ac5a221497baaeed` скриптом `.ci/coverage_inventory.py`.
+Сгенерировано из `steel-core/src/behavior/coverage_inventory_tests.rs` на коммите `681992c12ac10802da48d5ddcbf4e4aa49bb75aa` скриптом `.ci/coverage_inventory.py`.
 
 Таблица — это **ledger, собранный по коду**, а не по шапкам файлов. Статусы проверяются тестами `ledger_rows_are_complete`, `ledger_statuses_are_complete` и `ledger_locations_exist_on_disk`: пустая ячейка или переименованный файл ломают сборку. «есть» значит «есть живой путь в коде и тест в этом крейте», «частично» — часть ванильного поведения отсутствует (что именно — в примечании), «нет» — пути в коде нет вообще.
 
@@ -8,10 +8,10 @@
 
 | Статус | Механик |
 |---|---:|
-| есть | 28 |
+| есть | 34 |
 | частично | 3 |
-| нет | 6 |
-| **всего** | **37** |
+| нет | 1 |
+| **всего** | **38** |
 
 ## Механики
 
@@ -31,9 +31,9 @@
 | Piglin bartering | частично | `entity/entities/mobs/hostile/piglin.rs` | bartering rolls the loot table; picking a bartered item up from the ground is missing |
 | Skeleton bow cadence | есть | `entity/entities/mobs/hostile/skeleton.rs` | the skeleton holds a bow and fires one arrow per 20 ticks; no bow, no shot |
 | Warden sonic boom charge | есть | `entity/entities/mobs/hostile/warden.rs` | 35-tick charge before the boom, reset when the target closes to melee range |
-| Iron golem offering a flower | нет | `entity/entities/mobs/hostile/iron_golem.rs` | no OfferFlowerGoal: golems never pick up a poppy, hold it, or take it back when hit |
-| Villager gossip and reputation | нет | `entity/entities/mobs/passive/villager.rs` | no gossip store, so trades never get a reputation discount |
-| Piglin neutrality | нет | `entity/entities/mobs/hostile/piglin.rs` | gold armour never pacifies a piglin and piglins never zombify |
+| Iron golem offering a flower | есть | `entity/entities/mobs/hostile/iron_golem.rs` | a poppy sets the synced flag for 400 ticks; a hit drops the flower |
+| Villager gossip and reputation | есть | `entity/villager_gossip.rs` | hits file MINOR_NEGATIVE, murders file MAJOR_NEGATIVE with witnesses, trades file Trading, and the reputation lowers the offer prices |
+| Piglin neutrality | есть | `entity/entities/mobs/hostile/piglin.rs` | golden helmet/chestplate/leggings pacify; 300 ticks outside the Nether zombify |
 | Bed pair removal | есть | `behavior/blocks/building/bed_block.rs` | breaking one half breaks the other through update_shape |
 | Wall connections and posts | есть | `behavior/blocks/building/wall_block.rs` | tag, sturdy-face, bars, panes and closed-gate connections; post rule matches vanilla |
 | Iron bars connections | есть | `behavior/blocks/building/bar_block.rs` | bars, walls, glass panes and sturdy faces; never pathfindable |
@@ -42,7 +42,7 @@
 | Sign editing | есть | `behavior/blocks/decoration/sign_block.rs` | front/back slots, waxing, colour and glow; server-side text filtering is missing |
 | Beacon beam | есть | `block_entity/entities/beacon.rs` | beam renders and the effect tiers follow the pyramid |
 | Brewing stand fuel | есть | `block_entity/entities/brewing_stand.rs` | 20 operations per blaze powder, ceil(400 / speed) ticks per operation |
-| Sculk catalyst spender | нет | `block_entity/entities/sculk_catalyst.rs` | no game-event spender, so a shrieker never consumes the catalyst charge it should |
+| Sculk catalyst spender | есть | `block_entity/entities/sculk_catalyst.rs` | ENTITY_DIE listener blooms the catalyst and converts sculk_replaceable blocks |
 | Beehive environment attributes | частично | `block_entity/entities/beehive.rs` | bees leave and enter, but part of the ambient attributes are not modelled |
 | Bow draw and release | есть | `behavior/items/bow.rs` | use starts the 72000-tick draw, release applies the vanilla power curve |
 | Armour protection values | есть | `player/tests.rs` | every vanilla set reaches the player's armour attribute; leather 7 through netherite 20 |
@@ -50,7 +50,8 @@
 | Hanging signs | есть | `behavior/items/hanging_sign_item.rs` | ceiling and wall variants, wall attachment on the same axis only |
 | Armour stand item components | есть | `behavior/items/armor_stand.rs` | custom name, custom data and entity data applied after the default pose |
 | Loot give | есть | `command/builtins/loot.rs` | give <targets> loot <table> [count] |
-| Loot mine, spawn, insert, replace | нет | `command/builtins/loot.rs` | only the give form is registered; the other sources need contexts Steel does not model |
+| Loot give, spawn, insert and mine | есть | `command/builtins/loot.rs` | all four destinations, with insert failing on a container-less block |
+| Axe shield disable | есть | `entity/living_entity.rs` | minecraft:weapon.disable_blocking_for_seconds holds the victim's shield down |
 | Scoreboard commands | частично | `command/builtins/scoreboard.rs` | objectives and players work, part of the vanilla command tree is absent |
 | Registry tag reload | нет | `command/builtins/datapack.rs` | tags are baked at build time and never reloaded at runtime |
 | dragon_immune block tag | есть | `entity/entities/mobs/bosses/ender_dragon/mod.rs` | hardcoded list pinned against 26_3_synced_tags.json |
