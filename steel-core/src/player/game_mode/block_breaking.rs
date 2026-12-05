@@ -722,6 +722,7 @@ mod tests {
     use steel_utils::types::{GameType, InteractionHand};
 
     use crate::behavior::init_behaviors;
+    use crate::entity::Entity as _;
     use crate::player::Player;
     use crate::test_support::{
         TestPlayerBuilder, TestWorld, fresh_test_world, insert_ready_full_chunk,
