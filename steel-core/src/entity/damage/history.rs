@@ -140,13 +140,19 @@ impl DamageHistory {
                         expiry.pop_front();
                         continue;
                     };
-                    if record.clock.ticks() < expires {
+                    // A newer hit rewrote the record's timestamp and queued a
+                    // later expiry; this entry is the leftover of the old hit.
+                    if record.timestamp.wrapping_add(MAX_DAMAGE_SOURCE_AGE_TICKS) != expires {
+                        expiry.pop_front();
+                        continue;
+                    }
+                    // The record is still readable on its expiry tick, so the
+                    // entry has to stay queued until the tick after.
+                    if record.clock.ticks() <= expires {
                         break;
                     }
                     expiry.pop_front();
-                    if record.is_expired()
-                        && let Some(record) = records.remove(&victim)
-                    {
+                    if let Some(record) = records.remove(&victim) {
                         expired.push(record);
                     }
                 }
