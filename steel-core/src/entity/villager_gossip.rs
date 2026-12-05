@@ -108,7 +108,7 @@ pub struct GossipEntry {
 }
 
 /// The per-player gossip store a villager keeps.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GossipStore {
     entries: BTreeMap<Uuid, Vec<GossipEntry>>,
 }
