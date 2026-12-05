@@ -371,7 +371,7 @@ struct PackResources {
     functions: BTreeMap<Identifier, Vec<String>>,
     macros: BTreeMap<Identifier, MacroDef>,
     tags: BTreeMap<Identifier, PackTag>,
-    registry_tags: BTreeMap<Identifier, PackTag>,
+    registry_tags: BTreeMap<Identifier, Vec<TagLayer>>,
     overlays: Vec<OverlayDef>,
     filter: Option<FilterDef>,
 }
