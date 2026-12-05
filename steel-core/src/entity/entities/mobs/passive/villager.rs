@@ -485,7 +485,7 @@ mod tests {
     use crate::entity::villager_gossip::{GossipStore, GossipType};
     use crate::entity::{Entity, EntityBaseLoad};
 
-    fn villager(id: i32) -> VillagerEntity {
+    fn new_villager(id: i32) -> VillagerEntity {
         VillagerEntity::new(&vanilla_entities::VILLAGER, id, DVec3::ZERO, Weak::new())
     }
 
@@ -495,7 +495,7 @@ mod tests {
     fn gossip_survives_a_save_and_load_round_trip() {
         init_vanilla_registry();
         let player = Uuid::from_u128(0x1234);
-        let villager = villager(1);
+        let villager = new_villager(1);
         villager
             .gossips()
             .lock()
@@ -505,7 +505,7 @@ mod tests {
         villager.save_additional(&mut nbt);
         assert!(nbt.list("Gossips").is_some(), "gossip must be persisted");
 
-        let loaded = villager(2);
+        let loaded = new_villager(2);
         let mut bytes = Vec::new();
         nbt.write(&mut bytes);
         let borrowed =
@@ -520,12 +520,12 @@ mod tests {
     #[test]
     fn a_fresh_villager_saves_no_gossip_and_loads_an_empty_store() {
         init_vanilla_registry();
-        let villager = villager(3);
+        let villager = new_villager(3);
         let mut nbt = NbtCompound::new();
         villager.save_additional(&mut nbt);
         assert!(nbt.list("Gossips").is_none());
 
-        let loaded = villager(4);
+        let loaded = new_villager(4);
         let mut bytes = Vec::new();
         nbt.write(&mut bytes);
         let borrowed =

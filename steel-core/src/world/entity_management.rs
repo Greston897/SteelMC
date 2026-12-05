@@ -67,6 +67,7 @@ impl NavigatingMobTracker {
     pub(super) fn ids(&self) -> Vec<i32> {
         self.mobs.lock().keys().copied().collect()
     }
+
     /// Collects recompute requests for a whole batch of changed blocks in one
     /// pass over the navigating mobs.
     ///
@@ -123,7 +124,6 @@ impl NavigatingMobTracker {
         self.count.store(mobs.len(), Ordering::Release);
         requests
     }
-
 
     pub(super) fn collect_recompute_requests(
         &self,

@@ -2606,7 +2606,7 @@ fn a_shield_does_not_block_before_its_raise_delay_elapses() {
     let player_entity: SharedEntity = Arc::<Player>::clone(&player);
 
     // The shield faces north; the attacker stands in front of it.
-    player.set_rotation(0.0, 0.0);
+    Entity::set_rotation(player.as_ref(), (0.0, 0.0));
     player.inventory.lock().set_item_in_hand(
         InteractionHand::MainHand,
         ItemStack::new(&vanilla_items::SHIELD),
@@ -2622,11 +2622,11 @@ fn a_shield_does_not_block_before_its_raise_delay_elapses() {
     assert_eq!(delay, 5, "the vanilla shield raises in a quarter of a second");
 
     // Inside the delay the shield must not reduce anything.
-    for _ in 0..delay - 1 {
+    for raised in 0..delay {
         assert!(
             (LivingEntity::block_using_item(&*player, world, &source, 10.0) - 10.0).abs()
                 < f32::EPSILON,
-            "a shield still being raised must not block"
+            "a shield raised for {raised} ticks must not block yet"
         );
         player.tick_active_item_use(&player_entity);
     }

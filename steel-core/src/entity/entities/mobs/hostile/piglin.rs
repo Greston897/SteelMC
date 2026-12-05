@@ -31,8 +31,8 @@ use steel_protocol::packets::game::SoundSource;
 use steel_registry::entity_type::{EntityDimensions, EntityTypeRef};
 use steel_registry::loot_table::LootContext;
 use steel_registry::sound_event::SoundEventRef;
-use steel_registry::vanilla_entity_data::PiglinEntityData;
 use steel_registry::items::ItemRef;
+use steel_registry::vanilla_entity_data::PiglinEntityData;
 use steel_registry::{
     sound_events, vanilla_attributes, vanilla_dimension_types, vanilla_entities, vanilla_items,
     vanilla_loot_tables,
@@ -49,7 +49,7 @@ use crate::entity::ai::goal::{
     FloatGoal, HurtByTargetGoal, LookAtPlayerGoal, MeleeAttackGoal, NearestAttackableTargetGoal,
     RandomLookAroundGoal, WaterAvoidingRandomStrollGoal,
 };
-use crate::entity::conversion::{AfterConversion, ConversionParams};
+use crate::entity::conversion::ConversionParams;
 use crate::entity::damage::DamageSource;
 use crate::entity::{
     DefaultEntityPush, Entity, EntityBase, EntityBaseLoad, EntityMovementEmission, EntityPose,
@@ -280,7 +280,7 @@ impl PiglinEntity {
     /// entry, so the three pieces are compared directly.
     #[must_use]
     pub fn is_wearing_safe_armor(player: &Player) -> bool {
-        const SAFE_ARMOR: [ItemRef; 3] = [
+        let safe_armor: [ItemRef; 3] = [
             &vanilla_items::GOLDEN_HELMET,
             &vanilla_items::GOLDEN_CHESTPLATE,
             &vanilla_items::GOLDEN_LEGGINGS,
@@ -294,7 +294,7 @@ impl PiglinEntity {
         .iter()
         .any(|slot| {
             let stack = equipment.get_ref(*slot);
-            !stack.is_empty() && SAFE_ARMOR.iter().any(|armor| stack.is(armor))
+            !stack.is_empty() && safe_armor.iter().any(|armor| stack.is(armor))
         })
     }
 
@@ -354,9 +354,8 @@ impl PiglinEntity {
         drop(ticks);
 
         // Vanilla `Piglin.customServerAiStep`: keep the equipment, drop the loot.
-        let after: AfterConversion<'_> = &|_zombified| {};
         let params = ConversionParams::single(true, true);
-        let _ = self.convert_to(&vanilla_entities::ZOMBIFIED_PIGLIN, params, Some(after));
+        let _ = self.convert_to(&vanilla_entities::ZOMBIFIED_PIGLIN, params, None);
     }
 }
 
@@ -570,10 +569,9 @@ mod tests {
         BARTER_DURATION_TICKS, PIGLIN_ANGER_TICKS, PIGLIN_ZOMBIFICATION_TICKS, PiglinEntity,
     };
     use crate::behavior::InteractionResult;
-    use crate::entity::conversion::{AfterConversion, ConversionParams, convert_to};
     use crate::entity::damage::DamageSource;
     use crate::entity::{Entity, LivingEntity, Mob};
-    use crate::inventory::equipment::{EntityEquipment, EquipmentSlot};
+    use crate::inventory::equipment::EquipmentSlot;
     use crate::test_support::{TestPlayerBuilder, fresh_test_world};
 
     fn stack_of(item: ItemRef, count: i32) -> ItemStack {
@@ -594,7 +592,10 @@ mod tests {
             .living_base()
             .equipment()
             .lock()
-            .set(EquipmentSlot::Head, ItemStack::new(&vanilla_items::GOLDEN_HELMET));
+            .set(
+                EquipmentSlot::Head,
+                ItemStack::new(&vanilla_items::GOLDEN_HELMET),
+            );
         assert!(piglin.is_neutral_to(&player));
 
         piglin.anger_at(uuid);
@@ -654,11 +655,7 @@ mod tests {
                 "{} must pacify a piglin",
                 armor.key
             );
-            player
-                .living_base()
-                .equipment()
-                .lock()
-                .set(slot, ItemStack::empty());
+            player.living_base().equipment().lock().set(slot, ItemStack::empty());
         }
 
         player

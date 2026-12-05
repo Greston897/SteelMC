@@ -358,7 +358,11 @@ impl World {
             {
                 self.defer_navigating_mob_update(pos, old_state, block_state);
             } else {
-                self.update_navigating_mobs_after_block_collision_change(pos, old_state, block_state);
+                self.update_navigating_mobs_after_block_collision_change(
+                    pos,
+                    old_state,
+                    block_state,
+                );
             }
         }
 

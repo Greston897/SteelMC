@@ -316,13 +316,10 @@ impl LivingEntity for IronGolemEntity {
         Some(&sound_events::ENTITY_IRON_GOLEM_DEATH)
     }
 
-    fn server_ai_step(&self, entity: &SharedEntity) {
-        Mob::mob_server_ai_step(self, entity);
-    }
-
     /// Vanilla `IronGolem.customServerAiStep` ticks the poppy offer timer.
-    fn custom_server_ai_step(&self) {
+    fn server_ai_step(&self, entity: &SharedEntity) {
         self.tick_offer_flower();
+        Mob::mob_server_ai_step(self, entity);
     }
 
     fn ai_step(&self, entity: &SharedEntity) -> Option<MoveResult> {

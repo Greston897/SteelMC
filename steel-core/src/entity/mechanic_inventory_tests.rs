@@ -238,7 +238,7 @@ fn piglin_neutrality_and_zombification_are_wired() {
 
     init_vanilla_registry();
     let fixture = fresh_test_world("piglin_neutrality_inventory");
-    let player = TestPlayerBuilder::new(Arc::clone(&fixture.world), "Armoured", 1).build();
+    let player = TestPlayerBuilder::new(Arc::clone(&fixture.world), "Armored", 1).build();
 
     // Vanilla `PiglinAi.isWearingSafeArmor`: helmet, chestplate and leggings.
     assert!(!PiglinEntity::is_wearing_safe_armor(&player));
@@ -246,7 +246,10 @@ fn piglin_neutrality_and_zombification_are_wired() {
         .living_base()
         .equipment()
         .lock()
-        .set(EquipmentSlot::Head, ItemStack::new(&vanilla_items::GOLDEN_HELMET));
+        .set(
+            EquipmentSlot::Head,
+            ItemStack::new(&vanilla_items::GOLDEN_HELMET),
+        );
     assert!(PiglinEntity::is_wearing_safe_armor(&player));
 
     // Vanilla `Piglin.ZOMBIFICATION_DELAY` is 15 s; `AngerLevel.ANGRY` 20 s.

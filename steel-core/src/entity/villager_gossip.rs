@@ -23,6 +23,7 @@ use std::collections::BTreeMap;
 
 use simdnbt::borrow::NbtCompound as BorrowedNbtCompoundView;
 use simdnbt::owned::{NbtCompound, NbtList, NbtTag};
+use steel_utils::UuidExt as _;
 use steel_utils::nbt::NbtValueInput as _;
 use uuid::Uuid;
 
@@ -88,7 +89,7 @@ impl GossipType {
 
     /// Stored values only grow in magnitude, so a positive type takes the larger
     /// value and a negative type the smaller one.
-    const fn saturate(self, current: i32, added: i32) -> i32 {
+    fn saturate(self, current: i32, added: i32) -> i32 {
         let next = current.saturating_add(added);
         if self.max_value() >= 0 {
             next.min(self.max_value())
@@ -250,6 +251,7 @@ mod tests {
 
     use simdnbt::borrow::read_compound;
     use simdnbt::owned::{NbtCompound, NbtList, NbtTag};
+    use steel_utils::UuidExt as _;
 
     use super::{GossipStore, GossipType, reputation_discount};
 
