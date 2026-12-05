@@ -1292,12 +1292,15 @@ fn smart_activation_wakes_entities_predictively_on_player_movement() {
         }
     });
 
-    // The cow wanders while its spawn immunity runs, and a cow that is
-    // mid-step or mid-fall is deliberately immune to sleeping (`entity_tick_decision`
-    // returns `Full` for `!on_ground` and for a mob impulse). Pin it standing
-    // still so the assertion measures the activation rule, not the walk cycle.
+    // Three live-state immunities in `entity_tick_decision` would otherwise make
+    // this assertion depend on the cow's own walk cycle instead of the
+    // activation rule: `!on_ground`, a mob impulse, and `tick_count < 20`
+    // (vanilla's spawn immunity). A sleeping entity advances its own tick count
+    // only on the rare housekeeping ticks, so a freshly spawned distant cow can
+    // stay "newborn" for hundreds of world ticks. Pin the state instead.
     cow.base().set_velocity(DVec3::ZERO);
     cow.base().set_on_ground(true);
+    cow.base().set_tick_count(255);
 
     // Stationary player: distant cow should sleep on most ticks (19 out of 20).
     let still_snap = world.activation_snapshot();
