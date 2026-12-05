@@ -337,7 +337,7 @@ mod tests {
     fn bedrock_stays_unbreakable() {
         init_vanilla_registry();
 
-        let bedrock = vanilla_blocks::BEDROCK;
+        let bedrock = &vanilla_blocks::BEDROCK;
         assert!(
             bedrock.config.destroy_time < 0.0,
             "bedrock must keep a negative destroy time, got {}",
