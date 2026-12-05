@@ -713,7 +713,6 @@ fn drop_block_loot(
 mod tests {
     use std::sync::Arc;
 
-    use steel_registry::blocks::block_state_ext::BlockStateExt;
     use steel_registry::items::ItemRef;
     use steel_registry::{
         init_vanilla_registry, item_stack::ItemStack, vanilla_blocks, vanilla_items,
