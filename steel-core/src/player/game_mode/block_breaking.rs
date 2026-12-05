@@ -708,3 +708,159 @@ fn drop_block_loot(
         .get_behavior(state.get_block())
         .spawn_after_break(state, world, pos, tool, true);
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use steel_registry::blocks::block_state_ext::BlockStateExt;
+    use steel_registry::items::ItemRef;
+    use steel_registry::{
+        init_vanilla_registry, item_stack::ItemStack, vanilla_blocks, vanilla_items,
+    };
+    use steel_utils::ChunkPos;
+    use steel_utils::types::{GameType, InteractionHand};
+
+    use crate::behavior::init_behaviors;
+    use crate::player::Player;
+    use crate::test_support::{
+        TestPlayerBuilder, TestWorld, fresh_test_world, insert_ready_full_chunk,
+    };
+
+    use super::{get_destroy_progress, requires_correct_tool};
+
+    /// A survival player standing at `pos` holding `tool`, with the block already
+    /// placed. The world is kept alive by the returned fixture.
+    fn breaking_fixture(name: &'static str) -> (TestWorld, Arc<Player>) {
+        init_vanilla_registry();
+        init_behaviors();
+        let world_fixture = fresh_test_world(name);
+        let world = &world_fixture.world;
+        insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+        let player = TestPlayerBuilder::new(Arc::clone(world), "Breaker", 1).build();
+        player.set_game_mode(GameType::Survival);
+        // Vanilla divides the speed by five while the player is airborne, so a
+        // grounded player is the ordinary case these numbers describe.
+        player.base().set_on_ground(true);
+        (world_fixture, player)
+    }
+
+    fn hold(player: &Arc<Player>, item: ItemRef) {
+        player
+            .inventory
+            .lock()
+            .set_item_in_hand(InteractionHand::MainHand, ItemStack::new(item));
+    }
+
+    /// Vanilla breaks stone in 0.4 s (8 ticks) with an iron pickaxe: hardness
+    /// 1.5 and speed 6.0 give `6.0 / 1.5 / 30.0`.
+    #[test]
+    fn iron_pickaxe_breaks_stone_at_the_vanilla_rate() {
+        let (_world, player) = breaking_fixture("steel_break_pickaxe");
+        hold(&player, &vanilla_items::IRON_PICKAXE);
+
+        let state = vanilla_blocks::STONE.default_state();
+        let progress = get_destroy_progress(&player, state);
+        assert!(
+            (progress - 6.0 / 1.5 / 30.0).abs() < 1e-6,
+            "expected vanilla 0.1333 progress per tick, got {progress}"
+        );
+        assert!(requires_correct_tool(state));
+    }
+
+    /// Bare hands on stone must use the slow 100 divisor: speed 1.0.
+    #[test]
+    fn empty_hand_breaks_stone_at_hand_speed() {
+        let (_world, player) = breaking_fixture("steel_break_hand");
+
+        let state = vanilla_blocks::STONE.default_state();
+        let progress = get_destroy_progress(&player, state);
+        assert!(
+            (progress - 1.0 / 1.5 / 100.0).abs() < 1e-6,
+            "empty hand on stone should be 1/1.5/100, got {progress}"
+        );
+    }
+
+    /// Dirt does not require the right tool, so a shovel keeps the 30 divisor and
+    /// bare hands still use it.
+    #[test]
+    fn blocks_without_a_tool_requirement_keep_the_fast_divisor() {
+        let (_world, player) = breaking_fixture("steel_break_dirt");
+        let state = vanilla_blocks::DIRT.default_state();
+        assert!(!requires_correct_tool(state));
+
+        let progress = get_destroy_progress(&player, state);
+        assert!(
+            (progress - 1.0 / 0.5 / 30.0).abs() < 1e-6,
+            "bare hands on dirt should be 1/0.5/30, got {progress}"
+        );
+
+        hold(&player, &vanilla_items::IRON_SHOVEL);
+        let progress = get_destroy_progress(&player, state);
+        assert!(
+            (progress - 6.0 / 0.5 / 30.0).abs() < 1e-6,
+            "a shovel on dirt should be 6/0.5/30, got {progress}"
+        );
+    }
+
+    /// Obsidian needs a diamond pickaxe; a wooden one is fast-but-wrong.
+    #[test]
+    fn wrong_tier_tool_pays_the_wrong_tool_penalty() {
+        let (_world, player) = breaking_fixture("steel_break_obsidian");
+        let state = vanilla_blocks::OBSIDIAN.default_state();
+
+        hold(&player, &vanilla_items::WOODEN_PICKAXE);
+        let wooden = get_destroy_progress(&player, state);
+
+        hold(&player, &vanilla_items::DIAMOND_PICKAXE);
+        let diamond = get_destroy_progress(&player, state);
+
+        assert!(
+            diamond > wooden * 5.0,
+            "diamond ({diamond}) must out-mine the wooden pickaxe ({wooden}) on obsidian"
+        );
+        assert!(
+            (diamond - 8.0 / 50.0 / 30.0).abs() < 1e-6,
+            "diamond pickaxe on obsidian should be 8/50/30, got {diamond}"
+        );
+    }
+
+    /// Bedrock and other `destroy_time < 0` blocks never accumulate progress.
+    #[test]
+    fn unbreakable_blocks_never_progress() {
+        let (_world, player) = breaking_fixture("steel_break_bedrock");
+        hold(&player, &vanilla_items::DIAMOND_PICKAXE);
+
+        assert_eq!(
+            get_destroy_progress(&player, vanilla_blocks::BEDROCK.default_state()).to_bits(),
+            0.0_f32.to_bits()
+        );
+    }
+
+    /// Creative mode breaks anything with a single tick of progress, even
+    /// unbreakable blocks.
+    #[test]
+    fn creative_mode_breaks_in_one_tick() {
+        let (_world, player) = breaking_fixture("steel_break_creative");
+        player.set_game_mode(GameType::Creative);
+
+        assert_eq!(
+            get_destroy_progress(&player, vanilla_blocks::BEDROCK.default_state()).to_bits(),
+            1.0_f32.to_bits()
+        );
+        assert_eq!(
+            get_destroy_progress(&player, vanilla_blocks::STONE.default_state()).to_bits(),
+            1.0_f32.to_bits()
+        );
+    }
+
+    /// Instant-break blocks report full progress so the first tick destroys them.
+    #[test]
+    fn zero_hardness_blocks_break_instantly() {
+        let (_world, player) = breaking_fixture("steel_break_instant");
+        assert_eq!(
+            get_destroy_progress(&player, vanilla_blocks::SHORT_GRASS.default_state()).to_bits(),
+            1.0_f32.to_bits()
+        );
+    }
+}
