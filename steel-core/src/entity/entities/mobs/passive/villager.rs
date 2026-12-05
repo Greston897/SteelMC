@@ -469,3 +469,68 @@ impl Mob for VillagerEntity {
 }
 
 impl PathfinderMob for VillagerEntity {}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+    use std::sync::Weak;
+
+    use glam::DVec3;
+    use simdnbt::borrow::read_compound;
+    use simdnbt::owned::NbtCompound;
+    use steel_registry::{init_vanilla_registry, vanilla_entities};
+    use uuid::Uuid;
+
+    use super::VillagerEntity;
+    use crate::entity::villager_gossip::{GossipStore, GossipType};
+    use crate::entity::{Entity, EntityBaseLoad};
+
+    fn villager(id: i32) -> VillagerEntity {
+        VillagerEntity::new(&vanilla_entities::VILLAGER, id, DVec3::ZERO, Weak::new())
+    }
+
+    /// Vanilla `Villager.addAdditionalSaveData` writes `Gossips`, so a villager
+    /// that saved its reputation keeps the same prices after a reload.
+    #[test]
+    fn gossip_survives_a_save_and_load_round_trip() {
+        init_vanilla_registry();
+        let player = Uuid::from_u128(0x1234);
+        let villager = villager(1);
+        villager
+            .gossips()
+            .lock()
+            .add(player, GossipType::MinorNegative, 25);
+
+        let mut nbt = NbtCompound::new();
+        villager.save_additional(&mut nbt);
+        assert!(nbt.list("Gossips").is_some(), "gossip must be persisted");
+
+        let loaded = villager(2);
+        let mut bytes = Vec::new();
+        nbt.write(&mut bytes);
+        let borrowed =
+            read_compound(&mut Cursor::new(&bytes)).unwrap_or_else(|e| panic!("reborrow: {e}"));
+        loaded.load_additional((&borrowed).into());
+
+        assert_eq!(loaded.reputation_of(player), -25);
+    }
+
+    /// A villager with no gossip writes no list, like vanilla skipping an empty
+    /// store; loading must then leave the fresh store empty.
+    #[test]
+    fn a_fresh_villager_saves_no_gossip_and_loads_an_empty_store() {
+        init_vanilla_registry();
+        let villager = villager(3);
+        let mut nbt = NbtCompound::new();
+        villager.save_additional(&mut nbt);
+        assert!(nbt.list("Gossips").is_none());
+
+        let loaded = villager(4);
+        let mut bytes = Vec::new();
+        nbt.write(&mut bytes);
+        let borrowed =
+            read_compound(&mut Cursor::new(&bytes)).unwrap_or_else(|e| panic!("reborrow: {e}"));
+        loaded.load_additional((&borrowed).into());
+        assert_eq!(*loaded.gossips().lock(), GossipStore::default());
+    }
+}
