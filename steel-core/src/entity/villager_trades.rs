@@ -94,7 +94,7 @@ impl TradeOffer {
 
     /// Vanilla `MerchantOffer.addToSpecialPriceDiff`: reputation and Hero of the
     /// Village stack their discounts on the same accumulator.
-    pub fn add_to_special_price_diff(&mut self, delta: i32) {
+    pub const fn add_to_special_price_diff(&mut self, delta: i32) {
         self.special_price_diff = self.special_price_diff.saturating_add(delta);
     }
 

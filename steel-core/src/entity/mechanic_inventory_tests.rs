@@ -168,14 +168,16 @@ fn villager_gossip_is_recorded_and_lowers_prices() {
 
     assert_eq!(villager.reputation_of(player), 0);
 
+    // Vanilla stores the magnitude and applies the sign through the weight.
     villager.add_gossip(player, GossipType::MinorNegative, 25);
     assert_eq!(villager.reputation_of(player), -25);
 
-    // A trading player earns the discount back.
+    // A trading player earns the discount back: 13 trades file 26 points of
+    // `Trading`, which vanilla caps at its `max` of 25.
     for _ in 0..13 {
         villager.add_gossip(player, GossipType::Trading, 2);
     }
-    assert_eq!(villager.reputation_of(player), 1);
+    assert_eq!(villager.reputation_of(player), 0);
 
     // The default farmer offer is 20 wheat; one reputation is a no-op at the
     // 0.05 multiplier, so the first payment stays at its base count.

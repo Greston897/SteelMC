@@ -483,7 +483,7 @@ mod tests {
 
     use super::VillagerEntity;
     use crate::entity::villager_gossip::{GossipStore, GossipType};
-    use crate::entity::{Entity, EntityBaseLoad};
+    use crate::entity::Entity;
 
     fn new_villager(id: i32) -> VillagerEntity {
         VillagerEntity::new(&vanilla_entities::VILLAGER, id, DVec3::ZERO, Weak::new())

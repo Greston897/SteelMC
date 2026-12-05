@@ -1,3 +1,5 @@
+use std::mem;
+
 use super::*;
 use crate::chunk::{Chunk, gameplay_chunk_lookup_cache::LocalFullChunkHolderCache};
 use crate::physics::{StaticCollisionKind, static_collision_kind};
@@ -328,7 +330,7 @@ impl World {
     /// Runs the navigating-mob bookkeeping once for every block change deferred
     /// since the last call.
     pub(super) fn flush_navigating_mob_updates(self: &Arc<Self>) {
-        let changes = std::mem::take(&mut *self.deferred_block_changes.lock());
+        let changes = mem::take(&mut *self.deferred_block_changes.lock());
         self.update_navigating_mobs_after_block_collision_changes(&changes);
     }
 

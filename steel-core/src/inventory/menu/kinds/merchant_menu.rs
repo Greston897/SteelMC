@@ -22,7 +22,7 @@ use steel_registry::{vanilla_criteria_triggers, vanilla_custom_stats, vanilla_me
 use steel_utils::locks::SyncMutex;
 
 use crate::entity::Entity as _;
-use crate::entity::villager_gossip::{GossipStore, GossipType};
+use crate::entity::villager_gossip::{GossipStore, GossipType, reputation_discount};
 use crate::entity::villager_trades::TradeOffer;
 use crate::inventory::click::{Click, ClickOutcome};
 use crate::inventory::lock::ContainerLockGuard;
@@ -114,10 +114,7 @@ impl MerchantKind {
     /// reopen or a close can replace it instead of stacking it.
     pub fn update_special_prices(&mut self, player: &Player, price_multiplier: f32) {
         let discount = self.gossip.as_ref().map_or(0, |gossip| {
-            crate::entity::villager_gossip::reputation_discount(
-                gossip.lock().reputation(player.uuid()),
-                price_multiplier,
-            )
+            reputation_discount(gossip.lock().reputation(player.uuid()), price_multiplier)
         });
         self.apply_price_delta(discount);
     }

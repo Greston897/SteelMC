@@ -15,8 +15,9 @@
 //!
 //! Steel models the store and the price effect. Two vanilla details are not
 //! modelled because the villager has no day clock yet:
-//! * `GossipType.MINOR_POSITIVE` (cure aftermath) decays by 1 per in-game day;
-//! * `Trading` gossip decays too, and demand/reputation decay on restock.
+//!  * `GossipType.MINOR_POSITIVE` (cure aftermath) decays by 1 per in-game day;
+//!  * `Trading` gossip decays too, and demand/reputation decay on restock.
+//!
 //! Their stored values therefore stay put instead of fading.
 
 use std::collections::BTreeMap;
@@ -28,27 +29,33 @@ use steel_utils::nbt::NbtValueInput as _;
 use uuid::Uuid;
 
 /// Vanilla `GossipType`: the stored-value cap and the reputation weight.
+///
+/// Vanilla always stores a non-negative magnitude and puts the sign in the
+/// weight, so a hit files `MINOR_NEGATIVE 25` and the reputation drops by 25.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum GossipType {
     /// Trading with this villager. Weight 1, capped at 25.
     Trading,
     /// Being cured of zombification. Weight 5, capped at 20.
     MajorPositive,
-    /// Hitting this villager. Weight −1, capped below at −25.
+    /// The cure aftermath. Weight 1, capped at 25.
+    MinorPositive,
+    /// Hitting this villager. Weight −1, capped at 200.
     MinorNegative,
-    /// Killing another villager in front of this one. Weight −5, capped at −10.
+    /// Killing another villager in front of this one. Weight −5, capped at 100.
     MajorNegative,
 }
 
 impl GossipType {
-    /// Vanilla `GossipType.max`. Negative types are stored as a negative value.
+    /// Vanilla `GossipType.max`: the cap on the stored magnitude.
     #[must_use]
     pub const fn max_value(self) -> i32 {
         match self {
             Self::Trading => 25,
             Self::MajorPositive => 20,
-            Self::MinorNegative => -25,
-            Self::MajorNegative => -10,
+            Self::MinorPositive => 25,
+            Self::MinorNegative => 200,
+            Self::MajorNegative => 100,
         }
     }
 
@@ -56,7 +63,7 @@ impl GossipType {
     #[must_use]
     pub const fn weight(self) -> i32 {
         match self {
-            Self::Trading => 1,
+            Self::Trading | Self::MinorPositive => 1,
             Self::MajorPositive => 5,
             Self::MinorNegative => -1,
             Self::MajorNegative => -5,
@@ -70,6 +77,7 @@ impl GossipType {
         match self {
             Self::Trading => "trading",
             Self::MajorPositive => "major_positive",
+            Self::MinorPositive => "minor_positive",
             Self::MinorNegative => "minor_negative",
             Self::MajorNegative => "major_negative",
         }
@@ -81,21 +89,17 @@ impl GossipType {
         match key {
             "trading" => Some(Self::Trading),
             "major_positive" => Some(Self::MajorPositive),
+            "minor_positive" => Some(Self::MinorPositive),
             "minor_negative" => Some(Self::MinorNegative),
             "major_negative" => Some(Self::MajorNegative),
             _ => None,
         }
     }
 
-    /// Stored values only grow in magnitude, so a positive type takes the larger
-    /// value and a negative type the smaller one.
+    /// Vanilla `GossipContainer.add` clamps the stored magnitude to
+    /// `GossipType.max`; the sign of the effect lives in the weight.
     fn saturate(self, current: i32, added: i32) -> i32 {
-        let next = current.saturating_add(added);
-        if self.max_value() >= 0 {
-            next.min(self.max_value())
-        } else {
-            next.max(self.max_value())
-        }
+        current.saturating_add(added).clamp(0, self.max_value())
     }
 }
 
@@ -273,16 +277,26 @@ mod tests {
         let store = GossipStore::default();
         assert_eq!(store.reputation(player()), 0);
         assert!(store.entries(player()).is_empty());
-        assert!(store.is_empty());
+        assert_eq!(store.len(), 0, "a fresh store holds no gossip");
     }
 
     #[test]
     fn values_clamp_to_the_vanilla_caps() {
         let mut store = GossipStore::default();
+        // Vanilla stores a magnitude: 40 hits cap `MINOR_NEGATIVE` at 200.
         for _ in 0..40 {
-            store.add(player(), GossipType::MinorNegative, 1);
+            store.add(player(), GossipType::MinorNegative, 25);
         }
-        assert_eq!(store.entries(player())[0].value, -25);
+        assert_eq!(
+            store
+                .entries(player())
+                .iter()
+                .find(|entry| entry.gossip_type == GossipType::MinorNegative)
+                .expect("hit gossip exists")
+                .value,
+            GossipType::MinorNegative.max_value()
+        );
+        assert_eq!(GossipType::MinorNegative.max_value(), 200);
 
         for _ in 0..40 {
             store.add(player(), GossipType::Trading, 1);
@@ -304,7 +318,7 @@ mod tests {
         let mut store = GossipStore::default();
         store.add(player(), GossipType::MajorPositive, 20);
         store.add(player(), GossipType::Trading, 5);
-        store.add(player(), GossipType::MinorNegative, -4);
+        store.add(player(), GossipType::MinorNegative, 4);
 
         assert_eq!(store.reputation(player()), 20 * 5 + 5 - 4);
         assert_eq!(store.len(), 1);
@@ -313,12 +327,11 @@ mod tests {
     #[test]
     fn a_cure_reaches_vanillas_125_reputation() {
         // Vanilla writes MAJOR_POSITIVE 20 (weight 5 = 100) and MINOR_POSITIVE
-        // 25 (weight 1 = 25) on one cure. Steel has no MINOR_POSITIVE type, so
-        // the major entry alone gives 100; that is the same 100 cap the price
-        // clamp sees.
+        // 25 (weight 1 = 25) on one cure.
         let mut store = GossipStore::default();
         store.add(player(), GossipType::MajorPositive, 20);
-        assert_eq!(store.reputation(player()), 100);
+        store.add(player(), GossipType::MinorPositive, 25);
+        assert_eq!(store.reputation(player()), 125);
     }
 
     #[test]
@@ -327,6 +340,7 @@ mod tests {
         assert_eq!(reputation_discount(100, 0.05), -5);
         assert_eq!(reputation_discount(125, 0.05), -6);
         assert_eq!(reputation_discount(-25, 0.05), 1);
+        assert_eq!(reputation_discount(-100, 0.05), 5);
         assert_eq!(reputation_discount(13, 0.05), 0);
     }
 
@@ -337,7 +351,7 @@ mod tests {
         let mut store = GossipStore::default();
         store.add(player, GossipType::MajorPositive, 20);
         store.add(player, GossipType::Trading, 7);
-        store.add(other, GossipType::MinorNegative, -13);
+        store.add(other, GossipType::MinorNegative, 13);
 
         let mut nbt = NbtCompound::new();
         nbt.insert("Gossips", store.to_nbt());
@@ -356,7 +370,7 @@ mod tests {
             "Target",
             NbtTag::IntArray(player().to_int_array().to_vec()),
         );
-        unknown.insert("Type", NbtTag::String("minor_positive".into()));
+        unknown.insert("Type", NbtTag::String("not_a_gossip".into()));
         unknown.insert("Value", 4);
 
         let mut no_target = NbtCompound::new();
@@ -367,12 +381,12 @@ mod tests {
         nbt.insert("Gossips", NbtList::Compound(vec![unknown, no_target]));
 
         let store = reload(&nbt);
-        assert!(store.is_empty(), "malformed entries must not create gossip");
+        assert_eq!(store.len(), 0, "malformed entries must not create gossip");
     }
 
     #[test]
     fn a_null_gossip_list_yields_an_empty_store() {
         let nbt = NbtCompound::new();
-        assert!(reload(&nbt).is_empty());
+        assert_eq!(reload(&nbt).len(), 0);
     }
 }

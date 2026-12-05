@@ -1248,8 +1248,11 @@ pub trait LivingEntity: Entity {
             if !applies || angle_degrees > reduction.horizontal_blocking_angle() {
                 continue;
             }
-            let reduced = damage * reduction.base() + damage * reduction.factor();
-            let reduced = reduced.min(damage);
+            // Vanilla `DamageReduction` subtracts `base + damage * factor` from
+            // the hit: `base` is a flat amount and `factor` the fraction of the
+            // damage that is absorbed. The remainder never drops below zero.
+            let blocked = reduction.base() + damage * reduction.factor();
+            let reduced = (damage - blocked).max(0.0);
             if reduced < damage {
                 // Vanilla plays the shield's own block sound on a successful block.
                 self.play_sound(&sound_events::ITEM_SHIELD_BLOCK, 1.0, 1.0);

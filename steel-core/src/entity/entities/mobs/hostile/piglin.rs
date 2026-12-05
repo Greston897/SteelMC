@@ -589,7 +589,8 @@ mod tests {
         let uuid = player.uuid();
 
         assert_eq!(PIGLIN_ANGER_TICKS, 400);
-        piglin
+        // Vanilla `PiglinAi.isWearingSafeArmor` reads the *player's* armour.
+        player
             .living_base()
             .equipment()
             .lock()
