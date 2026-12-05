@@ -872,7 +872,10 @@ fn pack_metadata(
 /// Loads function resources from an archive without extracting its paths.
 /// Returns `None` when the entry is not a readable data pack, matching
 /// vanilla's `Pack.readMetaAndCreate` returning null for a non-pack entry.
-#[expect(clippy::too_many_lines, reason = "an archive walk is clearer in one place")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "an archive walk is clearer in one place"
+)]
 fn load_zip(
     path: &Path,
     _allowed_symlinks: &[PathBuf],
@@ -1156,7 +1159,10 @@ impl FunctionPacks {
     ///
     /// Unreadable entries are logged and skipped rather than failing discovery,
     /// so one broken pack cannot stop the server from starting.
-    #[expect(clippy::too_many_lines, reason = "pack discovery mirrors vanilla's walk")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "pack discovery mirrors vanilla's walk"
+    )]
     fn prepare_index(root: &Path, allowed_symlinks: &[PathBuf]) -> FunctionPackIndex {
         let mut packs = Vec::new();
         for entry in entries(root, allowed_symlinks) {

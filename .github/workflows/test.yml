@@ -54,11 +54,19 @@ jobs:
             /tmp/test.log
             /tmp/SUBSYSTEMS-26.3-ACTIONS.md
           if-no-files-found: error
-      - name: Publish the test log tail when a target fails without a panic
+      - name: Publish the failing-test excerpt
         if: failure()
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 .ci/report.py 'Headless test failures' /tmp/test.log
+        run: |
+          sed 's/\x1b\[[0-9;]*m//g' /tmp/test.log > /tmp/test.clean.log
+          {
+            grep -E -A20 '^(failures:|---- )|^test result: FAILED|has been running for over|overflowed its stack' \
+              /tmp/test.clean.log | head -200
+            echo '### log tail'
+            tail -n 120 /tmp/test.clean.log
+          } > /tmp/test-failures.log || true
+          python3 .ci/report.py 'Headless test failures' /tmp/test-failures.log
 
       - name: Surface failing tests
         if: failure()
