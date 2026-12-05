@@ -7,8 +7,10 @@
 //! `minecraft:burn_in_daylight` entity type tag, not by this file.
 //!
 //! Deviations (deliberate, documented in `STATE-26.3-RU.md`):
-//! * vanilla piglins are neutral unless provoked or the player wears no gold
-//!   armor; Steel registers them as always hostile.
+//! * neutrality matches vanilla: a player wearing a golden helmet, chestplate or
+//!   leggings is ignored while the piglin has no anger for them, a hit files
+//!   `AngerLevel.ANGRY` for 400 ticks, and 300 ticks outside the Nether zombify
+//!   the piglin into a zombified piglin with its equipment kept.
 //! * **bartering is implemented** (`mob_interact` + `barter_ticks`): an adult
 //!   piglin takes a gold ingot, admires it for `BARTER_DURATION_TICKS` (120,
 //!   the vanilla six seconds) and then throws the result of
@@ -17,8 +19,7 @@
 //!   not implemented -- only the "use the ingot on the piglin" path is.
 //!   `mob_interact` already refuses babies, but `PiglinEntity` does not
 //!   implement `AgeableMob`, so Steel piglins are always adults and that
-//!   branch cannot trigger yet. Anger/neutrality, gold-armor pacification and
-//!   zombification are still missing.
+//!   branch cannot trigger yet.
 
 use std::iter::empty;
 use std::sync::Weak;
