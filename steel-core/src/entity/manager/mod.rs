@@ -1727,15 +1727,24 @@ impl WorldEntityManager {
         origin: DVec3,
         mut predicate: impl FnMut(&dyn Entity) -> bool,
     ) -> Option<SharedEntity> {
-        self.get_entities_in_aabb(aabb)
-            .into_iter()
-            .filter(|entity| predicate(entity.as_ref()))
-            .min_by(|first, second| {
-                first
-                    .position()
-                    .distance_squared(origin)
-                    .total_cmp(&second.position().distance_squared(origin))
-            })
+        // Every goal that searches for a nearby entity goes through here, several
+        // times per tick per mob. Walk the hits under the read lock and clone the
+        // `Arc` of the single winner instead of materialising a `Vec` of every
+        // candidate and filtering it afterwards.
+        let state = self.state.read();
+        let mut best: Option<(&EntityEntry, f64)> = None;
+
+        Self::entity_query_entries(&state, aabb).for_each(|entry| {
+            if !entry.accessible || !predicate(entry.entity.as_ref()) {
+                return;
+            }
+            let distance = entry.entity.position().distance_squared(origin);
+            if best.is_none_or(|(_, current)| distance < current) {
+                best = Some((entry, distance));
+            }
+        });
+
+        best.map(|(entry, _)| Arc::clone(&entry.entity))
     }
 
     #[must_use]
