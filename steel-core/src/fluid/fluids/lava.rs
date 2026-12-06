@@ -22,11 +22,10 @@ use steel_utils::BlockStateId;
 use steel_utils::types::UpdateFlags;
 
 use crate::behavior::blocks::FireBlock;
-use crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache;
 use crate::entity::{Entity, InsideBlockEffectCollector, InsideBlockEffectType};
 use crate::fluid::{FlowingFluid, FluidBehavior, get_flow as flowing_fluid_flow};
 use crate::fluid::{
-    FluidRef, FluidState, FluidStateExt, get_fluid_state, get_height, is_lava_fluid,
+    FluidRef, FluidState, FluidStateExt, FluidTickCache, get_fluid_state, get_height, is_lava_fluid,
     is_water_fluid, lava_id, liquid_block_state,
 };
 use crate::world::World;
@@ -235,7 +234,7 @@ impl FlowingFluid for LavaFluid {
         pos: BlockPos,
         block_state: BlockStateId,
         fluid_state: FluidState,
-        chunk_cache: &mut LocalFullChunkHolderCache,
+        chunk_cache: &mut FluidTickCache,
     ) {
         self.base_spread_with_cache(world, pos, block_state, fluid_state, chunk_cache);
     }

@@ -14,13 +14,14 @@ use steel_utils::types::UpdateFlags;
 use steel_utils::{BlockPos, BlockStateId};
 
 use crate::behavior::{BLOCK_BEHAVIORS, BlockStateBehaviorExt, FLUID_BEHAVIORS};
-use crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache;
 use crate::fluid::conversion::{get_new_liquid_cached, get_spread_inline};
 use crate::fluid::{
     FluidBehavior, FluidState, can_hold_any_fluid_state, can_hold_specific_fluid,
     can_pass_through_wall, fluid_state_to_block, fluid_state_to_block_with_existing, is_hole,
 };
 use crate::world::World;
+
+use super::tick_cache::FluidTickCache;
 
 /// Trait providing the base algorithm for flowing fluids (Water, Lava).
 /// In vanilla Minecraft, this is the `FlowingFluid` abstract class.
@@ -39,7 +40,7 @@ pub trait FlowingFluid: FluidBehavior {
 
         // One holder cache for the whole tick: `get_new_liquid` reads up to six
         // neighbouring blocks and `spread` re-reads the same chunk columns.
-        let mut chunk_cache = LocalFullChunkHolderCache::new();
+        let mut chunk_cache = FluidTickCache::new();
 
         if !current_fluid.is_source() {
             let new_fluid = get_new_liquid_cached(
@@ -48,7 +49,7 @@ pub trait FlowingFluid: FluidBehavior {
                 block_state,
                 self.fluid_type(),
                 self.drop_off(world),
-                &mut chunk_cache,
+                chunk_cache.inner(),
             );
 
             if new_fluid.is_empty() {
@@ -86,7 +87,7 @@ pub trait FlowingFluid: FluidBehavior {
         pos: BlockPos,
         block_state: BlockStateId,
         fluid_state: FluidState,
-        _chunk_cache: &mut LocalFullChunkHolderCache,
+        _chunk_cache: &mut FluidTickCache,
     ) {
         self.spread(world, pos, block_state, fluid_state);
     }
@@ -101,7 +102,7 @@ pub trait FlowingFluid: FluidBehavior {
         block_state: BlockStateId,
         fluid_state: FluidState,
     ) {
-        let mut chunk_cache = LocalFullChunkHolderCache::new();
+        let mut chunk_cache = FluidTickCache::new();
         self.base_spread_with_cache(world, pos, block_state, fluid_state, &mut chunk_cache);
     }
 
@@ -112,14 +113,15 @@ pub trait FlowingFluid: FluidBehavior {
         pos: BlockPos,
         block_state: BlockStateId,
         fluid_state: FluidState,
-        chunk_cache: &mut LocalFullChunkHolderCache,
+        chunk_cache: &mut FluidTickCache,
     ) {
         if fluid_state.is_empty() {
             return;
         }
 
         let below = pos.below();
-        let below_state = world.get_block_state_with_local_holder_cache(below, chunk_cache);
+        let below_state =
+            world.get_block_state_with_local_holder_cache(below, chunk_cache.inner());
         let below_fluid = below_state.get_fluid_state();
 
         // Vanilla: canMaybePassThrough (source check + canHoldAnyFluid + wall check)
@@ -136,7 +138,7 @@ pub trait FlowingFluid: FluidBehavior {
                 below_state,
                 self.fluid_type(),
                 self.drop_off(world),
-                chunk_cache,
+                chunk_cache.inner(),
             );
 
             if !new_below_fluid.is_empty() {
@@ -219,7 +221,7 @@ pub trait FlowingFluid: FluidBehavior {
 
     /// Returns the number of fluid sources in the 4-directional neighborhood of the given position.
     fn source_neighbor_count(&self, world: &Arc<World>, pos: BlockPos) -> u8 {
-        let mut chunk_cache = LocalFullChunkHolderCache::new();
+        let mut chunk_cache = FluidTickCache::new();
         self.source_neighbor_count_with_cache(world, pos, &mut chunk_cache)
     }
 
@@ -228,13 +230,13 @@ pub trait FlowingFluid: FluidBehavior {
         &self,
         world: &Arc<World>,
         pos: BlockPos,
-        chunk_cache: &mut LocalFullChunkHolderCache,
+        chunk_cache: &mut FluidTickCache,
     ) -> u8 {
         let mut count = 0u8;
         for dir in Direction::HORIZONTAL {
             let neighbor = dir.relative(pos);
             let f = world
-                .get_block_state_with_local_holder_cache(neighbor, chunk_cache)
+                .get_block_state_with_local_holder_cache(neighbor, chunk_cache.inner())
                 .get_fluid_state();
             if self.is_same(f.fluid_id) && f.is_source() {
                 count += 1;
@@ -255,7 +257,7 @@ pub trait FlowingFluid: FluidBehavior {
         block_state: BlockStateId,
         fluid_state: FluidState,
     ) {
-        let mut chunk_cache = LocalFullChunkHolderCache::new();
+        let mut chunk_cache = FluidTickCache::new();
         self.spread_to_sides_with_cache(world, pos, block_state, fluid_state, &mut chunk_cache);
     }
 
@@ -266,7 +268,7 @@ pub trait FlowingFluid: FluidBehavior {
         pos: BlockPos,
         block_state: BlockStateId,
         fluid_state: FluidState,
-        chunk_cache: &mut LocalFullChunkHolderCache,
+        chunk_cache: &mut FluidTickCache,
     ) {
         // Vanilla: neighbor = amount - dropOff; if (falling) neighbor = 7; if (neighbor <= 0) skip
         let mut neighbor = fluid_state.amount.saturating_sub(self.drop_off(world));
@@ -284,7 +286,7 @@ pub trait FlowingFluid: FluidBehavior {
             self.fluid_type(),
             self.drop_off(world),
             self.slope_find_distance(world),
-            chunk_cache,
+            chunk_cache.inner(),
         );
 
         for (direction, new_fluid) in spreads.into_iter().take(spread_count).flatten() {

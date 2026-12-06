@@ -15,10 +15,11 @@ use steel_registry::vanilla_items;
 use steel_utils::BlockPos;
 use steel_utils::BlockStateId;
 
-use crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache;
 use crate::entity::{Entity, InsideBlockEffectCollector, InsideBlockEffectType};
 use crate::fluid::{FlowingFluid, FluidBehavior, get_flow as flowing_fluid_flow};
-use crate::fluid::{FluidRef, FluidState, is_water_fluid, liquid_block_state, water_id};
+use crate::fluid::{
+    FluidRef, FluidState, FluidTickCache, is_water_fluid, liquid_block_state, water_id,
+};
 use crate::world::World;
 
 /// Water fluid implementation.
@@ -129,7 +130,7 @@ impl FlowingFluid for WaterFluid {
         pos: BlockPos,
         block_state: BlockStateId,
         fluid_state: FluidState,
-        chunk_cache: &mut LocalFullChunkHolderCache,
+        chunk_cache: &mut FluidTickCache,
     ) {
         self.base_spread_with_cache(world, pos, block_state, fluid_state, chunk_cache);
     }

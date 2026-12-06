@@ -12,6 +12,7 @@ pub mod fluid_behavior;
 pub mod fluids;
 mod spread_context;
 pub mod state;
+mod tick_cache;
 
 // Re-export fluid types from steel_registry
 pub use steel_registry::fluid::{
@@ -22,6 +23,7 @@ pub use steel_registry::fluid::{
 pub use flowing_fluid::FlowingFluid;
 pub use fluid_behavior::FluidBehavior;
 pub use fluids::{EmptyFluid, LavaFluid, WaterFluid};
+pub use tick_cache::FluidTickCache;
 
 // Re-export utility functions from their respective modules
 pub use collision::{
