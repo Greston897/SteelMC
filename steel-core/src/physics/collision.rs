@@ -928,7 +928,7 @@ impl CollisionWorld for WorldCollisionProvider<'_> {
 
         let query = aabb.inflate(ENTITY_COLLISION_EPSILON);
         let candidates = EntityCollisionCandidates::for_source(self.source);
-        let boxes = self.world.get_movement_collision_boxes_in_aabb_matching(
+        self.world.push_movement_collision_boxes_in_aabb_matching(
             &query,
             candidates,
             |entity| match self.source {
@@ -944,8 +944,8 @@ impl CollisionWorld for WorldCollisionProvider<'_> {
                         && entity.can_be_collided_with(None)
                 }
             },
+            collisions,
         );
-        collisions.extend(boxes);
     }
 
     fn has_entity_collision(&self, aabb: &WorldAabb) -> bool {

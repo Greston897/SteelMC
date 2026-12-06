@@ -790,6 +790,18 @@ impl World {
             .get_movement_collision_boxes_in_aabb_matching(aabb, candidates, predicate)
     }
 
+    /// Appends movement-collision entity shapes to `out` without allocating a result.
+    pub(crate) fn push_movement_collision_boxes_in_aabb_matching(
+        &self,
+        aabb: &WorldAabb,
+        candidates: EntityCollisionCandidates,
+        predicate: impl FnMut(&dyn Entity) -> bool,
+        out: &mut Vec<WorldAabb>,
+    ) {
+        self.entity_manager
+            .push_movement_collision_boxes_in_aabb_matching(aabb, candidates, predicate, out);
+    }
+
     /// Returns whether the selected movement-collision broad phase has a matching entity.
     #[must_use]
     pub(crate) fn has_movement_collision_in_aabb_matching(

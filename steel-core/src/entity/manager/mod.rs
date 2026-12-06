@@ -1635,12 +1635,28 @@ impl WorldEntityManager {
         &self,
         aabb: &WorldAabb,
         candidates: EntityCollisionCandidates,
-        mut predicate: impl FnMut(&dyn Entity) -> bool,
+        predicate: impl FnMut(&dyn Entity) -> bool,
     ) -> Vec<WorldAabb> {
+        let mut boxes = Vec::new();
+        self.push_movement_collision_boxes_in_aabb_matching(aabb, candidates, predicate, &mut boxes);
+        boxes
+    }
+
+    /// Appends the entity collision shapes for `aabb` to `out`, reusing a caller buffer.
+    ///
+    /// This is the movement-collision sweep every entity move runs, so it takes the
+    /// destination buffer instead of allocating a fresh `Vec` per call.
+    pub(crate) fn push_movement_collision_boxes_in_aabb_matching(
+        &self,
+        aabb: &WorldAabb,
+        candidates: EntityCollisionCandidates,
+        mut predicate: impl FnMut(&dyn Entity) -> bool,
+        out: &mut Vec<WorldAabb>,
+    ) {
         if candidates == EntityCollisionCandidates::HardCollisionRelevant
             && self.hard_collision_cell_count.load(Ordering::Acquire) == 0
         {
-            return Vec::new();
+            return;
         }
 
         let colliding_entities = self
@@ -1652,10 +1668,11 @@ impl WorldEntityManager {
         // Vanilla first completes `getEntities`, including every selector callback, and only then
         // reads the accepted entities' boxes. Keep those phases separate so a plugin callback that
         // moves an entity cannot leave a stale collision shape in the result.
-        colliding_entities
-            .into_iter()
-            .map(|entity| entity.bounding_box())
-            .collect()
+        out.extend(
+            colliding_entities
+                .into_iter()
+                .map(|entity| entity.bounding_box()),
+        );
     }
 
     /// Returns whether a movement-collision candidate matches after the broad phase.
