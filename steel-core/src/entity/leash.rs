@@ -258,6 +258,12 @@ pub trait Leashable: Entity {
 
     /// Ticks the leash *holding* this entity.
     fn tick_leash(&self) {
+        // Entities without leash data are the normal case; skip the restore pass and
+        // the lock acquisitions it would need.
+        if !self.may_be_leashed() {
+            return;
+        }
+
         self.restore_leash_from_save();
 
         if let Some(holder) = self.leash_holder() {
