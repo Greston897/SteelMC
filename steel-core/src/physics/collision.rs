@@ -61,6 +61,30 @@ pub trait CollisionWorld {
             .is_empty()
     }
 
+    /// Appends block collision shapes intersecting `aabb` to `out`.
+    ///
+    /// Entity movement runs this several times per moving entity per tick. The
+    /// default keeps the allocating path for synthetic test worlds; the live world
+    /// provider overrides it with a scratch-buffer sweep.
+    fn push_block_collisions_with_context(
+        &self,
+        aabb: &WorldAabb,
+        context: BlockCollisionContext,
+        out: &mut Vec<WorldAabb>,
+    ) {
+        out.extend(self.get_block_collisions_with_context(aabb, context));
+    }
+
+    /// Appends world-border collision shapes intersecting `aabb` to `out`.
+    fn push_world_border_collisions(&self, aabb: &WorldAabb, out: &mut Vec<WorldAabb>) {
+        out.extend(self.get_world_border_collisions(aabb));
+    }
+
+    /// Appends entity collision shapes intersecting `aabb` to `out`.
+    fn push_entity_collisions(&self, aabb: &WorldAabb, out: &mut Vec<WorldAabb>) {
+        out.extend(self.get_entity_collisions(aabb));
+    }
+
     /// Queries all entity collision shapes intersecting the given AABB.
     ///
     /// Path-navigation regions and test worlds use the default empty entity
@@ -820,8 +844,18 @@ impl CollisionWorld for WorldCollisionProvider<'_> {
         aabb: &WorldAabb,
         context: BlockCollisionContext,
     ) -> Vec<WorldAabb> {
-        let bounds = BlockCollisionSearchBounds::from_aabb(aabb);
         let mut collisions = Vec::new();
+        self.push_block_collisions_with_context(aabb, context, &mut collisions);
+        collisions
+    }
+
+    fn push_block_collisions_with_context(
+        &self,
+        aabb: &WorldAabb,
+        context: BlockCollisionContext,
+        collisions: &mut Vec<WorldAabb>,
+    ) {
+        let bounds = BlockCollisionSearchBounds::from_aabb(aabb);
         let _ = self.visit_block_collision_candidates(bounds, |pos, state, cursor_type| {
             if !should_resolve_collision_shape(state, cursor_type) {
                 return ControlFlow::<()>::Continue(());
@@ -854,7 +888,6 @@ impl CollisionWorld for WorldCollisionProvider<'_> {
             }
             ControlFlow::<()>::Continue(())
         });
-        collisions
     }
 
     fn has_block_collision_with_context(
@@ -880,31 +913,39 @@ impl CollisionWorld for WorldCollisionProvider<'_> {
     }
 
     fn get_entity_collisions(&self, aabb: &WorldAabb) -> Vec<WorldAabb> {
+        let mut collisions = Vec::new();
+        self.push_entity_collisions(aabb, &mut collisions);
+        collisions
+    }
+
+    fn push_entity_collisions(&self, aabb: &WorldAabb, collisions: &mut Vec<WorldAabb>) {
         if !self.include_entity_collisions {
-            return Vec::new();
+            return;
         }
         if aabb.size() < ENTITY_COLLISION_EPSILON {
-            return Vec::new();
+            return;
         }
 
         let query = aabb.inflate(ENTITY_COLLISION_EPSILON);
         let candidates = EntityCollisionCandidates::for_source(self.source);
-        self.world
-            .get_movement_collision_boxes_in_aabb_matching(&query, candidates, |entity| match self
-                .source
-            {
-                Some(source) => {
-                    entity.id() != source.id()
-                        && !entity.is_removed()
-                        && !entity.is_spectator()
-                        && source.can_collide_with(entity)
-                }
-                None => {
-                    !entity.is_removed()
-                        && !entity.is_spectator()
-                        && entity.can_be_collided_with(None)
-                }
-            })
+        let boxes =
+            self.world
+                .get_movement_collision_boxes_in_aabb_matching(&query, candidates, |entity| {
+                    match self.source {
+                        Some(source) => {
+                            entity.id() != source.id()
+                                && !entity.is_removed()
+                                && !entity.is_spectator()
+                                && source.can_collide_with(entity)
+                        }
+                        None => {
+                            !entity.is_removed()
+                                && !entity.is_spectator()
+                                && entity.can_be_collided_with(None)
+                        }
+                    }
+                });
+        collisions.extend(boxes);
     }
 
     fn has_entity_collision(&self, aabb: &WorldAabb) -> bool {
@@ -936,20 +977,26 @@ impl CollisionWorld for WorldCollisionProvider<'_> {
     }
 
     fn get_world_border_collisions(&self, aabb: &WorldAabb) -> Vec<WorldAabb> {
+        let mut collisions = Vec::new();
+        self.push_world_border_collisions(aabb, &mut collisions);
+        collisions
+    }
+
+    fn push_world_border_collisions(&self, aabb: &WorldAabb, collisions: &mut Vec<WorldAabb>) {
         let Some(source) = self.source else {
-            return Vec::new();
+            return;
         };
 
         let border = self.world.world_border_snapshot();
         if !border.intersects_collision_shapes(*aabb) {
-            return Vec::new();
+            return;
         }
         let source_position = source.position();
         if !border.is_inside_close_to_border(source_position.x, source_position.z, *aabb) {
-            return Vec::new();
+            return;
         }
 
-        border.collision_shapes_for(*aabb)
+        collisions.extend(border.collision_shapes_for(*aabb));
     }
 
     fn has_world_border_collision(&self, aabb: &WorldAabb) -> bool {

@@ -120,21 +120,18 @@ pub(crate) fn move_entity(
     };
 
     let swept_aabb = sweep_aabb(&aabb, movement);
-    let entity_collisions = world.get_entity_collisions(&swept_aabb);
+    // Entity, world-border and block shapes land in one scratch buffer that is reused
+    // across movements on this thread, instead of four fresh allocations per moving
+    // entity per tick.
+    let mut scratch = CollisionScratch::take();
+    scratch.collect_entity_collisions(world, &swept_aabb);
 
     // Perform basic collision resolution
-    let collision_result = collide_with_world(state, movement, &aabb, world, &entity_collisions);
+    let collision_result = collide_with_world(state, movement, &aabb, world, &mut scratch);
 
     // Try step-up if horizontal collision occurred
     if should_try_step_up(state, &collision_result, mover_type) {
-        try_step_up(
-            state,
-            movement,
-            &aabb,
-            &collision_result,
-            &entity_collisions,
-            world,
-        )
+        try_step_up(state, movement, &aabb, &collision_result, &mut scratch, world)
     } else {
         collision_result
     }
@@ -268,18 +265,14 @@ fn collide_with_world(
     movement: DVec3,
     aabb: &WorldAabb,
     world: &(impl CollisionWorld + ?Sized),
-    entity_collisions: &[WorldAabb],
+    scratch: &mut CollisionScratch,
 ) -> MoveResult {
     // Get all collision shapes that could intersect with our movement
     let swept_aabb = sweep_aabb(aabb, movement);
-    let collisions = collect_collisions_with_context(
-        world,
-        &swept_aabb,
-        state.block_collision_context(),
-        entity_collisions,
-    );
+    scratch.fill_combined(world, &swept_aabb, state.block_collision_context());
+    let collisions = &scratch.all_boxes;
 
-    let (resolved, current_aabb) = collide_with_shapes(movement, aabb, &collisions);
+    let (resolved, current_aabb) = collide_with_shapes(movement, aabb, collisions);
     let final_position = state.position() + resolved;
 
     // Check if on ground (touching block below with epsilon tolerance)
@@ -341,23 +334,66 @@ fn collide_with_shapes(
     (resolved, current_aabb)
 }
 
-fn collect_collisions_with_context(
-    world: &(impl CollisionWorld + ?Sized),
-    aabb: &WorldAabb,
-    context: BlockCollisionContext,
-    entity_collisions: &[WorldAabb],
-) -> Vec<WorldAabb> {
-    let mut collisions = Vec::with_capacity(entity_collisions.len());
-    collisions.extend_from_slice(entity_collisions);
-    collisions.extend(world.get_world_border_collisions(aabb));
-    let block_collisions = world.get_block_collisions_with_context(aabb, context);
+/// Reusable collision-shape buffers for one movement resolution.
+///
+/// Resolution needs entity, world-border and block shapes at several points in the
+/// same call, and vanilla-shaped movement touches this every tick for every moving
+/// entity. Keeping the buffers in a thread-local pool removes the per-move
+/// allocations without changing when shapes are read from the world.
+#[derive(Default)]
+struct CollisionScratch {
+    entity_boxes: Vec<WorldAabb>,
+    all_boxes: Vec<WorldAabb>,
+}
 
-    if collisions.is_empty() {
-        return block_collisions;
+thread_local! {
+    // Two slots cover the nested moves inside one entity tick (travel plus a step-up
+    // probe); any deeper nesting falls back to a fresh buffer.
+    static COLLISION_SCRATCH: std::cell::RefCell<Vec<CollisionScratch>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+impl CollisionScratch {
+    fn take() -> Self {
+        COLLISION_SCRATCH
+            .with(|pool| pool.borrow_mut().pop())
+            .unwrap_or_default()
     }
 
-    collisions.extend(block_collisions);
-    collisions
+    fn collect_entity_collisions(
+        &mut self,
+        world: &(impl CollisionWorld + ?Sized),
+        aabb: &WorldAabb,
+    ) {
+        self.entity_boxes.clear();
+        world.push_entity_collisions(aabb, &mut self.entity_boxes);
+    }
+
+    /// Fills `all_boxes` with entity, world-border and block shapes for `aabb`.
+    fn fill_combined(
+        &mut self,
+        world: &(impl CollisionWorld + ?Sized),
+        aabb: &WorldAabb,
+        context: BlockCollisionContext,
+    ) {
+        self.all_boxes.clear();
+        self.all_boxes.extend_from_slice(&self.entity_boxes);
+        world.push_world_border_collisions(aabb, &mut self.all_boxes);
+        world.push_block_collisions_with_context(aabb, context, &mut self.all_boxes);
+    }
+}
+
+impl Drop for CollisionScratch {
+    fn drop(&mut self) {
+        self.entity_boxes.clear();
+        self.all_boxes.clear();
+        COLLISION_SCRATCH.with(|pool| {
+            let mut pool = pool.borrow_mut();
+            if pool.len() < 2 {
+                pool.push(std::mem::take(self));
+            }
+        });
+    }
 }
 
 /// Moves an AABB along a single axis by the given amount.
@@ -420,7 +456,7 @@ fn try_step_up(
     movement: DVec3,
     aabb: &WorldAabb,
     ground_result: &MoveResult,
-    entity_collisions: &[WorldAabb],
+    scratch: &mut CollisionScratch,
     world: &(impl CollisionWorld + ?Sized),
 ) -> MoveResult {
     let max_step = f64::from(state.max_up_step());
@@ -437,15 +473,11 @@ fn try_step_up(
         step_sweep_aabb =
             step_sweep_aabb.expand_towards(DVec3::new(0.0, -STEP_HEIGHT_COLLISION_EPSILON, 0.0));
     }
-    let collisions = collect_collisions_with_context(
-        world,
-        &step_sweep_aabb,
-        state.block_collision_context(),
-        entity_collisions,
-    );
+    scratch.fill_combined(world, &step_sweep_aabb, state.block_collision_context());
+    let collisions = &scratch.all_boxes;
     let candidates = collect_candidate_step_up_heights(
         &grounded_aabb,
-        &collisions,
+        collisions,
         max_step,
         ground_result.actual_movement.y,
     );
@@ -456,7 +488,7 @@ fn try_step_up(
     for candidate in candidates {
         let step_movement = DVec3::new(movement.x, candidate, movement.z);
         let (step_from_ground, stepped_aabb) =
-            collide_with_shapes(step_movement, &grounded_aabb, &collisions);
+            collide_with_shapes(step_movement, &grounded_aabb, collisions);
         let step_dist_sq = step_from_ground.x.powi(2) + step_from_ground.z.powi(2);
 
         if step_dist_sq <= ground_dist_sq {
