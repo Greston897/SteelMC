@@ -1020,6 +1020,9 @@ impl WorldEntityManager {
 
             if let Some(entity) = entity_to_tick {
                 state.tick_list.add(&entity);
+                if let Some(entry) = state.live_by_id.get_mut(restored_id) {
+                    entry.ticking = true;
+                }
             }
 
             return;
@@ -2041,10 +2044,13 @@ impl WorldEntityManager {
         {
             let mut state = self.state.write();
             for entity_id in removed_ids {
-                if let Some(entry) = state.live_by_id.get(entity_id)
-                    && entry.ownership == EntityOwnership::ManagerOwned
-                {
-                    dirty.insert(entry.chunk);
+                if let Some(entry) = state.live_by_id.get_mut(entity_id) {
+                    if entry.ownership == EntityOwnership::ManagerOwned {
+                        dirty.insert(entry.chunk);
+                    }
+                    // The cached membership must follow the list, or a later move that
+                    // crosses a visibility boundary would think it is already ticking.
+                    entry.ticking = false;
                 }
                 state.tick_list.remove(entity_id);
             }

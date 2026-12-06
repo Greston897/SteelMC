@@ -1487,15 +1487,16 @@ impl EntityBase {
     #[must_use = "movement commits can fail when world entity state rejects the update"]
     pub fn try_set_position(&self, pos: DVec3) -> Result<(), EntityMoveError> {
         require_finite_position(pos, "position");
-        // One state lock covers reading the old position and committing the new one.
-        // Every moving entity pays this twice per tick (travel and the position
-        // commit), and the read used to take the lock on its own.
+        // `validate_move` reaches the entity manager, which in turn reads entity state
+        // (`commit_move` takes the box under its own write lock). The entity state lock
+        // must therefore be released before the callback runs, or a move racing a
+        // commit can deadlock the world tick.
+        let old_pos = self.state.lock().position;
         let callback = self.level_callback.lock().clone();
-        let (old_pos, moved) = {
+        callback.validate_move(old_pos, pos)?;
+        let moved = {
             let mut state = self.state.lock();
-            callback.validate_move(state.position, pos)?;
-            let old_pos = state.position;
-            (old_pos, Self::apply_position(&mut state, pos))
+            Self::apply_position(&mut state, pos)
         };
         if moved {
             self.set_ear_sleeping(false);
