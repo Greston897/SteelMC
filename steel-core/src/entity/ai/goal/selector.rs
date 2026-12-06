@@ -754,7 +754,7 @@ mod tests {
     /// The uncached selection algorithm, kept verbatim as an oracle.
     ///
     /// `GoalSelector::tick` replaced its per-control scan with cached control
-    /// holders. This function reproduces the previous behaviour so the two can be
+    /// holders. This function reproduces the previous behavior so the two can be
     /// compared on the same goal configurations.
     fn tick_with_per_control_scan(
         selector: &mut GoalSelector,

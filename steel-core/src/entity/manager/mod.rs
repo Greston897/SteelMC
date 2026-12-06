@@ -1729,7 +1729,7 @@ impl WorldEntityManager {
     ) -> Option<SharedEntity> {
         // Every goal that searches for a nearby entity goes through here, several
         // times per tick per mob. Walk the hits under the read lock and clone the
-        // `Arc` of the single winner instead of materialising a `Vec` of every
+        // `Arc` of the single winner instead of materializing a `Vec` of every
         // candidate and filtering it afterwards.
         let state = self.state.read();
         let mut best: Option<(&EntityEntry, f64)> = None;
