@@ -48,7 +48,7 @@ pub trait FlowingFluid: FluidBehavior {
                 block_state,
                 self.fluid_type(),
                 self.drop_off(world),
-                chunk_cache,
+                &mut chunk_cache,
             );
 
             if new_fluid.is_empty() {
@@ -102,13 +102,7 @@ pub trait FlowingFluid: FluidBehavior {
         fluid_state: FluidState,
     ) {
         let mut chunk_cache = LocalFullChunkHolderCache::new();
-        self.base_spread_with_cache(
-            world,
-            pos,
-            block_state,
-            fluid_state,
-            &mut chunk_cache,
-        );
+        self.base_spread_with_cache(world, pos, block_state, fluid_state, &mut chunk_cache);
     }
 
     /// [`Self::base_spread`] using a caller-owned holder cache.

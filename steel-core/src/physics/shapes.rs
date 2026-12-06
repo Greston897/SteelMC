@@ -268,7 +268,9 @@ fn face_cells(aabb: &BlockLocalAabb, face: Direction) -> Option<FaceCells> {
         Direction::North | Direction::South => {
             (aabb.min_x(), aabb.max_x(), aabb.min_y(), aabb.max_y())
         }
-        Direction::West | Direction::East => (aabb.min_z(), aabb.max_z(), aabb.min_y(), aabb.max_y()),
+        Direction::West | Direction::East => {
+            (aabb.min_z(), aabb.max_z(), aabb.min_y(), aabb.max_y())
+        }
     };
 
     let cells = FaceCells {
@@ -477,13 +479,16 @@ mod tests {
         let mut grid = FACE_COVERAGE_EMPTY;
         mark_face_cells(&mut grid, cells(2, 4, 4, 8));
         // Two rows, the middle four cells of each.
-        assert_eq!(grid, [0b1111_0000 << 32 | 0b1111_0000 << 48, 0, 0, 0]);
+        let row = 0b1111_0000u64;
+        assert_eq!(grid, [row << 32 | row << 48, 0, 0, 0]);
     }
 
     #[test]
     fn face_coverage_is_full_only_when_both_shapes_together_cover_it() {
-        let half_a = VoxelShape::from_boxes(&[BlockLocalAabb::new(0.0, 0.0, 0.0, 0.5, 1.0, 1.0)]);
-        let half_b = VoxelShape::from_boxes(&[BlockLocalAabb::new(0.5, 0.0, 0.0, 1.0, 1.0, 1.0)]);
+        let half_a =
+            VoxelShape::from_boxes(&[BlockLocalAabb::new(0.0, 0.0, 0.0, 0.5, 1.0, 1.0)]);
+        let half_b =
+            VoxelShape::from_boxes(&[BlockLocalAabb::new(0.5, 0.0, 0.0, 1.0, 1.0, 1.0)]);
 
         // Each half alone leaves half the face open; together they seal it.
         assert!(!merged_face_occludes(half_a, VoxelShape::EMPTY, Direction::Up));
@@ -491,14 +496,16 @@ mod tests {
         assert!(merged_face_occludes(half_a, half_b, Direction::Up));
 
         // Rows that do not reach the shared boundary contribute nothing.
-        let floating = VoxelShape::from_boxes(&[BlockLocalAabb::new(0.0, 0.0, 0.0, 1.0, 0.5, 1.0)]);
+        let floating =
+            VoxelShape::from_boxes(&[BlockLocalAabb::new(0.0, 0.0, 0.0, 1.0, 0.5, 1.0)]);
         assert!(!merged_face_occludes(floating, VoxelShape::EMPTY, Direction::Up));
         assert!(merged_face_occludes(floating, VoxelShape::EMPTY, Direction::Down));
     }
 
     #[test]
     fn offset_shape_occlusion_matches_the_unoffset_grid() {
-        let shape = VoxelShape::from_boxes(&[BlockLocalAabb::new(0.0, 0.0, 0.0, 0.5, 1.0, 1.0)]);
+        let shape =
+            VoxelShape::from_boxes(&[BlockLocalAabb::new(0.0, 0.0, 0.0, 0.5, 1.0, 1.0)]);
         let unshifted = OffsetVoxelShape::without_offset(shape);
         assert!(!merged_offset_face_occludes(
             unshifted,

@@ -207,18 +207,9 @@ mod tests {
                     !merged_offset_face_occludes(shape_a, shape_b, Direction::East)
                 };
 
-                assert_eq!(
-                    can_pass_through_wall(
-                        world,
-                        from,
-                        from_state,
-                        to,
-                        to_state,
-                        Direction::East
-                    ),
-                    expected,
-                    "{from_state:?} -> {to_state:?}"
-                );
+                let actual =
+                    can_pass_through_wall(world, from, from_state, to, to_state, Direction::East);
+                assert_eq!(actual, expected, "{from_state:?} -> {to_state:?}");
             }
         }
     }
