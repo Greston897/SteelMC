@@ -918,7 +918,7 @@ pub(crate) use spawn::{
 pub(crate) use spawn_placements::SpawnPlacements;
 pub(crate) use storage::{EntityStorage, EntityStorageAddResult};
 pub use synced_data::{EntitySyncedData, LivingEntitySyncedData};
-pub(crate) use ticking::{snapshot_old_pos_and_rot_for_tick, tick_vehicle_passengers_if};
+pub(crate) use ticking::tick_vehicle_passengers_if;
 pub use tracker::{EntityChangeSenders, EntityTracker};
 
 #[cfg(test)]

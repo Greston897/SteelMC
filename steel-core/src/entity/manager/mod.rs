@@ -31,8 +31,7 @@ use self::entries::{EntityEntries, EntitySlot};
 use self::spatial_query::EntityQueryEntries;
 use super::ticking::VehicleChain;
 use super::{
-    Entity, NullEntityCallback, RemovalReason, SharedEntity, snapshot_old_pos_and_rot_for_tick,
-    tick_vehicle_passengers_if,
+    Entity, NullEntityCallback, RemovalReason, SharedEntity, tick_vehicle_passengers_if,
 };
 use crate::entity::mob_tick_profiler::{MobTickPhases, flush_mob_tick_phases};
 use crate::server::mspt_profiler::{BatchAccum, MsptCategory, MsptProfiler};
@@ -2448,8 +2447,7 @@ impl WorldEntityManager {
         entity_chunk: Option<ChunkPos>,
         dirty_chunks: &mut FxHashSet<ChunkPos>,
     ) {
-        snapshot_old_pos_and_rot_for_tick(entity.as_ref());
-        entity.advance_tick_count();
+        entity.base().begin_tick_snapshot();
         Arc::clone(entity).tick();
         if entity_chunk.is_some() {
             if entity.is_removed() || entity.is_world_change_pending() {

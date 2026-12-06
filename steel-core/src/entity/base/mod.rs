@@ -1523,6 +1523,18 @@ impl EntityBase {
         state.old_position = state.position;
     }
 
+    /// Snapshots old position and rotation and advances the tick counter under one
+    /// state lock.
+    ///
+    /// The tick driver does this for every ticking entity immediately before its tick,
+    /// so it replaces three consecutive lock acquisitions with one.
+    pub fn begin_tick_snapshot(&self) {
+        let mut state = self.state.lock();
+        state.old_position = state.position;
+        state.old_rotation = state.rotation;
+        state.tick_count = state.tick_count.wrapping_add(1);
+    }
+
     /// Sets the vanilla movement-trace old position explicitly.
     pub fn set_old_position(&self, old_position: DVec3) {
         require_finite_position(old_position, "old position");
