@@ -303,6 +303,7 @@ pub struct WorldConfig {
 struct WorldPathfindingScratch {
     path_type_cache: PathTypeCache,
     evaluator: Option<WalkNodeEvaluator>,
+    goal_path_type_cache: PathTypeCache,
 }
 
 impl WorldPathfindingScratch {
@@ -310,6 +311,7 @@ impl WorldPathfindingScratch {
         Self {
             path_type_cache: PathTypeCache::new(),
             evaluator: None,
+            goal_path_type_cache: PathTypeCache::new(),
         }
     }
 }
@@ -712,6 +714,22 @@ impl World {
             .lock()
             .path_type_cache
             .invalidate(pos);
+    }
+
+    /// Runs `f` with a path-type cache shared across the small, repeated lookups that
+    /// AI goals make outside a path search.
+    ///
+    /// `PathNavigationContext`-style goal checks (`is_stable_destination`, `has_malus`)
+    /// sample a handful of positions per tick but stand entirely outside any path
+    /// search, so they used to build a fresh uncached `PathfindingContext` for every
+    /// position and re-read the same blocks over and over. They get their own cache
+    /// because they hold this lock only around cheap block reads and must never wait
+    /// for, or reuse the partially advanced state of, a running path computation.
+    pub(crate) fn with_goal_path_type_cache<R>(&self, f: impl FnOnce(&mut PathTypeCache) -> R) -> R {
+        self.has_path_type_cache_entries
+            .store(true, Ordering::Release);
+        let mut scratch = self.pathfinding_scratch.lock();
+        f(&mut scratch.goal_path_type_cache)
     }
 
     /// Runs a pathfinding search using the world-shared `PathTypeCache` and reusable

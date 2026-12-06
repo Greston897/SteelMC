@@ -105,18 +105,25 @@ impl RetainedSpatialCells {
     };
 
     const fn between(previous: &[EntitySpatialCell], current: &[EntitySpatialCell]) -> Self {
-        if !EntitySpatialCellBounds::cells_overlap(previous, current) {
+        let (Some(previous), Some(current)) = (
+            EntitySpatialCellBounds::from_cells(previous),
+            EntitySpatialCellBounds::from_cells(current),
+        ) else {
+            return Self::NONE;
+        };
+
+        if !previous.overlaps(current) {
             return Self::NONE;
         }
 
         Self {
-            previous: EntitySpatialCellBounds::from_cells(previous),
-            current: EntitySpatialCellBounds::from_cells(current),
+            previous: Some(previous),
+            current: Some(current),
         }
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct EntitySpatialCellBounds {
     minimum: EntitySpatialCell,
     maximum: EntitySpatialCell,
@@ -139,18 +146,17 @@ impl EntitySpatialCellBounds {
         Some(Self { minimum, maximum })
     }
 
-    const fn cells_overlap(first: &[EntitySpatialCell], second: &[EntitySpatialCell]) -> bool {
-        let (Some(first), Some(second)) = (Self::from_cells(first), Self::from_cells(second))
-        else {
-            return false;
-        };
+    const fn overlaps(self, other: Self) -> bool {
+        self.minimum.x <= other.maximum.x
+            && other.minimum.x <= self.maximum.x
+            && self.minimum.y <= other.maximum.y
+            && other.minimum.y <= self.maximum.y
+            && self.minimum.z <= other.maximum.z
+            && other.minimum.z <= self.maximum.z
+    }
 
-        first.minimum.x <= second.maximum.x
-            && second.minimum.x <= first.maximum.x
-            && first.minimum.y <= second.maximum.y
-            && second.minimum.y <= first.maximum.y
-            && first.minimum.z <= second.maximum.z
-            && second.minimum.z <= first.maximum.z
+    const fn corners(self) -> (EntitySpatialCell, EntitySpatialCell) {
+        (self.minimum, self.maximum)
     }
 
     const fn contains(self, cell: EntitySpatialCell) -> bool {
@@ -472,10 +478,11 @@ struct EntityEntry {
     section: SectionPos,
     chunk: ChunkPos,
     bounding_box: WorldAabb,
-    spatial_cells: SmallVec<[EntitySpatialCell; 8]>,
+    spatial_cell_bounds: EntitySpatialCellBounds,
     hard_collision_relevant: bool,
     query_order: EntityQueryOrder,
     accessible: bool,
+    ticking: bool,
     ownership: EntityOwnership,
 }
 
@@ -498,13 +505,14 @@ impl EntityEntry {
             section,
             chunk,
             bounding_box,
-            spatial_cells: EntitySpatialCellBounds::from_aabb(&bounding_box).cells(),
+            spatial_cell_bounds: EntitySpatialCellBounds::from_aabb(&bounding_box),
             hard_collision_relevant,
             query_order: EntityQueryOrder {
                 section: PackedSectionPos::from(section),
                 insertion: 0,
             },
             accessible: false,
+            ticking: false,
             ownership,
         }
     }
@@ -1003,7 +1011,8 @@ impl WorldEntityManager {
 
             let entity_to_tick = state.live_by_id.get(restored_id).and_then(|entry| {
                 let visibility = Self::lifecycle_visibility_for(
-                    entry,
+                    entry.ownership,
+                    entry.entity.is_always_ticking(),
                     Self::chunk_visibility(state, entry.chunk),
                 );
                 visibility.is_ticking().then(|| Arc::clone(&entry.entity))
@@ -1270,27 +1279,16 @@ impl WorldEntityManager {
 
         let old_section = current.section;
         let old_chunk = current.chunk;
-        let old_accessible = Self::is_accessible(&state, current);
-        let new_accessible = Self::is_accessible_at(&state, current.ownership, new_chunk);
-        let old_visibility =
-            Self::lifecycle_visibility_for(current, Self::chunk_visibility(&state, old_chunk));
-        let new_visibility =
-            Self::lifecycle_visibility_for(current, Self::chunk_visibility(&state, new_chunk));
-        let old_ticking = old_visibility.is_ticking();
-        let new_ticking = new_visibility.is_ticking();
+        let section_changed = old_section != new_section;
 
         let new_bounding_box = current.entity.bounding_box();
-        let new_spatial_cells = EntitySpatialCellBounds::from_aabb(&new_bounding_box).cells();
-        let spatial_cells_changed = current.spatial_cells != new_spatial_cells;
-        let section_changed = old_section != new_section;
-        let spatial_index_changed = spatial_cells_changed || section_changed;
-        let current_section_order = current.query_order.insertion;
-        let hard_collision_relevant = current.hard_collision_relevant;
+        let new_spatial_cell_bounds = EntitySpatialCellBounds::from_aabb(&new_bounding_box);
+        let spatial_cells_changed = current.spatial_cell_bounds != new_spatial_cell_bounds;
 
-        let Some(entity_slot) = state.live_by_id.slot(entity_id) else {
-            return Err(EntityMoveError::NotLive { entity_id });
-        };
-
+        // Nearly every tick of a moving mob stays inside one spatial cell, one section and
+        // one chunk. That case only needs the cached box refreshed: visibility, accessibility
+        // and tick membership are all keyed on the chunk, which did not change, so recomputing
+        // them would just re-derive the values already in the entry.
         if !section_changed && !spatial_cells_changed {
             if let Some(entry) = state.live_by_id.get_mut(entity_id) {
                 entry.bounding_box = new_bounding_box;
@@ -1302,18 +1300,38 @@ impl WorldEntityManager {
                 new_section,
                 old_chunk,
                 new_chunk,
-                old_accessible,
-                new_accessible,
-                old_ticking,
-                new_ticking,
+                old_accessible: current.accessible,
+                new_accessible: current.accessible,
+                old_ticking: current.ticking,
+                new_ticking: current.ticking,
             });
         }
+
+        let old_spatial_cells = current.spatial_cell_bounds.cells();
+        let old_accessible = Self::is_accessible(&state, current);
+        let new_accessible = Self::is_accessible_at(&state, current.ownership, new_chunk);
+        let old_ticking = current.ticking;
+        let new_visibility = Self::lifecycle_visibility_for(
+            current.ownership,
+            current.entity.is_always_ticking(),
+            Self::chunk_visibility(&state, new_chunk),
+        );
+        let new_ticking = new_visibility.is_ticking();
+
+        let new_spatial_cells = new_spatial_cell_bounds.cells();
+        let spatial_index_changed = spatial_cells_changed || section_changed;
+        let current_section_order = current.query_order.insertion;
+        let hard_collision_relevant = current.hard_collision_relevant;
+
+        let Some(entity_slot) = state.live_by_id.slot(entity_id) else {
+            return Err(EntityMoveError::NotLive { entity_id });
+        };
 
         // A new section changes the query order, so every cell has to be re-sorted.
         let retained = if section_changed {
             RetainedSpatialCells::NONE
         } else {
-            RetainedSpatialCells::between(&current.spatial_cells, &new_spatial_cells)
+            RetainedSpatialCells::between(&old_spatial_cells, &new_spatial_cells)
         };
 
         if section_changed {
@@ -1332,10 +1350,9 @@ impl WorldEntityManager {
                 return Err(EntityMoveError::NotLive { entity_id });
             };
 
-            let previous_cells = mem::take(&mut entry.spatial_cells);
             Self::remove_from_spatial_indexes(
                 &mut state,
-                &previous_cells,
+                entry.spatial_cell_bounds,
                 entity_slot,
                 hard_collision_relevant,
                 retained.current,
@@ -1349,7 +1366,7 @@ impl WorldEntityManager {
             entry.accessible = new_accessible;
 
             if spatial_index_changed {
-                entry.spatial_cells = new_spatial_cells;
+                entry.spatial_cell_bounds = new_spatial_cell_bounds;
             }
 
             if section_changed {
@@ -1391,21 +1408,24 @@ impl WorldEntityManager {
             state.accessible_order.insert(entity_id);
         }
 
-        if old_ticking && !new_ticking {
-            state.tick_list.remove(entity_id);
-            self.sync_ticking_entity_count(&state);
-        } else if !old_ticking && new_ticking {
+        if old_ticking != new_ticking {
             let ManagerState {
                 live_by_id,
                 tick_list,
                 ..
             } = &mut *state;
 
-            if let Some(entry) = live_by_id.get(entity_id) {
-                tick_list.add(&entry.entity);
+            if let Some(entry) = live_by_id.get_mut(entity_id) {
+                entry.ticking = new_ticking;
+                if new_ticking {
+                    tick_list.add(&entry.entity);
+                } else {
+                    tick_list.remove(entity_id);
+                }
             }
             self.sync_ticking_entity_count(&state);
         }
+
 
         Ok(EntityMoveUpdate {
             entity_id,
@@ -1432,10 +1452,10 @@ impl WorldEntityManager {
         };
 
         let bounding_box = current.entity.bounding_box();
-        let new_spatial_cells = EntitySpatialCellBounds::from_aabb(&bounding_box).cells();
+        let new_spatial_cell_bounds = EntitySpatialCellBounds::from_aabb(&bounding_box);
         let hard_collision_relevant = current.hard_collision_relevant;
 
-        if current.spatial_cells == new_spatial_cells {
+        if current.spatial_cell_bounds == new_spatial_cell_bounds {
             if let Some(entry) = state.live_by_id.get_mut(entity_id) {
                 entry.bounding_box = bounding_box;
             }
@@ -1443,13 +1463,10 @@ impl WorldEntityManager {
             return;
         }
 
-        let retained = RetainedSpatialCells::between(&current.spatial_cells, &new_spatial_cells);
-
-        let Some(entry) = state.live_by_id.get_mut(entity_id) else {
-            return;
-        };
-
-        let previous_cells = mem::take(&mut entry.spatial_cells);
+        let previous_cell_bounds = current.spatial_cell_bounds;
+        let previous_cells = previous_cell_bounds.cells();
+        let next_cells = new_spatial_cell_bounds.cells();
+        let retained = RetainedSpatialCells::between(&previous_cells, &next_cells);
 
         let Some(entity_slot) = state.live_by_id.slot(entity_id) else {
             return;
@@ -1457,7 +1474,7 @@ impl WorldEntityManager {
 
         Self::remove_from_spatial_indexes(
             &mut state,
-            &previous_cells,
+            previous_cell_bounds,
             entity_slot,
             hard_collision_relevant,
             retained.current,
@@ -1465,7 +1482,7 @@ impl WorldEntityManager {
 
         if let Some(entry) = state.live_by_id.get_mut(entity_id) {
             entry.bounding_box = bounding_box;
-            entry.spatial_cells = new_spatial_cells;
+            entry.spatial_cell_bounds = new_spatial_cell_bounds;
         }
 
         Self::insert_into_spatial_indexes(
@@ -2299,24 +2316,18 @@ impl WorldEntityManager {
             .unwrap_or(EntityVisibility::Hidden)
     }
 
-    fn effective_visibility(
-        entry: &EntityEntry,
+    fn lifecycle_visibility_for(
+        ownership: EntityOwnership,
+        always_ticking: bool,
         chunk_visibility: EntityVisibility,
     ) -> EntityVisibility {
-        if entry.entity.is_always_ticking() {
+        if always_ticking {
             return EntityVisibility::Ticking;
         }
-        if entry.ownership == EntityOwnership::External {
+        if ownership == EntityOwnership::External {
             return EntityVisibility::Tracked;
         }
         chunk_visibility
-    }
-
-    fn lifecycle_visibility_for(
-        entry: &EntityEntry,
-        chunk_visibility: EntityVisibility,
-    ) -> EntityVisibility {
-        Self::effective_visibility(entry, chunk_visibility)
     }
 
     fn apply_entity_lifecycle_after_insert(
@@ -2326,8 +2337,11 @@ impl WorldEntityManager {
         let Some(entry) = state.live_by_id.get(entity_id) else {
             return EntityLifecycleChanges::default();
         };
-        let visibility =
-            Self::lifecycle_visibility_for(entry, Self::chunk_visibility(state, entry.chunk));
+        let visibility = Self::lifecycle_visibility_for(
+            entry.ownership,
+            entry.entity.is_always_ticking(),
+            Self::chunk_visibility(state, entry.chunk),
+        );
         let entity = Arc::clone(&entry.entity);
         let should_tick = visibility.is_ticking();
 
@@ -2361,12 +2375,16 @@ impl WorldEntityManager {
                 continue;
             }
 
-            let old_visibility = Self::lifecycle_visibility_for(entry, previous);
-            let new_visibility = Self::lifecycle_visibility_for(entry, new);
+            let always_ticking = entry.entity.is_always_ticking();
+            let old_visibility =
+                Self::lifecycle_visibility_for(entry.ownership, always_ticking, previous);
+            let new_visibility =
+                Self::lifecycle_visibility_for(entry.ownership, always_ticking, new);
             if old_visibility == new_visibility {
                 continue;
             }
 
+            entry.ticking = new_visibility.is_ticking();
             let entity = Arc::clone(&entry.entity);
             if old_visibility.is_ticking()
                 && !new_visibility.is_ticking()
@@ -2534,9 +2552,16 @@ impl WorldEntityManager {
     fn insert_live_entry(state: &mut ManagerState, mut entry: EntityEntry) {
         let entity_id = entry.entity.id();
         entry.bounding_box = entry.entity.bounding_box();
-        entry.spatial_cells = EntitySpatialCellBounds::from_aabb(&entry.bounding_box).cells();
+        entry.spatial_cell_bounds = EntitySpatialCellBounds::from_aabb(&entry.bounding_box);
         let is_accessible = Self::is_accessible_at(state, entry.ownership, entry.chunk);
         entry.accessible = is_accessible;
+        let chunk_visibility = Self::chunk_visibility(state, entry.chunk);
+        let visibility = Self::lifecycle_visibility_for(
+            entry.ownership,
+            entry.entity.is_always_ticking(),
+            chunk_visibility,
+        );
+        entry.ticking = visibility.is_ticking();
         assert!(
             !state.live_by_id.contains_key(entity_id),
             "entity id {entity_id} is already registered in the world entity manager"
@@ -2643,7 +2668,7 @@ impl WorldEntityManager {
         Self::remove_from_section(state, entry.section, entity_id);
         Self::remove_from_spatial_indexes(
             state,
-            &entry.spatial_cells,
+            entry.spatial_cell_bounds,
             entity_slot,
             entry.hard_collision_relevant,
             None,
@@ -2722,7 +2747,7 @@ impl WorldEntityManager {
     /// Removes `entity_slot` from every spatial index it belongs to, keeping cells inside `retained`.
     fn remove_from_spatial_indexes(
         state: &mut ManagerState,
-        cells: &[EntitySpatialCell],
+        cells: EntitySpatialCellBounds,
         entity_slot: EntitySlot,
         hard_collision_relevant: bool,
         retained: Option<EntitySpatialCellBounds>,
@@ -2777,22 +2802,30 @@ impl WorldEntityManager {
             EntityCollisionCandidates::HardCollisionRelevant => &mut state.by_hard_collision_cell,
         };
 
-        for cell in &entry.spatial_cells {
-            if !accept_cell(*cell) {
-                continue;
-            }
+        // Walk the cell range directly: materializing it into a `SmallVec` first was
+        // one allocation per index update on the movement path.
+        let (minimum, maximum) = entry.spatial_cell_bounds.corners();
+        for x in minimum.x..=maximum.x {
+            for y in minimum.y..=maximum.y {
+                for z in minimum.z..=maximum.z {
+                    let cell = EntitySpatialCell { x, y, z };
+                    if !accept_cell(cell) {
+                        continue;
+                    }
 
-            let entries = spatial_index.entry(*cell).or_default();
-            let insertion_index = entries
-                .entities
-                .partition_point(|slot| state.live_by_id.entry(*slot).query_order < query_order);
-            entries.entities.insert(insertion_index, entity_slot);
+                    let entries = spatial_index.entry(cell).or_default();
+                    let insertion_index = entries.entities.partition_point(|slot| {
+                        state.live_by_id.entry(*slot).query_order < query_order
+                    });
+                    entries.entities.insert(insertion_index, entity_slot);
+                }
+            }
         }
     }
 
     fn remove_from_spatial_cells(
         state: &mut ManagerState,
-        cells: &[EntitySpatialCell],
+        cells: EntitySpatialCellBounds,
         entity_slot: EntitySlot,
         candidates: EntityCollisionCandidates,
         retained_bounds: Option<EntitySpatialCellBounds>,
@@ -2817,7 +2850,7 @@ impl WorldEntityManager {
 
     fn remove_from_spatial_cells_matching(
         state: &mut ManagerState,
-        cells: &[EntitySpatialCell],
+        cells: EntitySpatialCellBounds,
         entity_slot: EntitySlot,
         candidates: EntityCollisionCandidates,
         accept_cell: impl Fn(EntitySpatialCell) -> bool,
@@ -2827,27 +2860,33 @@ impl WorldEntityManager {
             EntityCollisionCandidates::HardCollisionRelevant => &mut state.by_hard_collision_cell,
         };
 
-        for cell in cells {
-            if !accept_cell(*cell) {
-                continue;
-            }
+        let (minimum, maximum) = cells.corners();
+        for x in minimum.x..=maximum.x {
+            for y in minimum.y..=maximum.y {
+                for z in minimum.z..=maximum.z {
+                    let cell = EntitySpatialCell { x, y, z };
+                    if !accept_cell(cell) {
+                        continue;
+                    }
 
-            let remove_cell = if let Some(entries) = spatial_index.get_mut(cell) {
-                if let Some(index) = entries
-                    .entities
-                    .iter()
-                    .position(|slot| *slot == entity_slot)
-                {
-                    entries.entities.remove(index);
+                    let remove_cell = if let Some(entries) = spatial_index.get_mut(&cell) {
+                        if let Some(index) = entries
+                            .entities
+                            .iter()
+                            .position(|slot| *slot == entity_slot)
+                        {
+                            entries.entities.remove(index);
+                        }
+
+                        entries.entities.is_empty()
+                    } else {
+                        false
+                    };
+
+                    if remove_cell {
+                        spatial_index.remove(&cell);
+                    }
                 }
-
-                entries.entities.is_empty()
-            } else {
-                false
-            };
-
-            if remove_cell {
-                spatial_index.remove(cell);
             }
         }
     }

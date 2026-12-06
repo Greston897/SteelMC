@@ -270,8 +270,13 @@ fn has_malus(mob: &(impl PathfinderMob + ?Sized), pos: BlockPos) -> bool {
     let Some(world) = mob.level() else {
         return true;
     };
-    let mut context = PathfindingContext::new(world.as_ref(), mob.block_position());
-    let path_type = WalkPathEvaluator::path_type_static(&mut context, pos);
+    let mob_position = mob.block_position();
+    // Ten sampled positions per stroll decision each used to build an uncached context and
+    // re-read the same blocks. The world's goal cache makes the repeats free.
+    let path_type = world.with_goal_path_type_cache(|cache| {
+        let mut context = PathfindingContext::with_cache(world.as_ref(), mob_position, cache);
+        WalkPathEvaluator::path_type_static(&mut context, pos)
+    });
     mob.get_pathfinding_malus(path_type) != 0.0
 }
 

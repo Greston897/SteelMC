@@ -1470,14 +1470,36 @@ impl EntityBase {
         *self.level_callback.lock() = callback;
     }
 
+    /// Writes `pos` into the state under an already-held lock.
+    ///
+    /// Returns whether the position actually changed.
+    fn apply_position(state: &mut EntityBaseState, pos: DVec3) -> bool {
+        let old = state.position;
+        state.position = pos;
+        state.bounding_box = EntityBaseState::make_bounding_box(pos, state.dimensions);
+        if BlockPos::containing(old.x, old.y, old.z) != BlockPos::containing(pos.x, pos.y, pos.z) {
+            state.in_block_state = None;
+        }
+        old != pos
+    }
+
     /// Sets the entity's position through the active level callback.
     #[must_use = "movement commits can fail when world entity state rejects the update"]
     pub fn try_set_position(&self, pos: DVec3) -> Result<(), EntityMoveError> {
         require_finite_position(pos, "position");
-        let old_pos = self.state.lock().position;
+        // One state lock covers reading the old position and committing the new one.
+        // Every moving entity pays this twice per tick (travel and the position
+        // commit), and the read used to take the lock on its own.
         let callback = self.level_callback.lock().clone();
-        callback.validate_move(old_pos, pos)?;
-        self.set_position_local_unchecked(pos);
+        let (old_pos, moved) = {
+            let mut state = self.state.lock();
+            callback.validate_move(state.position, pos)?;
+            let old_pos = state.position;
+            (old_pos, Self::apply_position(&mut state, pos))
+        };
+        if moved {
+            self.set_ear_sleeping(false);
+        }
         if let Err(error) = callback.on_move_committed(old_pos, pos) {
             self.set_position_local_unchecked(old_pos);
             return Err(error);
@@ -1502,15 +1524,7 @@ impl EntityBase {
         require_finite_position(pos, "position");
         let moved = {
             let mut state = self.state.lock();
-            let old = state.position;
-            state.position = pos;
-            state.bounding_box = EntityBaseState::make_bounding_box(pos, state.dimensions);
-            if BlockPos::containing(old.x, old.y, old.z)
-                != BlockPos::containing(pos.x, pos.y, pos.z)
-            {
-                state.in_block_state = None;
-            }
-            old != pos
+            Self::apply_position(&mut state, pos)
         };
         if moved {
             self.set_ear_sleeping(false);

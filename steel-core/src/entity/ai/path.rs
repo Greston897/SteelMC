@@ -1,5 +1,7 @@
 //! Path type, cache, and malus state used by vanilla mob pathfinding.
 
+use std::cell::Cell;
+
 use steel_utils::{BlockPos, BlockStateId, PackedBlockPos};
 
 use crate::entity::ai::node::Node;
@@ -402,6 +404,14 @@ pub struct PathfindingContext<'a> {
     level: &'a dyn LevelReader,
     cache: Option<&'a mut PathTypeCache>,
     mob_position: BlockPos,
+    /// Last `(position, state)` read through this context.
+    ///
+    /// Path evaluation reads the same block up to three times in a row (the step
+    /// being classified, then the block below it, then its neighbours), and the
+    /// surrounding goal code reads one position per `has_malus`/`is_stable`
+    /// probe. Vanilla caches this in the world; keeping the most recent read here
+    /// gives the same effect without a shared cache write path.
+    last_block_read: Cell<Option<(BlockPos, BlockStateId)>>,
 }
 
 impl<'a> PathfindingContext<'a> {
@@ -411,6 +421,7 @@ impl<'a> PathfindingContext<'a> {
             level,
             cache: None,
             mob_position,
+            last_block_read: Cell::new(None),
         }
     }
 
@@ -424,6 +435,7 @@ impl<'a> PathfindingContext<'a> {
             level,
             cache: Some(cache),
             mob_position,
+            last_block_read: Cell::new(None),
         }
     }
 
@@ -438,7 +450,15 @@ impl<'a> PathfindingContext<'a> {
 
     #[must_use]
     pub fn get_block_state(&self, pos: BlockPos) -> BlockStateId {
-        self.level.get_block_state(pos)
+        if let Some((cached_pos, cached_state)) = self.last_block_read.get()
+            && cached_pos == pos
+        {
+            return cached_state;
+        }
+
+        let block_state = self.level.get_block_state(pos);
+        self.last_block_read.set(Some((pos, block_state)));
+        block_state
     }
 
     #[must_use]
