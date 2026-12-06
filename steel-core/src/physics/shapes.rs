@@ -331,6 +331,11 @@ mod tests {
 
     use super::*;
 
+    const HALF_A_BOXES: &[BlockLocalAabb] = &[BlockLocalAabb::new(0.0, 0.0, 0.0, 0.5, 1.0, 1.0)];
+    const HALF_B_BOXES: &[BlockLocalAabb] = &[BlockLocalAabb::new(0.5, 0.0, 0.0, 1.0, 1.0, 1.0)];
+    const FLOATING_BOXES: &[BlockLocalAabb] = &[BlockLocalAabb::new(0.0, 0.0, 0.0, 1.0, 0.5, 1.0)];
+    const HALF_X_BOXES: &[BlockLocalAabb] = &[BlockLocalAabb::new(0.0, 0.0, 0.0, 0.5, 1.0, 1.0)];
+
     const fn cells(u_start: usize, u_end: usize, v_start: usize, v_end: usize) -> FaceCells {
         FaceCells {
             u_start,
@@ -485,10 +490,8 @@ mod tests {
 
     #[test]
     fn face_coverage_is_full_only_when_both_shapes_together_cover_it() {
-        let half_a =
-            VoxelShape::from_boxes(&[BlockLocalAabb::new(0.0, 0.0, 0.0, 0.5, 1.0, 1.0)]);
-        let half_b =
-            VoxelShape::from_boxes(&[BlockLocalAabb::new(0.5, 0.0, 0.0, 1.0, 1.0, 1.0)]);
+        let half_a = VoxelShape::from_boxes(HALF_A_BOXES);
+        let half_b = VoxelShape::from_boxes(HALF_B_BOXES);
 
         // Each half alone leaves half the face open; together they seal it.
         assert!(!merged_face_occludes(half_a, VoxelShape::EMPTY, Direction::Up));
@@ -496,16 +499,14 @@ mod tests {
         assert!(merged_face_occludes(half_a, half_b, Direction::Up));
 
         // Rows that do not reach the shared boundary contribute nothing.
-        let floating =
-            VoxelShape::from_boxes(&[BlockLocalAabb::new(0.0, 0.0, 0.0, 1.0, 0.5, 1.0)]);
+        let floating = VoxelShape::from_boxes(FLOATING_BOXES);
         assert!(!merged_face_occludes(floating, VoxelShape::EMPTY, Direction::Up));
         assert!(merged_face_occludes(floating, VoxelShape::EMPTY, Direction::Down));
     }
 
     #[test]
     fn offset_shape_occlusion_matches_the_unoffset_grid() {
-        let shape =
-            VoxelShape::from_boxes(&[BlockLocalAabb::new(0.0, 0.0, 0.0, 0.5, 1.0, 1.0)]);
+        let shape = VoxelShape::from_boxes(HALF_X_BOXES);
         let unshifted = OffsetVoxelShape::without_offset(shape);
         assert!(!merged_offset_face_occludes(
             unshifted,
