@@ -155,16 +155,20 @@ impl Drop for MobTickPhases {
 
 /// Starts timing `phase`, or a no-op span when profiling is off.
 #[inline]
+/// Starts timing `phase`, or returns an inert guard when phase timing is off.
+///
+/// The disabled path must stay free of `Instant::now()`: these guards sit inside the
+/// entity movement and goal loops, which run hundreds of times per tick, and a
+/// clock read on every one of them was itself a measurable cost. `Instant` cannot be
+/// const-constructed, so the inert guard stores no start time at all.
+#[inline]
 pub(crate) fn phase_span(phase: MobTickPhase) -> MobTickSpan {
     if PHASES_ENABLED.with(Cell::get) {
-        MobTickSpan {
-            phase: Some(phase),
-            start: Instant::now(),
-        }
+        MobTickSpan::running(phase)
     } else {
         MobTickSpan {
             phase: None,
-            start: Instant::now(),
+            start: None,
         }
     }
 }
@@ -172,16 +176,27 @@ pub(crate) fn phase_span(phase: MobTickPhase) -> MobTickSpan {
 /// Guard that records one phase duration on drop.
 pub(crate) struct MobTickSpan {
     phase: Option<MobTickPhase>,
-    start: Instant,
+    /// Start timestamp, present only while this guard is actually timing.
+    start: Option<Instant>,
+}
+
+impl MobTickSpan {
+    #[inline]
+    fn running(phase: MobTickPhase) -> Self {
+        Self {
+            phase: Some(phase),
+            start: Some(Instant::now()),
+        }
+    }
 }
 
 impl Drop for MobTickSpan {
     fn drop(&mut self) {
-        let Some(phase) = self.phase else {
+        let (Some(phase), Some(start)) = (self.phase, self.start) else {
             return;
         };
-        let elapsed = self.start.elapsed();
         let index = phase.index();
+        let elapsed = start.elapsed();
         PHASE_BATCH.with_borrow_mut(|batch| batch[index].add(elapsed));
     }
 }
