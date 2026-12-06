@@ -106,7 +106,7 @@ pub(crate) fn get_new_liquid_cached(
 /// reusing both the horizontal state grid and the local chunk holder cache.
 #[must_use]
 fn get_new_liquid_in_context(
-    ctx: &mut SpreadContext<'_>,
+    ctx: &mut SpreadContext<'_, '_>,
     pos: BlockPos,
     state: BlockStateId,
     drop_off: u8,
@@ -260,7 +260,7 @@ fn can_flow_down_into(
 /// Uses `canPassThrough` = `canMaybePassThrough` + `canHoldSpecificFluid`.
 #[must_use]
 fn get_slope_distance(
-    ctx: &mut SpreadContext<'_>,
+    ctx: &mut SpreadContext<'_, '_>,
     pos: BlockPos,
     state: BlockStateId,
     depth: u8,
@@ -349,8 +349,16 @@ pub fn get_spread(
     drop_off: u8,
     slope_find_distance: u8,
 ) -> Vec<(Direction, FluidState)> {
-    let (spreads, spread_count) =
-        get_spread_inline(world, pos, state, fluid_id, drop_off, slope_find_distance);
+    let mut chunk_cache = LocalFullChunkHolderCache::new();
+    let (spreads, spread_count) = get_spread_inline(
+        world,
+        pos,
+        state,
+        fluid_id,
+        drop_off,
+        slope_find_distance,
+        &mut chunk_cache,
+    );
     spreads.into_iter().take(spread_count).flatten().collect()
 }
 
@@ -365,9 +373,10 @@ pub(crate) fn get_spread_inline(
     fluid_id: FluidRef,
     drop_off: u8,
     slope_find_distance: u8,
+    chunk_cache: &mut LocalFullChunkHolderCache,
 ) -> ([Option<(Direction, FluidState)>; 4], usize) {
     let flowing_fluid = fluid_id.flowing_variant();
-    let mut ctx = SpreadContext::new(world, pos, fluid_id, flowing_fluid);
+    let mut ctx = SpreadContext::new(world, pos, fluid_id, flowing_fluid, chunk_cache);
     ctx.cache_block_state(pos, state);
 
     let mut candidates: [Option<(Direction, FluidState, FluidState, u16)>; 4] = [None; 4];

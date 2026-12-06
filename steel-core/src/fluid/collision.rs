@@ -25,6 +25,7 @@ use steel_utils::{BlockPos, BlockStateId};
 // cached per chunk, so the extra index has not been worth the invalidation cost.
 
 /// Checks if fluid can pass through a wall between two positions.
+#[inline]
 #[must_use]
 pub fn can_pass_through_wall(
     world: &Arc<World>,
@@ -38,10 +39,20 @@ pub fn can_pass_through_wall(
         return false;
     }
 
-    if static_collision_kind(from_state) == StaticCollisionKind::Empty
-        && static_collision_kind(to_state) == StaticCollisionKind::Empty
-    {
+    let from_kind = static_collision_kind(from_state);
+    let to_kind = static_collision_kind(to_state);
+
+    if from_kind == StaticCollisionKind::Empty && to_kind == StaticCollisionKind::Empty {
         return true;
+    }
+
+    // A static full cube seals the face outright. `compute_collision_state_meta`
+    // classifies a state as `Dynamic` as soon as its collision shape uses a
+    // positional offset, so `FullCube` guarantees the shape is the whole
+    // `[0..1]^3` cube and `merged_offset_face_occludes` would return `true`.
+    // Answering here skips two shape constructions on the hottest wall case.
+    if from_kind == StaticCollisionKind::FullCube || to_kind == StaticCollisionKind::FullCube {
+        return false;
     }
 
     let from_shape = from_state.get_collision_shape_at(from);
@@ -153,10 +164,64 @@ pub fn can_pass_horizontally_internal(state: BlockStateId, target_fluid_id: Flui
 #[cfg(test)]
 mod tests {
     use crate::behavior::init_behaviors;
+    use crate::test_support::{fresh_test_world, insert_ready_full_chunk};
     use steel_registry::blocks::properties::{BlockStateProperties, SlabType};
     use steel_registry::{init_vanilla_registry, vanilla_blocks, vanilla_fluids};
+    use steel_utils::ChunkPos;
 
     use super::*;
+
+    /// The `FullCube` shortcut in [`can_pass_through_wall`] must agree with
+    /// asking `merged_offset_face_occludes` directly for every state pairing
+    /// the fluid code can meet here.
+    #[test]
+    fn full_cube_shortcut_matches_the_offset_shape_check() {
+        init_vanilla_registry();
+        init_behaviors();
+
+        let fixture = fresh_test_world("fluid_wall_full_cube_shortcut");
+        let world = &fixture.world;
+        insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+
+        let from = BlockPos::new(4, 64, 4);
+        let to = from.east();
+        let states = [
+            vanilla_blocks::AIR.default_state(),
+            vanilla_blocks::WATER.default_state(),
+            vanilla_blocks::STONE.default_state(),
+            vanilla_blocks::OAK_SLAB
+                .default_state()
+                .set_value(&BlockStateProperties::SLAB_TYPE, SlabType::Bottom),
+            vanilla_blocks::OAK_FENCE.default_state(),
+            vanilla_blocks::OAK_STAIRS.default_state(),
+            vanilla_blocks::OAK_LEAVES
+                .default_state()
+                .set_value(&BlockStateProperties::WATERLOGGED, true),
+        ];
+
+        for from_state in states {
+            for to_state in states {
+                let expected = {
+                    let shape_a = from_state.get_collision_shape_at(from);
+                    let shape_b = to_state.get_collision_shape_at(to);
+                    !merged_offset_face_occludes(shape_a, shape_b, Direction::East)
+                };
+
+                assert_eq!(
+                    can_pass_through_wall(
+                        world,
+                        from,
+                        from_state,
+                        to,
+                        to_state,
+                        Direction::East
+                    ),
+                    expected,
+                    "{from_state:?} -> {to_state:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn waterlogged_source_blocks_block_same_fluid_flowing_variant_spread() {

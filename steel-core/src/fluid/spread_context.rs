@@ -38,7 +38,7 @@ const WALL_TRUE: u8 = 2;
 ///
 /// Vanilla slope finding stays within `slope_find_distance <= 4` of the origin, so an inline
 /// `11x11` stack grid handles every normal lookup with zero heap allocations and no hashing.
-pub(super) struct SpreadContext<'a> {
+pub(super) struct SpreadContext<'w, 'c> {
     /// Inline cache for block states within `[-5..=5]` on X and Z.
     state_grid: [Option<BlockStateId>; SPREAD_GRID_LEN],
     /// Inline cache for hole results within `[-5..=5]` on X and Z.
@@ -49,9 +49,13 @@ pub(super) struct SpreadContext<'a> {
     state_overflow: Option<FxHashMap<i16, BlockStateId>>,
     hole_overflow: Option<FxHashMap<i16, bool>>,
     /// Local Full-chunk holder cache shared across reads in this spread calculation.
-    chunk_cache: LocalFullChunkHolderCache,
+    ///
+    /// Borrowed from the caller so a whole scheduled fluid tick (tick, spread and
+    /// slope search) reuses the same four holder entries instead of rebuilding
+    /// the cache for every helper call.
+    chunk_cache: &'c mut LocalFullChunkHolderCache,
     /// Reference to world for cache misses.
-    world: &'a Arc<World>,
+    world: &'w Arc<World>,
     /// The block from which spreading originates — used to compute relative cache keys.
     origin: BlockPos,
     /// The fluid being spread.
@@ -60,17 +64,18 @@ pub(super) struct SpreadContext<'a> {
     flowing_fluid: FluidRef,
 }
 
-impl<'a> SpreadContext<'a> {
+impl<'w, 'c> SpreadContext<'w, 'c> {
     /// Creates a new `SpreadContext` anchored at `origin`.
     ///
     /// `origin` must be the block that triggered the spread (the block passed to
     /// `get_spread()`), matching vanilla's `new FlowingFluid.SpreadContext(level, blockPos)`.
     #[must_use]
     pub(super) const fn new(
-        world: &'a Arc<World>,
+        world: &'w Arc<World>,
         origin: BlockPos,
         fluid_id: FluidRef,
         flowing_fluid: FluidRef,
+        chunk_cache: &'c mut LocalFullChunkHolderCache,
     ) -> Self {
         Self {
             state_grid: [None; SPREAD_GRID_LEN],
@@ -78,7 +83,7 @@ impl<'a> SpreadContext<'a> {
             wall_grid: [WALL_UNCACHED; SPREAD_GRID_LEN * HORIZONTAL_DIRECTIONS],
             state_overflow: None,
             hole_overflow: None,
-            chunk_cache: LocalFullChunkHolderCache::new(),
+            chunk_cache,
             world,
             origin,
             fluid_id,
@@ -102,7 +107,7 @@ impl<'a> SpreadContext<'a> {
     #[must_use]
     pub(super) fn get_block_state_vertical(&mut self, pos: BlockPos) -> BlockStateId {
         self.world
-            .get_block_state_with_local_holder_cache(pos, &mut self.chunk_cache)
+            .get_block_state_with_local_holder_cache(pos, &mut *self.chunk_cache)
     }
 
     const fn grid_index(&self, pos: BlockPos) -> Option<usize> {
@@ -172,7 +177,7 @@ impl<'a> SpreadContext<'a> {
             }
             let state = self
                 .world
-                .get_block_state_with_local_holder_cache(pos, &mut self.chunk_cache);
+                .get_block_state_with_local_holder_cache(pos, &mut *self.chunk_cache);
             self.state_grid[idx] = Some(state);
             return state;
         }
@@ -184,7 +189,7 @@ impl<'a> SpreadContext<'a> {
         }
         let state = self
             .world
-            .get_block_state_with_local_holder_cache(pos, &mut self.chunk_cache);
+            .get_block_state_with_local_holder_cache(pos, &mut *self.chunk_cache);
         overflow.insert(key, state);
         state
     }
@@ -213,7 +218,7 @@ impl<'a> SpreadContext<'a> {
             let below = pos.below();
             let below_state = self
                 .world
-                .get_block_state_with_local_holder_cache(below, &mut self.chunk_cache);
+                .get_block_state_with_local_holder_cache(below, &mut *self.chunk_cache);
             let result = is_hole_with_flowing(
                 self.world,
                 pos,
@@ -238,7 +243,7 @@ impl<'a> SpreadContext<'a> {
         let below = pos.below();
         let below_state = self
             .world
-            .get_block_state_with_local_holder_cache(below, &mut self.chunk_cache);
+            .get_block_state_with_local_holder_cache(below, &mut *self.chunk_cache);
         let result = is_hole_with_flowing(
             self.world,
             pos,
@@ -256,7 +261,7 @@ impl<'a> SpreadContext<'a> {
 
     /// Returns a reference to the world.
     #[must_use]
-    pub(super) const fn world(&self) -> &'a Arc<World> {
+    pub(super) const fn world(&self) -> &'w Arc<World> {
         self.world
     }
 }
