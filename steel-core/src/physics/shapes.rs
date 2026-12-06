@@ -494,14 +494,26 @@ mod tests {
         let half_b = VoxelShape::from_boxes(HALF_B_BOXES);
 
         // Each half alone leaves half the face open; together they seal it.
-        assert!(!merged_face_occludes(half_a, VoxelShape::EMPTY, Direction::Up));
+        assert!(!merged_face_occludes(
+            half_a,
+            VoxelShape::EMPTY,
+            Direction::Up
+        ));
         assert!(!merged_face_occludes(half_a, half_a, Direction::Up));
         assert!(merged_face_occludes(half_a, half_b, Direction::Up));
 
         // Rows that do not reach the shared boundary contribute nothing.
         let floating = VoxelShape::from_boxes(FLOATING_BOXES);
-        assert!(!merged_face_occludes(floating, VoxelShape::EMPTY, Direction::Up));
-        assert!(merged_face_occludes(floating, VoxelShape::EMPTY, Direction::Down));
+        assert!(!merged_face_occludes(
+            floating,
+            VoxelShape::EMPTY,
+            Direction::Up
+        ));
+        assert!(merged_face_occludes(
+            floating,
+            VoxelShape::EMPTY,
+            Direction::Down
+        ));
     }
 
     #[test]

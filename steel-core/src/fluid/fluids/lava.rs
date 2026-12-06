@@ -25,8 +25,8 @@ use crate::behavior::blocks::FireBlock;
 use crate::entity::{Entity, InsideBlockEffectCollector, InsideBlockEffectType};
 use crate::fluid::{FlowingFluid, FluidBehavior, get_flow as flowing_fluid_flow};
 use crate::fluid::{
-    FluidRef, FluidState, FluidStateExt, FluidTickCache, get_fluid_state, get_height, is_lava_fluid,
-    is_water_fluid, lava_id, liquid_block_state,
+    FluidRef, FluidState, FluidStateExt, FluidTickCache, get_fluid_state, get_height,
+    is_lava_fluid, is_water_fluid, lava_id, liquid_block_state,
 };
 use crate::world::World;
 const NORMAL_LAVA_ENTITY_FLOW_SCALE: f64 = 0.002_333_333_333_333_333_5;

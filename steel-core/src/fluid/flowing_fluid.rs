@@ -120,8 +120,7 @@ pub trait FlowingFluid: FluidBehavior {
         }
 
         let below = pos.below();
-        let below_state =
-            world.get_block_state_with_local_holder_cache(below, chunk_cache.inner());
+        let below_state = world.get_block_state_with_local_holder_cache(below, chunk_cache.inner());
         let below_fluid = below_state.get_fluid_state();
 
         // Vanilla: canMaybePassThrough (source check + canHoldAnyFluid + wall check)
