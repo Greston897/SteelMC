@@ -1639,10 +1639,7 @@ impl WorldEntityManager {
     ) -> Vec<WorldAabb> {
         let mut boxes = Vec::new();
         self.push_movement_collision_boxes_in_aabb_matching(
-            aabb,
-            candidates,
-            predicate,
-            &mut boxes,
+            aabb, candidates, predicate, &mut boxes,
         );
         boxes
     }
