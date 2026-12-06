@@ -362,8 +362,12 @@ thread_local! {
 
 impl CollisionScratch {
     fn take() -> Self {
+        // `try_with` keeps thread teardown safe: once the thread-local is destroyed
+        // the pool is unavailable, and a fresh buffer is just as correct.
         COLLISION_SCRATCH
-            .with(|pool| pool.borrow_mut().pop())
+            .try_with(|pool| pool.borrow_mut().pop())
+            .ok()
+            .flatten()
             .unwrap_or_default()
     }
 
@@ -394,9 +398,13 @@ impl Drop for CollisionScratch {
     fn drop(&mut self) {
         self.entity_boxes.clear();
         self.all_boxes.clear();
-        COLLISION_SCRATCH.with(|pool| {
-            let mut pool = pool.borrow_mut();
-            if pool.len() < 2 {
+        // Dropping the last live scratch can run during thread teardown, when the
+        // thread-local is already destroyed; `with` would panic there and abort the
+        // process, so the recycle step is best effort.
+        let _ = COLLISION_SCRATCH.try_with(|pool| {
+            if let Ok(mut pool) = pool.try_borrow_mut()
+                && pool.len() < 2
+            {
                 pool.push(std::mem::take(self));
             }
         });

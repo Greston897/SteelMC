@@ -558,8 +558,7 @@ fn apply_block_effect_segment(
                 pos,
                 entity_inside_shape,
             );
-            let inside_fluid =
-                collided_with_fluid(world, fluid_state, pos, from, to, swept_box);
+            let inside_fluid = collided_with_fluid(world, fluid_state, pos, from, to, swept_box);
 
             if !(inside_block || inside_fluid) || !visited_blocks.insert(pos) {
                 return true;
