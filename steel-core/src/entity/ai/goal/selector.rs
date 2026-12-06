@@ -432,7 +432,7 @@ impl fmt::Debug for GoalSelector {
             .field("available_goals", &self.available_goals.len())
             .field("running_goals", &self.running_goal_count())
             .field("disabled_controls", &self.disabled_controls)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -779,13 +779,13 @@ mod tests {
             let startable = !candidate.is_running()
                 && !candidate.controls().intersects(selector.disabled_controls)
                 && candidate.controls().iter().all(|control| {
-                    match selector.available_goals.iter().position(|goal| {
+                    let holder = selector.available_goals.iter().position(|goal| {
                         goal.is_running() && goal.controls().contains(control)
-                    }) {
+                    });
+                    match holder {
                         Some(current) => {
                             let holder = &selector.available_goals[current];
-                            holder.goal.is_interruptable()
-                                && candidate.priority < holder.priority
+                            holder.goal.is_interruptable() && candidate.priority < holder.priority
                         }
                         None => true,
                     }
@@ -800,9 +800,11 @@ mod tests {
             let controls = selector.available_goals[index].controls();
             let mut displaced = Vec::new();
             for control in controls.iter() {
-                if let Some(current_index) = selector.available_goals.iter().position(|goal| {
+                let current = selector.available_goals.iter().position(|goal| {
                     goal.is_running() && goal.controls().contains(control)
-                }) && !displaced.contains(&current_index)
+                });
+                if let Some(current_index) = current
+                    && !displaced.contains(&current_index)
                 {
                     displaced.push(current_index);
                 }
