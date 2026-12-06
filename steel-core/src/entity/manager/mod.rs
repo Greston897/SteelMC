@@ -1688,7 +1688,8 @@ impl WorldEntityManager {
         // only to drop the rejected ones a few instructions later.
         let mut colliding_entities = self.movement_collision_candidate_snapshot(aabb, candidates);
         colliding_entities.retain(|entity| {
-            entity.bounding_box().intersects(*aabb) && predicate(entity.as_ref())
+            let intersects = entity.bounding_box().intersects(*aabb);
+            intersects && predicate(entity.as_ref())
         });
 
         // Vanilla first completes `getEntities`, including every selector callback, and only then

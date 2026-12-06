@@ -122,17 +122,16 @@ pub(crate) fn move_entity(
         delta
     };
 
-    let swept_aabb = sweep_aabb(&aabb, movement);
+    let swept = sweep_aabb(&aabb, movement);
     // Entity, world-border and block shapes land in one scratch buffer that is reused
     // across movements on this thread, instead of four fresh allocations per moving
     // entity per tick.
     let mut scratch = CollisionScratch::take();
-    scratch.collect_entity_collisions(world, &swept_aabb);
+    scratch.collect_entity_collisions(world, &swept);
 
     // Perform basic collision resolution. The swept box is the same one the entity
     // sweep just used, so it is handed down instead of being rebuilt.
-    let collision_result =
-        collide_with_world(state, movement, &aabb, &swept_aabb, world, &mut scratch);
+    let collision_result = collide_with_world(state, movement, &aabb, &swept, world, &mut scratch);
 
     // Try step-up if horizontal collision occurred
     if should_try_step_up(state, &collision_result, mover_type) {
@@ -495,13 +494,9 @@ fn try_step_up(
     }
     scratch.fill_combined(world, &step_sweep_aabb, state.block_collision_context());
     let collisions = &scratch.all_boxes;
+    let ground_step_y = ground_result.actual_movement.y;
     let mut candidate_heights = StepUpHeightCandidates::take();
-    candidate_heights.collect(
-        &grounded_aabb,
-        collisions,
-        max_step,
-        ground_result.actual_movement.y,
-    );
+    candidate_heights.collect(&grounded_aabb, collisions, max_step, ground_step_y);
     let candidates = candidate_heights.heights();
 
     let ground_dist_sq =
