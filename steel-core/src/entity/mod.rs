@@ -476,7 +476,7 @@ fn collided_with_fluid(
     block_pos: BlockPos,
     from: DVec3,
     to: DVec3,
-    entity: &dyn Entity,
+    entity_box_at_from: WorldAabb,
 ) -> bool {
     if fluid_state.is_empty() {
         return false;
@@ -492,12 +492,7 @@ fn collided_with_fluid(
         f64::from(block_pos.z() + 1),
     );
 
-    block_effects::collided_with_aabb_moving_from(
-        entity.make_bounding_box_at(from),
-        from,
-        to,
-        fluid_box,
-    )
+    block_effects::collided_with_aabb_moving_from(entity_box_at_from, from, to, fluid_box)
 }
 
 fn physics_state_for_move(entity: &dyn Entity) -> EntityPhysicsState {
@@ -533,6 +528,9 @@ fn apply_block_effect_segment(
         return BlockEffectSegmentResult::Complete(0);
     }
 
+    // The swept box is fixed for the whole segment; building it once avoids a
+    // dimension lookup per intersected block.
+    let swept_box = entity.make_bounding_box_at(from);
     let mut hit_iteration_limit = false;
     let Some(iterations) =
         block_effects::for_each_block_intersected_between(from, to, aabb, |pos, iteration| {
@@ -554,13 +552,14 @@ fn apply_block_effect_segment(
             let entity_inside_shape =
                 behavior.get_entity_inside_collision_shape(state, world.as_ref(), pos, entity);
             let inside_block = block_effects::collided_with_shape_moving_from(
-                entity.make_bounding_box_at(from),
+                swept_box,
                 from,
                 to,
                 pos,
                 entity_inside_shape,
             );
-            let inside_fluid = collided_with_fluid(world, fluid_state, pos, from, to, entity);
+            let inside_fluid =
+                collided_with_fluid(world, fluid_state, pos, from, to, swept_box);
 
             if !(inside_block || inside_fluid) || !visited_blocks.insert(pos) {
                 return true;
