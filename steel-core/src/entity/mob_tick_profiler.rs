@@ -41,6 +41,10 @@ pub(crate) enum MobTickPhase {
     Travel,
     /// The collision-resolving move inside `travel`.
     TravelMove,
+    /// The collision sweep inside `move_entity`.
+    TravelMoveCollide,
+    /// Post-move bookkeeping inside `move_entity`.
+    TravelMoveApply,
     /// Movement-snapshot bookkeeping before the block sweep.
     TravelSnapshot,
     /// `step_on` block behavior for the block below the entity.
@@ -56,7 +60,7 @@ pub(crate) enum MobTickPhase {
 }
 
 impl MobTickPhase {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 17] = [
         Self::BaseTick,
         Self::EffectsEquipment,
         Self::Ai,
@@ -66,6 +70,8 @@ impl MobTickPhase {
         Self::AiControls,
         Self::Travel,
         Self::TravelMove,
+        Self::TravelMoveCollide,
+        Self::TravelMoveApply,
         Self::TravelSnapshot,
         Self::TravelStepOn,
         Self::BlockEffects,
@@ -85,6 +91,8 @@ impl MobTickPhase {
             Self::AiControls => "mob_tick.ai.controls",
             Self::Travel => "mob_tick.travel",
             Self::TravelMove => "mob_tick.travel.move",
+            Self::TravelMoveCollide => "mob_tick.travel.move.collide",
+            Self::TravelMoveApply => "mob_tick.travel.move.apply",
             Self::TravelSnapshot => "mob_tick.travel.snapshot",
             Self::TravelStepOn => "mob_tick.travel.step_on",
             Self::BlockEffects => "mob_tick.block_effects",
@@ -105,12 +113,14 @@ impl MobTickPhase {
             Self::AiControls => 6,
             Self::Travel => 7,
             Self::TravelMove => 8,
-            Self::TravelSnapshot => 9,
-            Self::TravelStepOn => 10,
-            Self::BlockEffects => 11,
-            Self::Freezing => 12,
-            Self::Push => 13,
-            Self::Bookkeeping => 14,
+            Self::TravelMoveCollide => 9,
+            Self::TravelMoveApply => 10,
+            Self::TravelSnapshot => 11,
+            Self::TravelStepOn => 12,
+            Self::BlockEffects => 13,
+            Self::Freezing => 14,
+            Self::Push => 15,
+            Self::Bookkeeping => 16,
         }
     }
 }

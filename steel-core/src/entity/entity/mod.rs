@@ -3770,8 +3770,12 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
         // Perform collision detection and movement
         let collision_world =
             WorldCollisionProvider::for_entity(&world, self.as_entity_event_source());
-        let result =
-            resolve_entity_movement(&physics_state, movement, mover_type, &collision_world);
+        let result = {
+            let _span = crate::entity::mob_tick_profiler::phase_span(
+                crate::entity::mob_tick_profiler::MobTickPhase::TravelMoveCollide,
+            );
+            resolve_entity_movement(&physics_state, movement, mover_type, &collision_world)
+        };
 
         record_movement_for_block_effects(
             self.as_entity_event_source(),
@@ -3783,6 +3787,9 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
 
         // Update entity state
         if should_apply_resolved_movement(movement, result.actual_movement) {
+            let _span = crate::entity::mob_tick_profiler::phase_span(
+                crate::entity::mob_tick_profiler::MobTickPhase::TravelMoveApply,
+            );
             self.reset_fall_distance_on_resetting_clip(&world, result.actual_movement);
             if let Err(error) = self.try_set_position(result.final_position) {
                 log::debug!(
