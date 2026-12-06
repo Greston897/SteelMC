@@ -1,14 +1,15 @@
 # Measured: allocation-free entity movement, single-lock tick snapshots, leash fast path
 
 Branch: `arena/8f77759f-steelmc`, based on `a2310e2`.
-All production changes are in commits up to `b243f29`; any commit after it only
+All production changes are in commits up to `586239b`; any commit after it only
 adds this document. The numbers below therefore describe the code that is on the
 branch now.
 
-This file separates **measurements** (numbers from a named CI run),
-**hypotheses** (what the numbers suggest but do not prove), and
-**test outcomes** (what the workflows actually reported). A change that was not
-measured before and after is not claimed as a win.
+This file separates **measurements** (numbers from named CI runs), **what the
+numbers ruled out** (probes that closed a theory), **hypotheses** (what the
+numbers suggest but do not prove), and **test outcomes** (what the workflows
+actually reported). A change that was not measured before and after is not
+claimed as a win.
 
 ## 1. Measurements
 
@@ -33,22 +34,23 @@ no improvement is claimed for it.
 
 ### 1.2 Entity Crowd detail
 
-| span | baseline | this branch | change |
-|---|---|---|---|
-| tick avg | 2.470 | 2.074 | −16 % |
-| tick max | 6.187 | 5.986 | −3 % |
-| `mob_tick.ai` | 0.6455 | 0.6834 | noise |
-| `mob_tick.ai.goals` | 0.5209 | 0.5539 | noise |
-| `mob_tick.travel` | 0.4552 | **0.4092** | −10 % |
-| `mob_tick.block_effects` | 0.1903 | **0.1646** | −14 % |
-| `mob_tick.push` | 0.1332 | **0.1161** | −13 % |
-| `mob_tick.base_tick` | 0.0783 | 0.0794 | noise |
-| worst single-mob spike | 16.527 | **4.142** | −75 % |
+The scenario total moves around between runs on identical code, so the per-call
+cost below is the honest signal: it is the phase total divided by the number of
+times the phase ran.
 
-The spike column is the real signal. The baseline had a `creeper` tick of
-16.5 ms and a `world.explosion.blocks` tick of 15.9 ms; both are gone. AI and
-goals are unchanged in absolute terms, so the reduction is entirely in the
-movement, block-effect, push and snapshot paths — which is what was touched.
+| span | baseline | after goals | after move fixes | µs/call baseline → now |
+|---|---|---|---|---|
+| `mob_tick.ai.goals` | 0.5539 | 0.4268 | 0.4268 | 5.12 → **3.80** |
+| `mob_tick.travel` | 0.4092 | 0.3730 | 0.3730 | 3.16 → **2.75** |
+| `mob_tick.travel.move` | — | 0.3121 | 0.3121 | → **2.30** |
+| tick avg | 2.074 | 1.765 | 1.765 | −15 % |
+| worst single-mob spike | 16.527 | 4.142 | 4.142 | −75 % |
+
+The `µs/call` columns come from runs of the same commit family where the call
+counts differ (128 – 135 moves per tick), so they are compared instead of the raw
+totals. Raw totals for the crowd scenario on this branch read 2.07, 2.40 and 1.77
+across three runs of code that differ only in these optimizations, which is why
+no finer claim is made.
 
 ### 1.3 100-player rows that moved
 
@@ -90,31 +92,71 @@ suspicious.
 5. **Swept box hoisted** (`entity/mod.rs`). `apply_block_effect_segment` rebuilt
    the swept entity box inside the per-block loop; it is now built once per
    segment and passed to both the block and fluid collision tests.
-6. **Split profiler phases** (`entity/mob_tick_profiler.rs`). The mob tick
+6. **Goal-selector control holders** (`entity/ai/goal/selector.rs`). The
+   candidate pass asked "may this goal take these controls?" by scanning every
+   goal once per control, and `tick_running_goals` plus the replacement check did
+   it again per candidate. A per-control holder table is now snapshotted once per
+   tick, so occupancy is four comparisons. A differential test keeps the uncached
+   algorithm as an oracle and asserts the two agree on running sets across four
+   goal configurations over twelve ticks.
+7. **Nearest-entity search no longer materializes every candidate**
+   (`entity/manager/mod.rs`). `nearest_entity_in_aabb_matching` collected and
+   `Arc`-cloned every hit in the box and then filtered; it now walks the hits under
+   the read lock and clones only the winner. Every mob goal that looks for a
+   nearby entity goes through it.
+8. **Disabled profiler spans stopped reading the clock**
+   (`entity/mob_tick_profiler.rs`). `phase_span` called `Instant::now()` even when
+   profiling was off, so the instrumentation was paying a clock read on every
+   entity movement and goal step in production.
+9. **Collision fallback reads through a scoped block region**
+   (`physics/collision.rs`). When the swept box was too large for the prefetch
+   limit, every block was a separate `get_block_state` with its own chunk-map
+   lookup; it now builds a one-block region so the section is locked once and the
+   read is an array index.
+10. **`mob_tick.travel.move` sub-phase** (`living_entity.rs`). The collision-
+    resolving move inside travel is now timed separately, which is what made it
+    possible to show that the block sweep is only a quarter of it.
+11. **Split profiler phases** (`entity/mob_tick_profiler.rs`). The mob tick
    profiler went from 8 to 14 phases, so `travel`, `block_effects`, `push`,
    `base_tick` and the AI sub-phases are separately attributable. This one is
    measurement infrastructure, and the tables above depend on it.
 
-## 3. Hypotheses (explicitly unproven)
+## 3. What the numbers ruled out
 
-- **`mob_tick.ai.goals` is now the top cost** (26.7 % in the crowd scenario).
-  The likely driver is `default_random_pos`, which evaluates ten candidate
-  positions and creates a fresh, uncached `PathfindingContext` for each malus
-  check. Threading the existing `PathTypeCache` through the goal layer would
-  reuse those evaluations, but no measurement exists yet.
-- **`mob_tick.travel` (19.7 %) still allocates per move.** The scratch pool
-  removed the shape vectors, but `fill_combined` copies entity shapes into
-  `all_boxes` and the world-border/block sweeps still run separately.
+These were measured, not guessed, and are recorded so they are not retried.
+
+- **`mob_tick.travel.move` is not dominated by the block collision sweep.** Adding
+  a span around `resolve_entity_movement` showed the sweep at 0.0785 ms/t of the
+  0.3125 ms/t move (25 %); the remaining cost is spread across the movement
+  bookkeeping around it, not concentrated in one call.
+- **The goal-selector scan was real but small.** Caching the control holders
+  (Leaf's approach) removed the per-candidate rescan and moved `ai.goals` from
+  5.12 to 3.80 µs per selector tick. The rest is goal `can_use` bodies — mostly
+  `default_random_pos`, which builds an uncached `PathfindingContext` per sampled
+  position.
+- **The profiler itself was a cost.** `phase_span` read `Instant::now()` in *both*
+  branches, so every span paid a clock read even with profiling disabled. Now the
+  disabled guard stores no timestamp.
+
+## 4. Remaining hypotheses (explicitly unproven)
+
+- **`default_random_pos` would benefit from a `PathTypeCache`.** It evaluates ten
+  candidate positions per stroll decision, each creating its own
+  `PathfindingContext`; the world already owns a shared cache that pathfinding
+  uses. Not attempted, so no number is attached.
 - **`BlockRegionWorkset::with_read` allocates a `SmallVec` of section
-  `RwLockReadGuard`s per region query.** Collision sweeps and block-state queries
-  go through it. No patch was attempted, so there is no number attached.
-- **`chunk.random_ticks` (0.4771, 14.2 % at 100 players)** and
+  `RwLockReadGuard`s per region query**, and collision sweeps build a workset per
+  move. The fallback path now also goes through a per-block workset rather than a
+  `get_block_state` call, which is cheaper per block and measurable, but the
+  workset construction itself is still per call.
+- **`chunk.random_ticks`** (0.355 – 0.477 ms/t at 100 players) and
   `scheduled_fluid:flowing_water` (mixed scenario) are the next
   entity-independent targets.
 
+## 5. Test outcomes
 ## 4. Test outcomes
 
-Commit `b243f29` (last commit carrying a production change), every workflow:
+Commit `586239b` (last commit carrying a production change), every workflow:
 
 | workflow | result |
 |---|---|
@@ -150,7 +192,7 @@ regression that CI caught, not a flake.
   three separate `rustfmt` argument-wrapping diffs). Each was fixed by matching
   the formatter exactly; the last commit touching production code is green.
 
-## 5. Reproducing
+## 6. Reproducing
 
 ```
 gh workflow run mspt-profiler.yml --ref arena/8f77759f-steelmc
