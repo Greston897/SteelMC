@@ -809,6 +809,7 @@ mod living_entity;
 mod living_reference;
 mod manager;
 mod mob;
+pub(crate) mod mob_tick_profiler;
 pub mod mob_effect;
 mod monster;
 pub mod mount;

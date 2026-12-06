@@ -34,6 +34,7 @@ use super::{
     Entity, NullEntityCallback, RemovalReason, SharedEntity, snapshot_old_pos_and_rot_for_tick,
     tick_vehicle_passengers_if,
 };
+use crate::entity::mob_tick_profiler::{MobTickPhases, flush_mob_tick_phases};
 use crate::server::mspt_profiler::{BatchAccum, MsptCategory, MsptProfiler};
 use crate::world::activation::{DabAiSkipGuard, EntityTickDecision, WorldActivationSnapshot};
 
@@ -2123,6 +2124,9 @@ impl WorldEntityManager {
             );
         }
 
+        // Phase timing inside a single entity tick only runs while the profiler is on;
+        // the guard publishes that state to the thread-local used by `phase_span`.
+        let _phase_guard = MobTickPhases::enable(profiler.is_some());
         let mut tick_batch: Option<FxHashMap<&'static str, BatchAccum>> =
             profiler.map(|_| FxHashMap::with_capacity_and_hasher(32, FxBuildHasher));
         let mut despawn_batch: Option<FxHashMap<&'static str, BatchAccum>> =
@@ -2191,6 +2195,7 @@ impl WorldEntityManager {
                     map,
                 );
             }
+            flush_mob_tick_phases(prof, world_tag);
             if let Some(map) = despawn_batch.as_ref() {
                 prof.record_batch(
                     MsptCategory::Entity,

@@ -14,6 +14,7 @@ use crate::behavior::{BLOCK_BEHAVIORS, InventoryTickContext, MOB_EFFECT_BEHAVIOR
 use crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache;
 use crate::entity::consume_effect::apply_consume_effect;
 use crate::entity::damage::RecentDamageSource;
+use crate::entity::mob_tick_profiler::{MobTickPhase, phase_span};
 use crate::entity::pushing::EntityPush;
 use crate::player::advancement::predicate::TriggerContext;
 use crate::world::LevelAccessor;
@@ -2535,7 +2536,10 @@ pub trait LivingEntity: Entity {
     ///
     /// The default `Entity::tick` dispatches living entities here.
     fn tick_living_entity(&self, entity: &SharedEntity) {
-        self.default_tick();
+        {
+            let _span = phase_span(MobTickPhase::BaseTick);
+            self.default_tick();
+        }
         self.living_base().decrement_invulnerable_time();
         // Vanilla `LivingEntity.tick` decrements `disabledShield` every tick.
         self.living_base().tick_shield_disabled();
@@ -2544,13 +2548,17 @@ pub trait LivingEntity: Entity {
             self.tick_death();
         }
 
-        self.tick_mob_effects();
-        self.detect_equipment_updates();
+        {
+            let _span = phase_span(MobTickPhase::EffectsEquipment);
+            self.tick_mob_effects();
+            self.detect_equipment_updates();
+        }
 
         if !self.is_removed() {
             self.ai_step(entity);
         }
 
+        let _span = phase_span(MobTickPhase::Bookkeeping);
         self.tick_combat_status(self.base().tick_count());
         self.tick_living_state();
     }
@@ -3001,6 +3009,7 @@ pub trait LivingEntity: Entity {
             let input = self.travel_input();
             self.set_travel_input(LivingTravelInput::new(0.0, input.vertical(), 0.0));
         } else if self.is_effective_ai() {
+            let _span = phase_span(MobTickPhase::Ai);
             self.server_ai_step(entity);
         }
 
@@ -3022,20 +3031,32 @@ pub trait LivingEntity: Entity {
             f64::from(input.vertical()),
             f64::from(input.forward()),
         );
-        let result = if Entity::is_alive(self)
-            && let Some(controller_entity) = self.controlling_passenger()
-            && let Some(controller) = controller_entity.as_player()
-        {
-            self.travel_ridden(entity, controller, input)
-        } else if self.can_simulate_movement() && self.is_effective_ai() {
-            self.travel(entity, input)
-        } else {
-            None
+        let result = {
+            let _span = phase_span(MobTickPhase::Travel);
+            if Entity::is_alive(self)
+                && let Some(controller_entity) = self.controlling_passenger()
+                && let Some(controller) = controller_entity.as_player()
+            {
+                self.travel_ridden(entity, controller, input)
+            } else if self.can_simulate_movement() && self.is_effective_ai() {
+                self.travel(entity, input)
+            } else {
+                None
+            }
         };
 
-        self.apply_effects_from_blocks();
-        self.tick_freezing();
-        self.push_entities();
+        {
+            let _span = phase_span(MobTickPhase::BlockEffects);
+            self.apply_effects_from_blocks();
+        }
+        {
+            let _span = phase_span(MobTickPhase::Freezing);
+            self.tick_freezing();
+        }
+        {
+            let _span = phase_span(MobTickPhase::Push);
+            self.push_entities();
+        }
         result
     }
 

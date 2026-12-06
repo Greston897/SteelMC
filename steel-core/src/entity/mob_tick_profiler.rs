@@ -1,0 +1,169 @@
+//! Per-mob tick phase breakdown for the MSPT profiler.
+//!
+//! The per-type rows (`entity:creeper`) answer "which type is expensive" but not
+//! "what inside one tick is expensive". The entity hot path is a long chain —
+//! base tick, mob effects, equipment, goal selectors, navigation, travel,
+//! block-contact effects, freezing, entity pushing — and guessing which link to
+//! attack is how optimisation work stalls.
+//!
+//! While the profiler is enabled, [`MobTickPhases::enable`] flips a thread-local
+//! flag for the duration of one entity-tick loop; the phase guards deep inside
+//! `default_ai_step` then time themselves into a thread-local batch, and
+//! [`flush_mob_tick_phases`] drains that batch into the profiler once per tick
+//! under a single lock. With profiling off every guard is a cheap no-op.
+
+use std::cell::{Cell, RefCell};
+use std::sync::Arc;
+use std::time::Instant;
+
+use rustc_hash::{FxBuildHasher, FxHashMap};
+
+use crate::server::mspt_profiler::{BatchAccum, MsptCategory, MsptProfiler};
+
+/// A timed phase of one living-entity tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MobTickPhase {
+    /// `Entity` base tick: portal handling, fluid scan, swimming, fire, synced data.
+    BaseTick,
+    /// Mob effects and equipment-change detection.
+    EffectsEquipment,
+    /// Goal selectors, navigation, per-type `server_ai_step`, control ticks.
+    Ai,
+    /// `travel`: collision, physics, movement.
+    Travel,
+    /// Block-contact effects for this tick's movement segments.
+    BlockEffects,
+    /// Powder-snow freezing bookkeeping.
+    Freezing,
+    /// Entity pushing and cramming.
+    Push,
+    /// Remaining living-entity bookkeeping (combat status, attributes, rotations).
+    Bookkeeping,
+}
+
+impl MobTickPhase {
+    const ALL: [Self; 8] = [
+        Self::BaseTick,
+        Self::EffectsEquipment,
+        Self::Ai,
+        Self::Travel,
+        Self::BlockEffects,
+        Self::Freezing,
+        Self::Push,
+        Self::Bookkeeping,
+    ];
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::BaseTick => "mob_tick.base_tick",
+            Self::EffectsEquipment => "mob_tick.effects_equipment",
+            Self::Ai => "mob_tick.ai",
+            Self::Travel => "mob_tick.travel",
+            Self::BlockEffects => "mob_tick.block_effects",
+            Self::Freezing => "mob_tick.freezing",
+            Self::Push => "mob_tick.push",
+            Self::Bookkeeping => "mob_tick.bookkeeping",
+        }
+    }
+
+    const fn index(self) -> usize {
+        match self {
+            Self::BaseTick => 0,
+            Self::EffectsEquipment => 1,
+            Self::Ai => 2,
+            Self::Travel => 3,
+            Self::BlockEffects => 4,
+            Self::Freezing => 5,
+            Self::Push => 6,
+            Self::Bookkeeping => 7,
+        }
+    }
+}
+
+const PHASE_COUNT: usize = MobTickPhase::ALL.len();
+
+thread_local! {
+    static PHASE_BATCH: RefCell<[BatchAccum; PHASE_COUNT]> =
+        const { RefCell::new([BatchAccum::ZERO; PHASE_COUNT]) };
+    static PHASES_ENABLED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Scope guard that turns phase timing on for one entity-tick loop.
+pub(crate) struct MobTickPhases {
+    previous: bool,
+}
+
+impl MobTickPhases {
+    /// Enables phase timing until the returned guard is dropped.
+    #[must_use]
+    pub(crate) fn enable(enabled: bool) -> Self {
+        let previous = PHASES_ENABLED.with(|flag| flag.replace(enabled));
+        Self { previous }
+    }
+}
+
+impl Drop for MobTickPhases {
+    fn drop(&mut self) {
+        PHASES_ENABLED.with(|flag| flag.set(self.previous));
+    }
+}
+
+/// Starts timing `phase`, or a no-op span when profiling is off.
+#[inline]
+pub(crate) fn phase_span(phase: MobTickPhase) -> MobTickSpan {
+    if PHASES_ENABLED.with(Cell::get) {
+        MobTickSpan {
+            phase: Some(phase),
+            start: Instant::now(),
+        }
+    } else {
+        MobTickSpan {
+            phase: None,
+            start: Instant::now(),
+        }
+    }
+}
+
+/// Guard that records one phase duration on drop.
+pub(crate) struct MobTickSpan {
+    phase: Option<MobTickPhase>,
+    start: Instant,
+}
+
+impl Drop for MobTickSpan {
+    fn drop(&mut self) {
+        let Some(phase) = self.phase else {
+            return;
+        };
+        let elapsed = self.start.elapsed();
+        let index = phase.index();
+        PHASE_BATCH.with_borrow_mut(|batch| batch[index].add(elapsed));
+    }
+}
+
+/// Drains the thread-local phase batch into the profiler under one lock.
+pub(crate) fn flush_mob_tick_phases(profiler: &MsptProfiler, scope: &Arc<str>) {
+    let mut map: FxHashMap<&'static str, BatchAccum> =
+        FxHashMap::with_capacity_and_hasher(PHASE_COUNT, FxBuildHasher);
+    PHASE_BATCH.with_borrow_mut(|batch| {
+        for phase in MobTickPhase::ALL {
+            let accum = &mut batch[phase.index()];
+            if accum.calls == 0 {
+                continue;
+            }
+            map.insert(phase.name(), *accum);
+            *accum = BatchAccum::ZERO;
+        }
+    });
+    if map.is_empty() {
+        return;
+    }
+    profiler.record_batch(
+        MsptCategory::Entity,
+        scope,
+        "",
+        "steel-core/src/entity/mob_tick_profiler.rs (MobTickSpan)",
+        "Optimise the phase with the largest share of mob tick time.",
+        &map,
+    );
+}

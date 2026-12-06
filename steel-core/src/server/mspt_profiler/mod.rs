@@ -156,6 +156,13 @@ pub struct BatchAccum {
 }
 
 impl BatchAccum {
+    /// An accumulator with no recorded calls, usable in `const` thread locals.
+    pub const ZERO: Self = Self {
+        total_nanos: 0,
+        calls: 0,
+        max_call_nanos: 0,
+    };
+
     /// Adds one measured call duration to this batch accumulator.
     pub fn add(&mut self, elapsed: Duration) {
         let nanos = duration_to_u64_nanos(elapsed);
