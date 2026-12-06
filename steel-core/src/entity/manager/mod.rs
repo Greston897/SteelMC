@@ -1687,19 +1687,22 @@ impl WorldEntityManager {
         // with one to three candidates, and rebuilding the list cloned each `Arc`
         // only to drop the rejected ones a few instructions later.
         let mut colliding_entities = self.movement_collision_candidate_snapshot(aabb, candidates);
-        colliding_entities.retain(|entity| {
-            let intersects = entity.bounding_box().intersects(*aabb);
-            intersects && predicate(entity.as_ref())
-        });
 
         // Vanilla first completes `getEntities`, including every selector callback, and only then
         // reads the accepted entities' boxes. Keep those phases separate so a plugin callback that
         // moves an entity cannot leave a stale collision shape in the result.
-        out.extend(
-            colliding_entities
-                .into_iter()
-                .map(|entity| entity.bounding_box()),
-        );
+        //
+        // The predicate therefore runs before any bounding box is read, which also drops the
+        // broad-phase test for rejected candidates and reads each surviving box exactly once.
+        // The box used to be read twice per candidate — once for the intersection test and once
+        // for the result — and each read takes the entity's base-state lock.
+        colliding_entities.retain(|entity| predicate(entity.as_ref()));
+        for entity in &colliding_entities {
+            let bounding_box = entity.bounding_box();
+            if bounding_box.intersects(*aabb) {
+                out.push(bounding_box);
+            }
+        }
     }
 
     /// Returns whether a movement-collision candidate matches after the broad phase.
@@ -1716,9 +1719,14 @@ impl WorldEntityManager {
             return false;
         }
 
-        self.movement_collision_candidate_snapshot(aabb, candidates)
-            .into_iter()
-            .any(|entity| entity.bounding_box().intersects(*aabb) && predicate(entity.as_ref()))
+        // Vanilla completes the whole `getEntities` selector pass, then tests the boxes of the
+        // survivors. Keeping the phases apart means the predicate is never skipped just because
+        // an earlier entity already matched, and each box is read once.
+        let mut candidates = self.movement_collision_candidate_snapshot(aabb, candidates);
+        candidates.retain(|entity| predicate(entity.as_ref()));
+        candidates
+            .iter()
+            .any(|entity| entity.bounding_box().intersects(*aabb))
     }
 
     fn movement_collision_candidate_snapshot(

@@ -72,6 +72,7 @@ use crate::behavior::{
     EntityLandingContext, FLUID_BEHAVIORS, InteractionResult,
     blocks::{BedBlock, PowderSnowBlock},
 };
+use crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache;
 use crate::chunk_saver::ChunkStorage;
 use crate::entity::attribute::{AttributeMap, AttributeModifier, AttributeModifierOperation};
 use crate::entity::mob_tick_profiler::{MobTickPhase, phase_span};
@@ -514,6 +515,10 @@ pub fn next_entity_id() -> i32 {
     ENTITY_COUNTER.fetch_add(1, Ordering::Relaxed)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the segment sweep threads one shared visited set and holder cache"
+)]
 fn apply_block_effect_segment(
     entity: &dyn Entity,
     world: &Arc<World>,
@@ -522,6 +527,7 @@ fn apply_block_effect_segment(
     max_iterations: i32,
     effect_collector: &mut InsideBlockEffectCollector,
     visited_blocks: &mut block_effects::VisitedBlockPositions,
+    chunk_cache: &mut LocalFullChunkHolderCache,
 ) -> BlockEffectSegmentResult {
     let aabb = entity.make_bounding_box_at(to).deflate(1.0E-5);
     if aabb.is_empty() {
@@ -542,7 +548,11 @@ fn apply_block_effect_segment(
                 return false;
             }
 
-            let state = world.get_block_state(pos);
+            // A travel segment walks neighbouring blocks in the same one to four chunks.
+            // Retaining the Full holder across the sweep turns the per-block chunk-map
+            // lookup and holder promotion into one comparison per block, while every
+            // read still rechecks Full permission and publication.
+            let state = world.get_block_state_with_local_holder_cache(pos, chunk_cache);
             if state.is_air() {
                 return true;
             }
@@ -676,6 +686,10 @@ fn apply_effects_from_block_movements(entity: &dyn Entity, movements: &[EntityMo
 
     // Deduplicates effects across every movement segment of this tick.
     let mut visited_blocks = block_effects::VisitedBlockPositions::default();
+    // One holder cache for the whole tick's travel: the segments of a single tick
+    // occupy the same handful of chunks, so the chunk-map lookup happens once per
+    // chunk instead of once per intersected block.
+    let mut chunk_cache = LocalFullChunkHolderCache::new();
     let mut effect_collector = InsideBlockEffectCollector::new();
     let before_effects = {
         let _span = phase_span(MobTickPhase::TravelSnapshot);
@@ -703,6 +717,7 @@ fn apply_effects_from_block_movements(entity: &dyn Entity, movements: &[EntityMo
                     remaining_iterations,
                     &mut effect_collector,
                     &mut visited_blocks,
+                    &mut chunk_cache,
                 ) {
                     BlockEffectSegmentResult::Complete(iterations) => {
                         remaining_iterations -= iterations;
@@ -716,6 +731,7 @@ fn apply_effects_from_block_movements(entity: &dyn Entity, movements: &[EntityMo
                             1,
                             &mut effect_collector,
                             &mut visited_blocks,
+                            &mut chunk_cache,
                         );
                         finish_inside_block_effects(entity, &mut effect_collector, before_effects);
                         return;
@@ -736,6 +752,7 @@ fn apply_effects_from_block_movements(entity: &dyn Entity, movements: &[EntityMo
                 remaining_iterations,
                 &mut effect_collector,
                 &mut visited_blocks,
+                &mut chunk_cache,
             ) {
                 BlockEffectSegmentResult::Complete(iterations) => {
                     remaining_iterations -= iterations;
@@ -749,6 +766,7 @@ fn apply_effects_from_block_movements(entity: &dyn Entity, movements: &[EntityMo
                         1,
                         &mut effect_collector,
                         &mut visited_blocks,
+                        &mut chunk_cache,
                     );
                     finish_inside_block_effects(entity, &mut effect_collector, before_effects);
                     return;
@@ -769,6 +787,7 @@ fn apply_effects_from_block_movements(entity: &dyn Entity, movements: &[EntityMo
                 1,
                 &mut effect_collector,
                 &mut visited_blocks,
+                &mut chunk_cache,
             );
             finish_inside_block_effects(entity, &mut effect_collector, before_effects);
             return;
