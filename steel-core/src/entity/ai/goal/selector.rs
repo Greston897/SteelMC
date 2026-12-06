@@ -13,6 +13,16 @@ pub enum GoalControl {
 
 impl GoalControl {
     const ALL: [Self; 4] = [Self::Move, Self::Look, Self::Jump, Self::Target];
+
+    /// Position of this control in [`Self::ALL`], used to index per-control caches.
+    const fn index(self) -> usize {
+        match self {
+            Self::Move => 0,
+            Self::Look => 1,
+            Self::Jump => 2,
+            Self::Target => 3,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -51,6 +61,12 @@ impl GoalControls {
 
     pub const fn remove(&mut self, control: GoalControl) {
         self.0 &= !Self::from_control(control).0;
+    }
+
+    /// Builds a control set from raw flag bits; test-only conveniences.
+    #[cfg(test)]
+    const fn from_bits_for_test(bits: u8) -> Self {
+        Self(bits)
     }
 
     pub fn iter(self) -> impl Iterator<Item = GoalControl> {
@@ -129,10 +145,6 @@ impl WrappedGoal {
         self.goal.controls()
     }
 
-    fn can_be_replaced_by(&self, candidate_priority: i32) -> bool {
-        self.goal.is_interruptable() && candidate_priority < self.priority
-    }
-
     fn can_use(&mut self, mob: &dyn PathfinderMob) -> bool {
         self.goal.can_use(mob)
     }
@@ -170,9 +182,44 @@ impl WrappedGoal {
     }
 }
 
+/// Rank of the goal currently holding one control, cached for the goal-selection pass.
+///
+/// Vanilla (and the previous implementation here) answered "may this candidate take
+/// these controls?" by scanning every goal once per control. The crowd profile puts
+/// that scan on the hot path: `mob_tick.ai.goals` is the single largest phase. The
+/// selector now keeps the holder of each control together with the priority it
+/// presents to candidates, so the check is four comparisons instead of a scan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ControlHolder {
+    /// Index into `available_goals` of the running goal holding this control.
+    index: usize,
+    /// Priority a candidate must beat to replace the holder; `None` when the holder
+    /// is not interruptable, which no candidate can outrank.
+    replaceable_at: Option<i32>,
+}
+
+impl ControlHolder {
+    const fn holding(index: usize, priority: i32, interruptable: bool) -> Self {
+        Self {
+            index,
+            replaceable_at: if interruptable { Some(priority) } else { None },
+        }
+    }
+
+    const fn is_replaceable_by(self, candidate_priority: i32) -> bool {
+        match self.replaceable_at {
+            Some(priority) => candidate_priority < priority,
+            None => false,
+        }
+    }
+}
+
 pub struct GoalSelector {
     available_goals: Vec<WrappedGoal>,
     disabled_controls: GoalControls,
+    /// One entry per [`GoalControl`], in `GoalControl::ALL` order, filled during
+    /// [`Self::tick`] and cleared at its end.
+    control_holders: [Option<ControlHolder>; GoalControl::ALL.len()],
 }
 
 impl GoalSelector {
@@ -181,6 +228,7 @@ impl GoalSelector {
         Self {
             available_goals: Vec::new(),
             disabled_controls: GoalControls::EMPTY,
+            control_holders: [None; GoalControl::ALL.len()],
         }
     }
 
@@ -221,6 +269,23 @@ impl GoalSelector {
             }
         }
 
+        // Snapshot which running goal holds each control. The candidate pass below
+        // used to rescan every goal once per control of every candidate; with the
+        // holders cached the occupancy check is a few comparisons instead.
+        self.control_holders = [None; GoalControl::ALL.len()];
+        for index in 0..self.available_goals.len() {
+            let goal = &self.available_goals[index];
+            if !goal.is_running() {
+                continue;
+            }
+            let priority = goal.priority;
+            let interruptable = goal.goal.is_interruptable();
+            for control in goal.controls().iter() {
+                self.control_holders[control.index()] =
+                    Some(ControlHolder::holding(index, priority, interruptable));
+            }
+        }
+
         for index in 0..self.available_goals.len() {
             if !self.can_start_goal(index) {
                 continue;
@@ -230,10 +295,23 @@ impl GoalSelector {
             }
 
             let controls = self.available_goals[index].controls();
+            let priority = self.available_goals[index].priority;
+            let interruptable = self.available_goals[index].goal.is_interruptable();
+
+            // Stop every goal this candidate displaces before starting it, matching the
+            // per-control order the uncached implementation produced.
             for control in controls.iter() {
-                if let Some(current_index) = self.running_goal_index_for(control) {
-                    self.available_goals[current_index].stop(mob);
+                let slot = control.index();
+                if let Some(holder) = self.control_holders[slot]
+                    && holder.index != index
+                {
+                    self.available_goals[holder.index].stop(mob);
+                    self.control_holders[slot] = None;
                 }
+            }
+            for control in controls.iter() {
+                self.control_holders[control.index()] =
+                    Some(ControlHolder::holding(index, priority, interruptable));
             }
             self.available_goals[index].start(mob);
         }
@@ -314,22 +392,24 @@ impl GoalSelector {
             && self.goal_can_be_replaced_for_all_controls(index)
     }
 
+    /// Answers vanilla's `goalCanBeReplacedForAllFlags` from the control holders
+    /// snapshotted at the start of [`Self::tick`].
     fn goal_can_be_replaced_for_all_controls(&self, candidate_index: usize) -> bool {
         let candidate = &self.available_goals[candidate_index];
-        for control in candidate.controls().iter() {
-            if let Some(current_index) = self.running_goal_index_for(control)
-                && !self.available_goals[current_index].can_be_replaced_by(candidate.priority)
-            {
-                return false;
-            }
-        }
-        true
+        candidate.controls().iter().all(|control| {
+            self.control_holders[control.index()]
+                .is_none_or(|holder| holder.is_replaceable_by(candidate.priority))
+        })
     }
 
-    fn running_goal_index_for(&self, control: GoalControl) -> Option<usize> {
+    #[cfg(test)]
+    #[must_use]
+    fn running_priorities(&self) -> Vec<i32> {
         self.available_goals
             .iter()
-            .position(|goal| goal.is_running() && goal.controls().contains(control))
+            .filter(|goal| goal.is_running())
+            .map(|goal| goal.priority)
+            .collect()
     }
 
     #[cfg(test)]
@@ -669,6 +749,141 @@ mod tests {
         selector.tick(mob.as_ref(), &mob_entity);
         assert_eq!(selector.running_goal_count(), 1);
         assert!(selector.is_priority_running(7));
+    }
+
+    /// The uncached selection algorithm, kept verbatim as an oracle.
+    ///
+    /// `GoalSelector::tick` replaced its per-control scan with cached control
+    /// holders. This function reproduces the previous behaviour so the two can be
+    /// compared on the same goal configurations.
+    fn tick_with_per_control_scan(
+        selector: &mut GoalSelector,
+        mob: &dyn PathfinderMob,
+        entity: &SharedEntity,
+    ) {
+        for index in 0..selector.available_goals.len() {
+            let should_stop = {
+                let disabled_controls = selector.disabled_controls;
+                let goal = &mut selector.available_goals[index];
+                goal.is_running()
+                    && (goal.controls().intersects(disabled_controls)
+                        || !goal.can_continue_to_use(mob))
+            };
+            if should_stop {
+                selector.available_goals[index].stop(mob);
+            }
+        }
+
+        for index in 0..selector.available_goals.len() {
+            let candidate = &selector.available_goals[index];
+            let startable = !candidate.is_running()
+                && !candidate.controls().intersects(selector.disabled_controls)
+                && candidate.controls().iter().all(|control| {
+                    match selector.available_goals.iter().position(|goal| {
+                        goal.is_running() && goal.controls().contains(control)
+                    }) {
+                        Some(current) => {
+                            let holder = &selector.available_goals[current];
+                            holder.goal.is_interruptable()
+                                && candidate.priority < holder.priority
+                        }
+                        None => true,
+                    }
+                });
+            if !startable {
+                continue;
+            }
+            if !selector.available_goals[index].can_use(mob) {
+                continue;
+            }
+
+            let controls = selector.available_goals[index].controls();
+            let mut displaced = Vec::new();
+            for control in controls.iter() {
+                if let Some(current_index) = selector.available_goals.iter().position(|goal| {
+                    goal.is_running() && goal.controls().contains(control)
+                }) && !displaced.contains(&current_index)
+                {
+                    displaced.push(current_index);
+                }
+            }
+            for current_index in displaced {
+                selector.available_goals[current_index].stop(mob);
+            }
+            selector.available_goals[index].start(mob);
+        }
+
+        selector.tick_running_goals(mob, entity, true);
+    }
+
+    /// Compares the cached selection pass against the per-control scan oracle.
+    #[test]
+    fn cached_control_holders_match_per_control_scan() {
+        // (priority, controls, interruptable, can_use)
+        let configurations: [[(i32, u8, bool, bool); 5]; 4] = [
+            [
+                (0, 0b0001, true, true),
+                (2, 0b0011, true, true),
+                (7, 0b0100, true, true),
+                (7, 0b1000, false, true),
+                (9, 0b0001, true, false),
+            ],
+            [
+                (3, 0b0011, false, true),
+                (4, 0b0010, true, true),
+                (4, 0b0100, true, true),
+                (5, 0b1111, true, true),
+                (6, 0b0001, true, true),
+            ],
+            [
+                (1, 0b1000, true, true),
+                (1, 0b0001, true, true),
+                (2, 0b0010, true, false),
+                (2, 0b0010, true, true),
+                (3, 0b0100, false, false),
+            ],
+            [
+                (0, 0b1111, false, false),
+                (1, 0b0110, true, true),
+                (1, 0b1001, true, true),
+                (8, 0b0001, false, true),
+                (8, 0b1111, true, true),
+            ],
+        ];
+
+        for configuration in configurations {
+            let mob = Arc::new(TestPathfinderMob::new());
+            let mob_entity: SharedEntity = Arc::<TestPathfinderMob>::clone(&mob);
+
+            let build = || {
+                let mut selector = GoalSelector::new();
+                for (priority, controls, interruptable, can_use) in configuration {
+                    let controls = GoalControls::from_bits_for_test(controls);
+                    let mut goal = StaticGoal::new(controls);
+                    goal.can_use = can_use;
+                    goal.interruptable = interruptable;
+                    selector.add_goal(priority, goal);
+                }
+                selector
+            };
+
+            let mut cached = build();
+            let mut oracle = build();
+
+            for _ in 0..12 {
+                cached.tick(mob.as_ref(), &mob_entity);
+                tick_with_per_control_scan(&mut oracle, mob.as_ref(), &mob_entity);
+
+                let mut cached_running = cached.running_priorities();
+                let mut oracle_running = oracle.running_priorities();
+                cached_running.sort_unstable();
+                oracle_running.sort_unstable();
+                assert_eq!(
+                    cached_running, oracle_running,
+                    "running set diverged for configuration {configuration:?}"
+                );
+            }
+        }
     }
 
     #[test]
