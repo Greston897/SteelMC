@@ -64,8 +64,8 @@ use crate::entity::ai::walk::WalkPathEvaluator;
 use crate::entity::attribute::{AttributeModifier, AttributeModifierOperation};
 use crate::entity::conversion::{AfterConversion, convert_to as convert_mob};
 use crate::entity::damage::DamageSource;
-use crate::entity::mob_tick_profiler::{MobTickPhase, phase_span};
 use crate::entity::entities::objects::items::ItemEntity;
+use crate::entity::mob_tick_profiler::{MobTickPhase, phase_span};
 use crate::entity::{
     ConversionParams, ENTITIES, Entity, EntitySpawnReason, LivingEntity, LivingTravelInput,
     RemovalReason, SharedEntity, SpawnGroupData, WeakEntity, aabb_contains_any_liquid,
