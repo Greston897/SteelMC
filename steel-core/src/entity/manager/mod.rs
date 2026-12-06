@@ -1630,15 +1630,20 @@ impl WorldEntityManager {
     ///
     /// Entity callbacks run after the manager read lock is released. This permits plugin-defined
     /// collision rules to perform ordinary entity-manager lookups without lock reentrancy.
-    #[must_use]
-    pub(crate) fn get_movement_collision_boxes_in_aabb_matching(
+    #[cfg(test)]
+    fn get_movement_collision_boxes_in_aabb_matching(
         &self,
         aabb: &WorldAabb,
         candidates: EntityCollisionCandidates,
         predicate: impl FnMut(&dyn Entity) -> bool,
     ) -> Vec<WorldAabb> {
         let mut boxes = Vec::new();
-        self.push_movement_collision_boxes_in_aabb_matching(aabb, candidates, predicate, &mut boxes);
+        self.push_movement_collision_boxes_in_aabb_matching(
+            aabb,
+            candidates,
+            predicate,
+            &mut boxes,
+        );
         boxes
     }
 

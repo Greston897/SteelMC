@@ -778,18 +778,6 @@ impl World {
             .get_entity_bounding_boxes_in_aabb_matching(aabb, predicate)
     }
 
-    /// Gets entity shapes for movement collision through the selected conservative broad phase.
-    #[must_use]
-    pub(crate) fn get_movement_collision_boxes_in_aabb_matching(
-        &self,
-        aabb: &WorldAabb,
-        candidates: EntityCollisionCandidates,
-        predicate: impl FnMut(&dyn Entity) -> bool,
-    ) -> Vec<WorldAabb> {
-        self.entity_manager
-            .get_movement_collision_boxes_in_aabb_matching(aabb, candidates, predicate)
-    }
-
     /// Appends movement-collision entity shapes to `out` without allocating a result.
     pub(crate) fn push_movement_collision_boxes_in_aabb_matching(
         &self,
