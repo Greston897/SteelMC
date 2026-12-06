@@ -480,6 +480,8 @@ const fn fastutil_mix(value: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use steel_registry::{REGISTRY, init_vanilla_registry, vanilla_blocks};
     use steel_utils::{BlockPos, BlockStateId};
     use steel_worldgen::density_functions::overworld::OverworldNoiseSettings;
@@ -493,6 +495,35 @@ mod tests {
 
     struct SingleBlockLevel {
         state: BlockStateId,
+    }
+
+    /// Counts block reads so a test can prove the context cache removes repeat reads.
+    struct CountingLevel {
+        state: BlockStateId,
+        reads: Cell<usize>,
+    }
+
+    impl LevelReader for CountingLevel {
+        fn get_block_state(&self, _pos: steel_utils::BlockPos) -> BlockStateId {
+            self.reads.set(self.reads.get() + 1);
+            self.state
+        }
+
+        fn raw_brightness(&self, _pos: steel_utils::BlockPos, _sky_darkening: u8) -> u8 {
+            0
+        }
+
+        fn min_y(&self) -> i32 {
+            OverworldNoiseSettings::MIN_Y
+        }
+
+        fn height(&self) -> i32 {
+            OverworldNoiseSettings::HEIGHT
+        }
+
+        fn sea_level(&self) -> i32 {
+            OverworldNoiseSettings::SEA_LEVEL
+        }
     }
 
     impl LevelReader for SingleBlockLevel {
@@ -619,6 +650,28 @@ mod tests {
         assert_eq!(cache.get_or_compute(&level, pos), PathType::Open);
         cache.invalidate(pos);
         assert_eq!(cache.get_or_compute(&level, pos), PathType::Open);
+    }
+
+    #[test]
+    fn pathfinding_context_reuses_the_last_block_read() {
+        init_vanilla_registry();
+
+        let level = CountingLevel {
+            state: REGISTRY.blocks.get_default_state_id(&vanilla_blocks::AIR),
+            reads: Cell::new(0),
+        };
+        let context = PathfindingContext::new(&level, steel_utils::BlockPos::new(0, 64, 0));
+        let pos = steel_utils::BlockPos::new(3, 64, 4);
+
+        let first = context.get_block_state(pos);
+        let second = context.get_block_state(pos);
+        context.get_block_state(steel_utils::BlockPos::new(3, 64, 5));
+
+        // Vanilla reads the same block up to three times in a row while classifying a
+        // step; the repeated read must not reach the level at all, while a different
+        // position still must.
+        assert_eq!(first, second);
+        assert_eq!(level.reads.get(), 2);
     }
 
     #[test]

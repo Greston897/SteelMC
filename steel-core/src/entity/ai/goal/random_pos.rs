@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::f64::consts::{FRAC_PI_2, SQRT_2};
 
 use glam::DVec3;
@@ -6,11 +7,27 @@ use steel_utils::BlockPos;
 use steel_utils::random::{Random, legacy_random::LegacyRandom};
 
 use crate::entity::PathfinderMob;
-use crate::entity::ai::path::PathfindingContext;
+use crate::entity::ai::path::{PathTypeCache, PathfindingContext};
 use crate::entity::ai::walk::WalkPathEvaluator;
 use crate::fluid::FluidStateExt as _;
 
 const RANDOM_POS_ATTEMPTS: usize = 10;
+
+thread_local! {
+    /// Path-type cache for goal-level position probes.
+    ///
+    /// `default_random_pos` classifies up to ten candidate positions per stroll decision,
+    /// and each classification reads up to 27 neighbouring blocks. That is the hottest
+    /// loop in `mob_tick.ai.goals`, and it used to allocate a fresh `PathfindingContext`
+    /// with no cache for every one of those reads. A thread-local cache keeps the repeats
+    /// free without contending on the world's pathfinding scratch lock, which a running
+    /// path search already holds for its whole duration.
+    static GOAL_PATH_TYPE_CACHE: RefCell<PathTypeCache> = RefCell::new(PathTypeCache::new());
+}
+
+fn with_goal_path_type_cache<R>(f: impl FnOnce(&mut PathTypeCache) -> R) -> R {
+    GOAL_PATH_TYPE_CACHE.with_borrow_mut(f)
+}
 
 pub(super) fn default_random_pos(
     mob: &(impl PathfinderMob + ?Sized),
@@ -272,8 +289,9 @@ fn has_malus(mob: &(impl PathfinderMob + ?Sized), pos: BlockPos) -> bool {
     };
     let mob_position = mob.block_position();
     // Ten sampled positions per stroll decision each used to build an uncached context and
-    // re-read the same blocks. The world's goal cache makes the repeats free.
-    let path_type = world.with_goal_path_type_cache(|cache| {
+    // then walk up to 27 blocks for the malus classification. The per-thread cache makes
+    // the repeats free without taking the world's pathfinding lock on every sample.
+    let path_type = with_goal_path_type_cache(|cache| {
         let mut context = PathfindingContext::with_cache(world.as_ref(), mob_position, cache);
         WalkPathEvaluator::path_type_static(&mut context, pos)
     });
