@@ -3244,7 +3244,10 @@ pub trait LivingEntity: Entity {
     ) -> Option<(DVec3, MoveResult)> {
         self.move_relative(self.get_friction_influenced_speed(block_friction), input);
         self.set_velocity(self.handle_on_climbable(self.velocity()));
-        let result = Arc::clone(entity).move_entity(MoverType::SelfMovement, self.velocity())?;
+        let result = {
+            let _span = phase_span(MobTickPhase::TravelMove);
+            Arc::clone(entity).move_entity(MoverType::SelfMovement, self.velocity())?
+        };
         let mut movement = self.velocity();
         if (result.horizontal_collision || self.is_jumping())
             && (self.on_climbable()

@@ -39,6 +39,8 @@ pub(crate) enum MobTickPhase {
     AiControls,
     /// `travel`: collision, physics, movement.
     Travel,
+    /// The collision-resolving move inside `travel`.
+    TravelMove,
     /// Movement-snapshot bookkeeping before the block sweep.
     TravelSnapshot,
     /// `step_on` block behavior for the block below the entity.
@@ -54,7 +56,7 @@ pub(crate) enum MobTickPhase {
 }
 
 impl MobTickPhase {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 15] = [
         Self::BaseTick,
         Self::EffectsEquipment,
         Self::Ai,
@@ -63,6 +65,7 @@ impl MobTickPhase {
         Self::AiNavigation,
         Self::AiControls,
         Self::Travel,
+        Self::TravelMove,
         Self::TravelSnapshot,
         Self::TravelStepOn,
         Self::BlockEffects,
@@ -81,6 +84,7 @@ impl MobTickPhase {
             Self::AiNavigation => "mob_tick.ai.navigation",
             Self::AiControls => "mob_tick.ai.controls",
             Self::Travel => "mob_tick.travel",
+            Self::TravelMove => "mob_tick.travel.move",
             Self::TravelSnapshot => "mob_tick.travel.snapshot",
             Self::TravelStepOn => "mob_tick.travel.step_on",
             Self::BlockEffects => "mob_tick.block_effects",
@@ -100,12 +104,13 @@ impl MobTickPhase {
             Self::AiNavigation => 5,
             Self::AiControls => 6,
             Self::Travel => 7,
-            Self::TravelSnapshot => 8,
-            Self::TravelStepOn => 9,
-            Self::BlockEffects => 10,
-            Self::Freezing => 11,
-            Self::Push => 12,
-            Self::Bookkeeping => 13,
+            Self::TravelMove => 8,
+            Self::TravelSnapshot => 9,
+            Self::TravelStepOn => 10,
+            Self::BlockEffects => 11,
+            Self::Freezing => 12,
+            Self::Push => 13,
+            Self::Bookkeeping => 14,
         }
     }
 }
