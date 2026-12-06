@@ -1,7 +1,7 @@
 # Measured: allocation-free entity movement, single-lock tick snapshots, leash fast path
 
 Branch: `arena/8f77759f-steelmc`, based on `a2310e2`.
-All production changes are in commits up to `64ba1c3`; any commit after it only
+All production changes are in commits up to `b243f29`; any commit after it only
 adds this document. The numbers below therefore describe the code that is on the
 branch now.
 
@@ -114,7 +114,7 @@ suspicious.
 
 ## 4. Test outcomes
 
-Commit `64ba1c3` (last commit carrying a production change), every workflow:
+Commit `b243f29` (last commit carrying a production change), every workflow:
 
 | workflow | result |
 |---|---|
