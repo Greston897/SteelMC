@@ -725,7 +725,10 @@ impl World {
     /// position and re-read the same blocks over and over. They get their own cache
     /// because they hold this lock only around cheap block reads and must never wait
     /// for, or reuse the partially advanced state of, a running path computation.
-    pub(crate) fn with_goal_path_type_cache<R>(&self, f: impl FnOnce(&mut PathTypeCache) -> R) -> R {
+    pub(crate) fn with_goal_path_type_cache<R>(
+        &self,
+        f: impl FnOnce(&mut PathTypeCache) -> R,
+    ) -> R {
         self.has_path_type_cache_entries
             .store(true, Ordering::Release);
         let mut scratch = self.pathfinding_scratch.lock();
@@ -745,6 +748,7 @@ impl World {
         let WorldPathfindingScratch {
             path_type_cache,
             evaluator,
+            ..
         } = &mut *scratch;
         let mut active = match evaluator.take() {
             Some(mut existing) => {

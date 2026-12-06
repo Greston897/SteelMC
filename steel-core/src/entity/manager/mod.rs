@@ -1290,6 +1290,8 @@ impl WorldEntityManager {
         // and tick membership are all keyed on the chunk, which did not change, so recomputing
         // them would just re-derive the values already in the entry.
         if !section_changed && !spatial_cells_changed {
+            let accessible = current.accessible;
+            let ticking = current.ticking;
             if let Some(entry) = state.live_by_id.get_mut(entity_id) {
                 entry.bounding_box = new_bounding_box;
             }
@@ -1300,10 +1302,10 @@ impl WorldEntityManager {
                 new_section,
                 old_chunk,
                 new_chunk,
-                old_accessible: current.accessible,
-                new_accessible: current.accessible,
-                old_ticking: current.ticking,
-                new_ticking: current.ticking,
+                old_accessible: accessible,
+                new_accessible: accessible,
+                old_ticking: ticking,
+                new_ticking: ticking,
             });
         }
 
@@ -1346,13 +1348,14 @@ impl WorldEntityManager {
         };
 
         if spatial_index_changed {
-            let Some(entry) = state.live_by_id.get_mut(entity_id) else {
-                return Err(EntityMoveError::NotLive { entity_id });
+            let previous_cell_bounds = match state.live_by_id.get(entity_id) {
+                Some(entry) => entry.spatial_cell_bounds,
+                None => return Err(EntityMoveError::NotLive { entity_id }),
             };
 
             Self::remove_from_spatial_indexes(
                 &mut state,
-                entry.spatial_cell_bounds,
+                previous_cell_bounds,
                 entity_slot,
                 hard_collision_relevant,
                 retained.current,
@@ -1425,7 +1428,6 @@ impl WorldEntityManager {
             }
             self.sync_ticking_entity_count(&state);
         }
-
 
         Ok(EntityMoveUpdate {
             entity_id,
