@@ -928,23 +928,23 @@ impl CollisionWorld for WorldCollisionProvider<'_> {
 
         let query = aabb.inflate(ENTITY_COLLISION_EPSILON);
         let candidates = EntityCollisionCandidates::for_source(self.source);
-        let boxes =
-            self.world
-                .get_movement_collision_boxes_in_aabb_matching(&query, candidates, |entity| {
-                    match self.source {
-                        Some(source) => {
-                            entity.id() != source.id()
-                                && !entity.is_removed()
-                                && !entity.is_spectator()
-                                && source.can_collide_with(entity)
-                        }
-                        None => {
-                            !entity.is_removed()
-                                && !entity.is_spectator()
-                                && entity.can_be_collided_with(None)
-                        }
-                    }
-                });
+        let boxes = self.world.get_movement_collision_boxes_in_aabb_matching(
+            &query,
+            candidates,
+            |entity| match self.source {
+                Some(source) => {
+                    entity.id() != source.id()
+                        && !entity.is_removed()
+                        && !entity.is_spectator()
+                        && source.can_collide_with(entity)
+                }
+                None => {
+                    !entity.is_removed()
+                        && !entity.is_spectator()
+                        && entity.can_be_collided_with(None)
+                }
+            },
+        );
         collisions.extend(boxes);
     }
 

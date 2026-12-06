@@ -131,7 +131,14 @@ pub(crate) fn move_entity(
 
     // Try step-up if horizontal collision occurred
     if should_try_step_up(state, &collision_result, mover_type) {
-        try_step_up(state, movement, &aabb, &collision_result, &mut scratch, world)
+        try_step_up(
+            state,
+            movement,
+            &aabb,
+            &collision_result,
+            &mut scratch,
+            world,
+        )
     } else {
         collision_result
     }
