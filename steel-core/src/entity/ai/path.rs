@@ -665,7 +665,7 @@ mod tests {
 
         let first = context.get_block_state(pos);
         let second = context.get_block_state(pos);
-        context.get_block_state(steel_utils::BlockPos::new(3, 64, 5));
+        let _ = context.get_block_state(steel_utils::BlockPos::new(3, 64, 5));
 
         // Vanilla reads the same block up to three times in a row while classifying a
         // step; the repeated read must not reach the level at all, while a different
