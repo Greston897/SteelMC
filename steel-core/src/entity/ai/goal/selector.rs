@@ -779,9 +779,10 @@ mod tests {
             let startable = !candidate.is_running()
                 && !candidate.controls().intersects(selector.disabled_controls)
                 && candidate.controls().iter().all(|control| {
-                    let holder = selector.available_goals.iter().position(|goal| {
-                        goal.is_running() && goal.controls().contains(control)
-                    });
+                    let holder = selector
+                        .available_goals
+                        .iter()
+                        .position(|goal| goal.is_running() && goal.controls().contains(control));
                     match holder {
                         Some(current) => {
                             let holder = &selector.available_goals[current];
@@ -800,9 +801,10 @@ mod tests {
             let controls = selector.available_goals[index].controls();
             let mut displaced = Vec::new();
             for control in controls.iter() {
-                let current = selector.available_goals.iter().position(|goal| {
-                    goal.is_running() && goal.controls().contains(control)
-                });
+                let current = selector
+                    .available_goals
+                    .iter()
+                    .position(|goal| goal.is_running() && goal.controls().contains(control));
                 if let Some(current_index) = current
                     && !displaced.contains(&current_index)
                 {
