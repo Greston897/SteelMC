@@ -129,8 +129,10 @@ pub(crate) fn move_entity(
     let mut scratch = CollisionScratch::take();
     scratch.collect_entity_collisions(world, &swept_aabb);
 
-    // Perform basic collision resolution
-    let collision_result = collide_with_world(state, movement, &aabb, world, &mut scratch);
+    // Perform basic collision resolution. The swept box is the same one the entity
+    // sweep just used, so it is handed down instead of being rebuilt.
+    let collision_result =
+        collide_with_world(state, movement, &aabb, &swept_aabb, world, &mut scratch);
 
     // Try step-up if horizontal collision occurred
     if should_try_step_up(state, &collision_result, mover_type) {
@@ -274,12 +276,12 @@ fn collide_with_world(
     state: &EntityPhysicsState,
     movement: DVec3,
     aabb: &WorldAabb,
+    swept_aabb: &WorldAabb,
     world: &(impl CollisionWorld + ?Sized),
     scratch: &mut CollisionScratch,
 ) -> MoveResult {
     // Get all collision shapes that could intersect with our movement
-    let swept_aabb = sweep_aabb(aabb, movement);
-    scratch.fill_combined(world, &swept_aabb, state.block_collision_context());
+    scratch.fill_combined(world, swept_aabb, state.block_collision_context());
     let collisions = &scratch.all_boxes;
 
     let (resolved, current_aabb) = collide_with_shapes(movement, aabb, collisions);
@@ -493,17 +495,19 @@ fn try_step_up(
     }
     scratch.fill_combined(world, &step_sweep_aabb, state.block_collision_context());
     let collisions = &scratch.all_boxes;
-    let candidates = collect_candidate_step_up_heights(
+    let mut candidate_heights = StepUpHeightCandidates::take();
+    candidate_heights.collect(
         &grounded_aabb,
         collisions,
         max_step,
         ground_result.actual_movement.y,
     );
+    let candidates = candidate_heights.heights();
 
     let ground_dist_sq =
         ground_result.actual_movement.x.powi(2) + ground_result.actual_movement.z.powi(2);
 
-    for candidate in candidates {
+    for &candidate in candidates {
         let step_movement = DVec3::new(movement.x, candidate, movement.z);
         let (step_from_ground, stepped_aabb) =
             collide_with_shapes(step_movement, &grounded_aabb, collisions);
@@ -544,36 +548,95 @@ fn try_step_up(
     }
 }
 
-#[expect(
-    clippy::float_cmp,
-    reason = "intentional: vanilla candidate filtering uses exact float equality"
-)]
-fn collect_candidate_step_up_heights(
+/// Reusable buffer for the step-up candidate heights.
+///
+/// Every committed step-up probe built a fresh `Vec` and sorted it. A mob walking
+/// into a wall does that on most ticks, so the allocation is on the hot path even
+/// though the list is almost always one or two entries long.
+#[derive(Default)]
+struct StepUpHeightCandidates {
+    heights: Vec<f64>,
+}
+
+thread_local! {
+    static STEP_UP_HEIGHT_CANDIDATES: RefCell<Vec<Vec<f64>>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+impl StepUpHeightCandidates {
+    fn take() -> Self {
+        let heights = STEP_UP_HEIGHT_CANDIDATES
+            .try_with(|pool| pool.borrow_mut().pop())
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        Self { heights }
+    }
+
+    #[must_use]
+    fn heights(&self) -> &[f64] {
+        &self.heights
+    }
+
+    #[expect(
+        clippy::float_cmp,
+        reason = "intentional: vanilla candidate filtering uses exact float equality"
+    )]
+    fn collect(
+        &mut self,
+        grounded_aabb: &WorldAabb,
+        collisions: &[WorldAabb],
+        max_step_height: f64,
+        step_height_to_skip: f64,
+    ) {
+        self.heights.clear();
+        push_step_up_candidates(
+            &mut self.heights,
+            grounded_aabb,
+            collisions,
+            max_step_height,
+            step_height_to_skip,
+        );
+
+        self.heights.sort_by(f64::total_cmp);
+        self.heights.dedup_by(|a, b| *a == *b);
+    }
+}
+
+impl Drop for StepUpHeightCandidates {
+    fn drop(&mut self) {
+        // Same teardown caveat as `CollisionScratch`: recycling is best effort.
+        let _ = STEP_UP_HEIGHT_CANDIDATES.try_with(|pool| {
+            if let Ok(mut pool) = pool.try_borrow_mut()
+                && pool.len() < 2
+            {
+                pool.push(mem::take(&mut self.heights));
+            }
+        });
+    }
+}
+
+fn push_step_up_candidates(
+    candidates: &mut Vec<f64>,
     grounded_aabb: &WorldAabb,
     collisions: &[WorldAabb],
     max_step_height: f64,
     step_height_to_skip: f64,
-) -> Vec<f64> {
-    let mut candidates = Vec::new();
-
+) {
     for collider in collisions {
         push_step_height_candidate(
-            &mut candidates,
+            candidates,
             collider.min_y() - grounded_aabb.min_y(),
             max_step_height,
             step_height_to_skip,
         );
         push_step_height_candidate(
-            &mut candidates,
+            candidates,
             collider.max_y() - grounded_aabb.min_y(),
             max_step_height,
             step_height_to_skip,
         );
     }
-
-    candidates.sort_by(f64::total_cmp);
-    candidates.dedup_by(|a, b| *a == *b);
-    candidates
 }
 
 #[expect(

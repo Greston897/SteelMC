@@ -1683,11 +1683,13 @@ impl WorldEntityManager {
             return;
         }
 
-        let colliding_entities = self
-            .movement_collision_candidate_snapshot(aabb, candidates)
-            .into_iter()
-            .filter(|entity| entity.bounding_box().intersects(*aabb) && predicate(entity.as_ref()))
-            .collect::<SmallVec<[SharedEntity; 8]>>();
+        // Filter the snapshot in place: every moving entity in a crowd reaches this
+        // with one to three candidates, and rebuilding the list cloned each `Arc`
+        // only to drop the rejected ones a few instructions later.
+        let mut colliding_entities = self.movement_collision_candidate_snapshot(aabb, candidates);
+        colliding_entities.retain(|entity| {
+            entity.bounding_box().intersects(*aabb) && predicate(entity.as_ref())
+        });
 
         // Vanilla first completes `getEntities`, including every selector callback, and only then
         // reads the accepted entities' boxes. Keep those phases separate so a plugin callback that
