@@ -30,9 +30,7 @@ use uuid::Uuid;
 use self::entries::{EntityEntries, EntitySlot};
 use self::spatial_query::EntityQueryEntries;
 use super::ticking::VehicleChain;
-use super::{
-    Entity, NullEntityCallback, RemovalReason, SharedEntity, tick_vehicle_passengers_if,
-};
+use super::{Entity, NullEntityCallback, RemovalReason, SharedEntity, tick_vehicle_passengers_if};
 use crate::entity::mob_tick_profiler::{MobTickPhases, flush_mob_tick_phases};
 use crate::server::mspt_profiler::{BatchAccum, MsptCategory, MsptProfiler};
 use crate::world::activation::{DabAiSkipGuard, EntityTickDecision, WorldActivationSnapshot};
