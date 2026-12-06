@@ -1,9 +1,8 @@
 # Measured: allocation-free entity movement, single-lock tick snapshots, leash fast path
 
 Branch: `arena/8f77759f-steelmc`, based on `a2310e2`.
-All production changes are in commits up to `f245aea`; any commit after it only
-adds this document. The numbers below therefore describe the code that is on the
-branch now.
+The last production change is `ea7e26a`; the commits after it only touch this
+document. The numbers below describe the code that is on the branch now.
 
 This file separates **measurements** (numbers from named CI runs), **what the
 numbers ruled out** (probes that closed a theory), **hypotheses** (what the
@@ -143,6 +142,22 @@ suspicious.
     acquisition, and the post-move block speed factor read the block at the entity
     position (and possibly below it) purely to multiply by `1.0`; the speed-factor probe
     is now skipped for negligible planar velocity and neutral factors.
+15. **The move path builds its swept box once** (`physics/entity_move.rs`).
+    `move_entity` expanded the entity box by the movement vector to collect entity
+    collisions, then `collide_with_world` expanded the same box by the same vector
+    again. The second expansion is gone: the box is passed down. Same inputs, same
+    result, one fewer AABB rebuild per moving entity per tick.
+16. **Step-up candidate heights recycle their buffer** (`physics/entity_move.rs`).
+    Every committed step-up allocated and sorted a fresh `Vec<f64>` (usually one or
+    two entries). It now comes from a thread-local pool with the same teardown-safe
+    take/recycle rule the collision shape buffers use.
+17. **The movement-collision candidate list is filtered in place**
+    (`entity/manager/mod.rs`). `push_movement_collision_boxes_in_aabb_matching`
+    rebuilt the list through `filter().collect::<SmallVec<[SharedEntity; 8]>>()`,
+    cloning an `Arc` per candidate and dropping most of them immediately. It now
+    calls `retain` on the snapshot. The selector-callback phase and the later
+    bounding-box read stay separate, which is the ordering the comment there
+    protects.
 
 ## 3. What the numbers ruled out
 
