@@ -434,8 +434,11 @@ fn fall_damage_reset_clip_target(
         return None;
     }
 
-    let check_distance = movement.length().min(8.0);
-    Some(position + movement.normalize() * check_distance)
+    // `normalize()` would take a second square root for the same length; scaling by the
+    // reciprocal keeps the exact `normalize() * distance` rounding with one `sqrt`.
+    let length = movement.length();
+    let check_distance = length.min(8.0);
+    Some(position + movement * (1.0 / length) * check_distance)
 }
 
 fn trapdoor_usable_as_ladder_state(
