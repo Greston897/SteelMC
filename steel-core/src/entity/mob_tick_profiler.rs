@@ -153,8 +153,6 @@ impl Drop for MobTickPhases {
     }
 }
 
-/// Starts timing `phase`, or a no-op span when profiling is off.
-#[inline]
 /// Starts timing `phase`, or returns an inert guard when phase timing is off.
 ///
 /// The disabled path must stay free of `Instant::now()`: these guards sit inside the
