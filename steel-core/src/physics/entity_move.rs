@@ -5,6 +5,9 @@
 //! - Sneak-edge prevention for staying on blocks while crouching
 //! - Proper collision detection and resolution
 
+use std::cell::RefCell;
+use std::mem;
+
 use glam::DVec3;
 use steel_utils::WorldAabb;
 
@@ -356,8 +359,8 @@ struct CollisionScratch {
 thread_local! {
     // Two slots cover the nested moves inside one entity tick (travel plus a step-up
     // probe); any deeper nesting falls back to a fresh buffer.
-    static COLLISION_SCRATCH: std::cell::RefCell<Vec<CollisionScratch>> =
-        const { std::cell::RefCell::new(Vec::new()) };
+    static COLLISION_SCRATCH: RefCell<Vec<CollisionScratch>> =
+        const { RefCell::new(Vec::new()) };
 }
 
 impl CollisionScratch {
@@ -405,7 +408,7 @@ impl Drop for CollisionScratch {
             if let Ok(mut pool) = pool.try_borrow_mut()
                 && pool.len() < 2
             {
-                pool.push(std::mem::take(self));
+                pool.push(mem::take(self));
             }
         });
     }
