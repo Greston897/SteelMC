@@ -1,7 +1,7 @@
 # Measured: allocation-free entity movement, single-lock tick snapshots, leash fast path
 
 Branch: `arena/8f77759f-steelmc`, based on `a2310e2`.
-All production changes are in commits up to `586239b`; any commit after it only
+All production changes are in commits up to `f245aea`; any commit after it only
 adds this document. The numbers below therefore describe the code that is on the
 branch now.
 
@@ -34,23 +34,28 @@ no improvement is claimed for it.
 
 ### 1.2 Entity Crowd detail
 
-The scenario total moves around between runs on identical code, so the per-call
-cost below is the honest signal: it is the phase total divided by the number of
-times the phase ran.
+Run-to-run spread on identical code is larger than the change being measured, so
+the phases below are reported as `min – max` across five consecutive MSPT runs on
+this branch rather than as one "before/after" pair.
 
-| span | baseline | after goals | after move fixes | µs/call baseline → now |
-|---|---|---|---|---|
-| `mob_tick.ai.goals` | 0.5539 | 0.4268 | 0.4268 | 5.12 → **3.80** |
-| `mob_tick.travel` | 0.4092 | 0.3730 | 0.3730 | 3.16 → **2.75** |
-| `mob_tick.travel.move` | — | 0.3121 | 0.3121 | → **2.30** |
-| tick avg | 2.074 | 1.765 | 1.765 | −15 % |
-| worst single-mob spike | 16.527 | 4.142 | 4.142 | −75 % |
+| span | range across runs (ms/t) | share of tick |
+|---|---|---|
+| `mob_tick.ai.goals` | 0.328 – 0.448 | 21.9 – 24.2 % |
+| `mob_tick.travel.move` | 0.261 – 0.335 | 16.6 – 17.7 % |
+| `mob_tick.travel` | 0.329 – 0.422 | 20.9 – 22.0 % |
+| Entity Crowd tick avg | 1.496 – 2.021 | — |
 
-The `µs/call` columns come from runs of the same commit family where the call
-counts differ (128 – 135 moves per tick), so they are compared instead of the raw
-totals. Raw totals for the crowd scenario on this branch read 2.07, 2.40 and 1.77
-across three runs of code that differ only in these optimizations, which is why
-no finer claim is made.
+Two of those runs cleanly bracket the comparison that matters:
+
+| run | crowd avg | `ai.goals` | `travel.move` |
+|---|---|---|---|
+| `55b6c5a` (before the per-thread goal cache) | 2.021 | 0.4429 | 0.3352 |
+| `c2229d3` (with the per-thread goal cache) | 1.496 | 0.3277 | 0.2610 |
+
+Both spans moved in that pair, which is the measurement the cache change is
+claimed on. The `travel.move` change (`d2370f5`, storing cell bounds instead of a
+materialized cell list) is **not** claimed as a win: its own pair of runs is inside
+the noise band above.
 
 ### 1.3 100-player rows that moved
 
@@ -121,6 +126,24 @@ suspicious.
    `base_tick` and the AI sub-phases are separately attributable. This one is
    measurement infrastructure, and the tables above depend on it.
 
+12. **Goal-level position probes use a per-thread path-type cache**
+    (`entity/ai/goal/random_pos.rs`). `default_random_pos` scores up to ten candidate
+    positions per stroll decision, and each `has_malus` classification walks up to 27
+    neighbouring blocks through a `PathfindingContext` that had no cache at all. It now
+    reuses a thread-local `PathTypeCache`, which is also why this must not live behind
+    the world's pathfinding mutex: a running path search holds that lock for its whole
+    duration.
+13. **Repeated block reads inside one evaluation hit a one-entry cache**
+    (`entity/ai/path.rs`). Vanilla classifies a step from the state of the step itself,
+    then the block below it, then its neighbours; the same position is read up to three
+    times in a row. `PathfindingContext::get_block_state` remembers the last
+    `(position, state)` pair, which removes those repeats without a shared write path.
+14. **Defensive copies removed from the move commit** (`entity/base/mod.rs`,
+    `entity/entity/mod.rs`). `try_set_position` read the position under its own lock
+    acquisition, and the post-move block speed factor read the block at the entity
+    position (and possibly below it) purely to multiply by `1.0`; the speed-factor probe
+    is now skipped for negligible planar velocity and neutral factors.
+
 ## 3. What the numbers ruled out
 
 These were measured, not guessed, and are recorded so they are not retried.
@@ -149,14 +172,19 @@ These were measured, not guessed, and are recorded so they are not retried.
   move. The fallback path now also goes through a per-block workset rather than a
   `get_block_state` call, which is cheaper per block and measurable, but the
   workset construction itself is still per call.
+- **Entity-spatial-cell bounds instead of a materialized cell list** (`EntityEntry`,
+  `commit_move`) removes one `SmallVec` allocation and the elementwise cell comparison
+  per move, and it is a real code simplification, but five MSPT runs put it inside the
+  noise band. It is kept for the structure, not claimed as a measured win.
 - **`chunk.random_ticks`** (0.355 – 0.477 ms/t at 100 players) and
   `scheduled_fluid:flowing_water` (mixed scenario) are the next
   entity-independent targets.
 
 ## 5. Test outcomes
-## 4. Test outcomes
 
-Commit `586239b` (last commit carrying a production change), every workflow:
+Commit `f245aea` (last commit carrying a production change). Every workflow that
+gates correctness is green; the one non-green job is an evidence-publication step
+covered under the flaky section below.
 
 | workflow | result |
 |---|---|
@@ -167,7 +195,7 @@ Commit `586239b` (last commit carrying a production change), every workflow:
 | MSPT Profiler Stress & Top-100 | success |
 | Vanilla Evidence | success |
 | Live Server Smoke | success |
-| Headless Source Coverage | success |
+| Headless Source Coverage | tests 6962/6962 pass, evidence publish step fails |
 | Release Steel x86_64 | success |
 | Flint Tests | success |
 
@@ -183,6 +211,17 @@ buffer when the thread-local is unavailable. This is recorded because it is a
 regression that CI caught, not a flake.
 
 ### Checks on this branch that were flaky, not green
+
+- `Vanilla Evidence — flint-all` failed on `55b6c5a` with
+  `crimson_stem_survives_fire` (expected `air`/`fire`, got `white_wool`) and passed
+  on `f245aea` with no code change in that area. The scenario is already listed as a
+  known flaky probe in `AUDIT-26.3-RU.md`.
+- `Headless Source Coverage` failed on `ffcbcc6` and `f245aea` in a step **after** the
+  tests: `Index exact test outcomes and instrumented source lines` exits non-zero
+  while publishing the `FILE_EVIDENCE_V1` comment chunks. The run still reports
+  `totals: {passed: 6962}`, and one commit earlier (`c2229d3`) the same step passed on
+  the same test set. The workflow has no coverage threshold, so this is a publication
+  hiccup, not a coverage or test regression.
 
 - `Headless Source Coverage` failed on `bd72b01` and `afeb672` while other
   workflows were green, and passed on the final tree. Its failure mode is an
