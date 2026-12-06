@@ -4,7 +4,7 @@
 //! "what inside one tick is expensive". The entity hot path is a long chain —
 //! base tick, mob effects, equipment, goal selectors, navigation, travel,
 //! block-contact effects, freezing, entity pushing — and guessing which link to
-//! attack is how optimisation work stalls.
+//! attack is how optimization work stalls.
 //!
 //! While the profiler is enabled, [`MobTickPhases::enable`] flips a thread-local
 //! flag for the duration of one entity-tick loop; the phase guards deep inside
@@ -163,7 +163,7 @@ pub(crate) fn flush_mob_tick_phases(profiler: &MsptProfiler, scope: &Arc<str>) {
         scope,
         "",
         "steel-core/src/entity/mob_tick_profiler.rs (MobTickSpan)",
-        "Optimise the phase with the largest share of mob tick time.",
+        "Optimize the phase with the largest share of mob tick time.",
         &map,
     );
 }
