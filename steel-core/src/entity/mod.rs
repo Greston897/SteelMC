@@ -74,6 +74,7 @@ use crate::behavior::{
 };
 use crate::chunk_saver::ChunkStorage;
 use crate::entity::attribute::{AttributeMap, AttributeModifier, AttributeModifierOperation};
+use crate::entity::mob_tick_profiler::{MobTickPhase, phase_span};
 use crate::fluid::{LavaFluid, get_fluid_state, get_height};
 use crate::inventory::equipment::EquipmentSlot;
 use crate::physics::{
@@ -670,12 +671,18 @@ fn apply_effects_from_block_movements(entity: &dyn Entity, movements: &[EntityMo
         return;
     };
 
-    apply_step_on_block(entity, &world);
+    {
+        let _span = phase_span(MobTickPhase::TravelStepOn);
+        apply_step_on_block(entity, &world);
+    }
 
     // Deduplicates effects across every movement segment of this tick.
     let mut visited_blocks = block_effects::VisitedBlockPositions::default();
     let mut effect_collector = InsideBlockEffectCollector::new();
-    let before_effects = BlockEffectFireSnapshot::from_entity(entity);
+    let before_effects = {
+        let _span = phase_span(MobTickPhase::TravelSnapshot);
+        BlockEffectFireSnapshot::from_entity(entity)
+    };
     for movement in movements.iter().copied() {
         let mut remaining_iterations = 16;
         let delta = movement.to() - movement.from();

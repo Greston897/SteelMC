@@ -64,6 +64,7 @@ use crate::entity::ai::walk::WalkPathEvaluator;
 use crate::entity::attribute::{AttributeModifier, AttributeModifierOperation};
 use crate::entity::conversion::{AfterConversion, convert_to as convert_mob};
 use crate::entity::damage::DamageSource;
+use crate::entity::mob_tick_profiler::{MobTickPhase, phase_span};
 use crate::entity::entities::objects::items::ItemEntity;
 use crate::entity::{
     ConversionParams, ENTITIES, Entity, EntitySpawnReason, LivingEntity, LivingTravelInput,
@@ -1911,14 +1912,24 @@ pub trait Mob: LivingEntity + Leashable {
         }
         self.update_mob_no_action_time();
         if !is_dab_ai_skipped() {
-            self.mob_base().sensing().lock().tick();
+            {
+                let _span = phase_span(MobTickPhase::AiSensing);
+                self.mob_base().sensing().lock().tick();
+            }
             if self.tick_count() % 5 == 0 {
                 self.update_control_flags();
             }
-            self.tick_goal_selectors(entity);
-            self.tick_path_navigation();
-            self.custom_server_ai_step();
+            {
+                let _span = phase_span(MobTickPhase::AiGoals);
+                self.tick_goal_selectors(entity);
+            }
+            {
+                let _span = phase_span(MobTickPhase::AiNavigation);
+                self.tick_path_navigation();
+                self.custom_server_ai_step();
+            }
         }
+        let _span = phase_span(MobTickPhase::AiControls);
         self.tick_move_control();
         self.tick_look_control();
         self.tick_jump_control();

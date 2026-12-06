@@ -29,8 +29,20 @@ pub(crate) enum MobTickPhase {
     EffectsEquipment,
     /// Goal selectors, navigation, per-type `server_ai_step`, control ticks.
     Ai,
+    /// `Sensing::tick` inside `Mob::mob_server_ai_step`.
+    AiSensing,
+    /// Goal and target selector ticking.
+    AiGoals,
+    /// Path navigation tick plus `custom_server_ai_step`.
+    AiNavigation,
+    /// Move/look/jump controllers and the rest of `Mob::mob_server_ai_step`.
+    AiControls,
     /// `travel`: collision, physics, movement.
     Travel,
+    /// Movement-snapshot bookkeeping before the block sweep.
+    TravelSnapshot,
+    /// `step_on` block behavior for the block below the entity.
+    TravelStepOn,
     /// Block-contact effects for this tick's movement segments.
     BlockEffects,
     /// Powder-snow freezing bookkeeping.
@@ -42,11 +54,17 @@ pub(crate) enum MobTickPhase {
 }
 
 impl MobTickPhase {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 14] = [
         Self::BaseTick,
         Self::EffectsEquipment,
         Self::Ai,
+        Self::AiSensing,
+        Self::AiGoals,
+        Self::AiNavigation,
+        Self::AiControls,
         Self::Travel,
+        Self::TravelSnapshot,
+        Self::TravelStepOn,
         Self::BlockEffects,
         Self::Freezing,
         Self::Push,
@@ -58,7 +76,13 @@ impl MobTickPhase {
             Self::BaseTick => "mob_tick.base_tick",
             Self::EffectsEquipment => "mob_tick.effects_equipment",
             Self::Ai => "mob_tick.ai",
+            Self::AiSensing => "mob_tick.ai.sensing",
+            Self::AiGoals => "mob_tick.ai.goals",
+            Self::AiNavigation => "mob_tick.ai.navigation",
+            Self::AiControls => "mob_tick.ai.controls",
             Self::Travel => "mob_tick.travel",
+            Self::TravelSnapshot => "mob_tick.travel.snapshot",
+            Self::TravelStepOn => "mob_tick.travel.step_on",
             Self::BlockEffects => "mob_tick.block_effects",
             Self::Freezing => "mob_tick.freezing",
             Self::Push => "mob_tick.push",
@@ -71,11 +95,17 @@ impl MobTickPhase {
             Self::BaseTick => 0,
             Self::EffectsEquipment => 1,
             Self::Ai => 2,
-            Self::Travel => 3,
-            Self::BlockEffects => 4,
-            Self::Freezing => 5,
-            Self::Push => 6,
-            Self::Bookkeeping => 7,
+            Self::AiSensing => 3,
+            Self::AiGoals => 4,
+            Self::AiNavigation => 5,
+            Self::AiControls => 6,
+            Self::Travel => 7,
+            Self::TravelSnapshot => 8,
+            Self::TravelStepOn => 9,
+            Self::BlockEffects => 10,
+            Self::Freezing => 11,
+            Self::Push => 12,
+            Self::Bookkeeping => 13,
         }
     }
 }
