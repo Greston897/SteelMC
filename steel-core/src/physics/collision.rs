@@ -389,13 +389,22 @@ impl<'a> WorldCollisionProvider<'a> {
             return ControlFlow::Continue(());
         }
 
-        bounds.try_for_each_candidate(|block_pos, cursor_type| {
-            let block_state = self.world.get_block_state(block_pos);
-            if block_state.is_air() {
-                return ControlFlow::Continue(());
+        // No prefetch means the region was too large for a materialized candidate
+        // list. A per-block region workset is still cheaper than a scattered
+        // `get_block_state` per block: the workset locks each section once and the
+        // block read is then a plain array index.
+        let mut scoped = |block_pos: BlockPos, cursor_type: CollisionCursorType| {
+            let bounds = BlockRegionBounds::from_corners(block_pos, block_pos);
+            match self.world.try_with_block_region(bounds, |region| {
+                region.get_block_state(block_pos)
+            }) {
+                Some(Some(block_state)) if !block_state.is_air() => {
+                    visit(block_pos, block_state, cursor_type)
+                }
+                _ => ControlFlow::Continue(()),
             }
-            visit(block_pos, block_state, cursor_type)
-        })
+        };
+        bounds.try_for_each_candidate(&mut scoped)
     }
 
     fn get_collision_shape(
