@@ -5,6 +5,7 @@ use super::selector::{Goal, GoalControls};
 use crate::entity::ai::path::Path;
 use crate::entity::ai::targeting::TargetingConditions;
 use crate::entity::entity_selector;
+use crate::entity::mob_tick_profiler::{MobTickPhase, phase_span};
 use crate::entity::{LivingEntity, PathfinderMob, SharedEntity};
 use crate::world::World;
 
@@ -61,18 +62,24 @@ impl Goal for AvoidEntityGoal {
         let search_box =
             mob.bounding_box()
                 .inflate_xyz(f64::from(self.max_dist), 3.0, f64::from(self.max_dist));
-        let Some(to_avoid) =
+        let to_avoid = {
+            let _span = phase_span(MobTickPhase::AiAvoidSearch);
             world.nearest_entity_in_aabb_matching(&search_box, mob.position(), |entity| {
                 entity.as_living_entity().is_some_and(|living| {
                     self.avoid_entity_targeting
                         .test(world.as_ref(), Some(mob), living)
                 })
             })
-        else {
+        };
+        let Some(to_avoid) = to_avoid else {
             return false;
         };
 
-        let Some(position) = default_random_pos_away(mob, 16, 7, to_avoid.position()) else {
+        let position = {
+            let _span = phase_span(MobTickPhase::AiAvoidRandomPosition);
+            default_random_pos_away(mob, 16, 7, to_avoid.position())
+        };
+        let Some(position) = position else {
             return false;
         };
         if to_avoid.position().distance_squared(position)
@@ -81,7 +88,10 @@ impl Goal for AvoidEntityGoal {
             return false;
         }
 
-        let path = mob.create_path_to(BlockPos::containing(position.x, position.y, position.z), 0);
+        let path = {
+            let _span = phase_span(MobTickPhase::AiAvoidPath);
+            mob.create_path_to(BlockPos::containing(position.x, position.y, position.z), 0)
+        };
         if path.is_none() {
             return false;
         }

@@ -39,6 +39,12 @@ pub(crate) enum MobTickPhase {
     AiGoalsSelect,
     /// Evaluate the start predicate of an eligible goal.
     AiGoalsCanUse,
+    /// Find nearby targets for avoidance.
+    AiAvoidSearch,
+    /// Sample positions away from a target.
+    AiAvoidRandomPosition,
+    /// Build an avoidance path.
+    AiAvoidPath,
     /// Tick currently running goals.
     AiGoalsRunning,
     /// Path navigation tick plus `custom_server_ai_step`.
@@ -64,7 +70,7 @@ pub(crate) enum MobTickPhase {
 }
 
 impl MobTickPhase {
-    const ALL: [Self; 19] = [
+    const ALL: [Self; 22] = [
         Self::BaseTick,
         Self::EffectsEquipment,
         Self::Ai,
@@ -84,6 +90,9 @@ impl MobTickPhase {
         Self::AiGoalsSelect,
         Self::AiGoalsRunning,
         Self::AiGoalsCanUse,
+        Self::AiAvoidSearch,
+        Self::AiAvoidRandomPosition,
+        Self::AiAvoidPath,
     ];
 
     const fn name(self) -> &'static str {
@@ -97,6 +106,9 @@ impl MobTickPhase {
             Self::AiGoalsSelect => "mob_tick.ai.goals.select",
             Self::AiGoalsCanUse => "mob_tick.ai.goals.can_use",
             Self::AiGoalsRunning => "mob_tick.ai.goals.running",
+            Self::AiAvoidSearch => "mob_tick.ai.goals.avoid.search",
+            Self::AiAvoidRandomPosition => "mob_tick.ai.goals.avoid.random_position",
+            Self::AiAvoidPath => "mob_tick.ai.goals.avoid.path",
             Self::AiNavigation => "mob_tick.ai.navigation",
             Self::AiControls => "mob_tick.ai.controls",
             Self::Travel => "mob_tick.travel",
@@ -132,6 +144,9 @@ impl MobTickPhase {
             Self::AiGoalsSelect => 16,
             Self::AiGoalsRunning => 17,
             Self::AiGoalsCanUse => 18,
+            Self::AiAvoidSearch => 19,
+            Self::AiAvoidRandomPosition => 20,
+            Self::AiAvoidPath => 21,
         }
     }
 }
