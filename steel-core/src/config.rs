@@ -135,7 +135,8 @@ pub struct RuntimeConfig {
 /// Keeps entities and chunks within each player's immediate area or predicted movement
 /// corridor running at full vanilla 20 TPS while gracefully sleeping or throttling
 /// distant unattended entities and chunks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+// `Eq` is not derivable while the spawn cap keeps a floating-point multiplier.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PerformanceConfig {
     /// Master switch for proximity-based EAR, DAB, predictive wake-up, and adaptive chunk ticking.
