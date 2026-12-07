@@ -341,6 +341,7 @@ fn finish_inside_block_effects(
     effect_collector: &mut InsideBlockEffectCollector,
     before_effects: BlockEffectFireSnapshot,
 ) {
+    let _span = phase_span(MobTickPhase::BlockEffectsFinish);
     let had_effects = effect_collector.has_any();
     if !had_effects
         && !before_effects.was_on_fire
@@ -532,6 +533,7 @@ fn apply_block_effect_segment(
     visited_blocks: &mut block_effects::VisitedBlockPositions,
     chunk_cache: &mut LocalFullChunkHolderCache,
 ) -> BlockEffectSegmentResult {
+    let _span = phase_span(MobTickPhase::BlockEffectsSweep);
     let aabb = entity.make_bounding_box_at(to).deflate(1.0E-5);
     if aabb.is_empty() {
         return BlockEffectSegmentResult::Complete(0);
@@ -555,7 +557,10 @@ fn apply_block_effect_segment(
             // Retaining the Full holder across the sweep turns the per-block chunk-map
             // lookup and holder promotion into one comparison per block, while every
             // read still rechecks Full permission and publication.
-            let state = world.get_block_state_with_local_holder_cache(pos, chunk_cache);
+            let state = {
+                let _span = phase_span(MobTickPhase::BlockEffectsStateRead);
+                world.get_block_state_with_local_holder_cache(pos, chunk_cache)
+            };
             if state.is_air() {
                 return true;
             }

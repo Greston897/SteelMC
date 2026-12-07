@@ -77,6 +77,12 @@ pub(crate) enum MobTickPhase {
     TravelStepOn,
     /// Block-contact effects for this tick's movement segments.
     BlockEffects,
+    /// Block-effect movement segment traversal including callbacks.
+    BlockEffectsSweep,
+    /// Block state reads during inside-block traversal.
+    BlockEffectsStateRead,
+    /// Apply collected effects and finish fire/freezing bookkeeping.
+    BlockEffectsFinish,
     /// Powder-snow freezing bookkeeping.
     Freezing,
     /// Entity pushing and cramming.
@@ -86,7 +92,7 @@ pub(crate) enum MobTickPhase {
 }
 
 impl MobTickPhase {
-    const ALL: [Self; 30] = [
+    const ALL: [Self; 33] = [
         Self::BaseTick,
         Self::EffectsEquipment,
         Self::Ai,
@@ -117,6 +123,9 @@ impl MobTickPhase {
         Self::MoveSupport,
         Self::MoveFall,
         Self::MoveEffects,
+        Self::BlockEffectsSweep,
+        Self::BlockEffectsStateRead,
+        Self::BlockEffectsFinish,
     ];
 
     const fn name(self) -> &'static str {
@@ -149,6 +158,9 @@ impl MobTickPhase {
             Self::TravelSnapshot => "mob_tick.travel.snapshot",
             Self::TravelStepOn => "mob_tick.travel.step_on",
             Self::BlockEffects => "mob_tick.block_effects",
+            Self::BlockEffectsSweep => "mob_tick.block_effects.sweep",
+            Self::BlockEffectsStateRead => "mob_tick.block_effects.state_read",
+            Self::BlockEffectsFinish => "mob_tick.block_effects.finish",
             Self::Freezing => "mob_tick.freezing",
             Self::Push => "mob_tick.push",
             Self::Bookkeeping => "mob_tick.bookkeeping",
@@ -187,6 +199,9 @@ impl MobTickPhase {
             Self::MoveSupport => 27,
             Self::MoveFall => 28,
             Self::MoveEffects => 29,
+            Self::BlockEffectsSweep => 30,
+            Self::BlockEffectsStateRead => 31,
+            Self::BlockEffectsFinish => 32,
         }
     }
 }
