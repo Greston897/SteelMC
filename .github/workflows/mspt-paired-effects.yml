@@ -45,6 +45,14 @@ jobs:
             cmp "$RUNNER_TEMP/instrumented-file" "$GITHUB_WORKSPACE/$file"
             cp "$RUNNER_TEMP/instrumented-file" "$RUNNER_TEMP/baseline/$file"
           done
+          # Run both revisions with identical benchmark fixture and profiler reporting.
+          copy_benchmark() {
+            local dir="$1"
+            for file in steel-core/src/server/mspt_profiler/mod.rs steel-core/src/server/mspt_profiler/tests.rs; do
+              cp "$GITHUB_WORKSPACE/$file" "$dir/$file"
+            done
+          }
+          copy_benchmark "$RUNNER_TEMP/baseline"
           build_probe() {
             local dir="$1" label="$2"
             (cd "$dir" && cargo test --profile evidence -p steel-core --lib \
@@ -68,9 +76,10 @@ jobs:
           # Run a separate mixed-workload comparison only while the fluid fix
           # is the sole non-CI, non-documentation change against this baseline.
           changes=$(git diff --name-only 64ce462 "$GITHUB_SHA" -- . ':(exclude,glob).github/**' ':(exclude,glob)**/*.md')
-          if [ "$changes" = 'steel-core/src/fluid/collision.rs' ]; then
+          if [ "$changes" = $'steel-core/src/fluid/collision.rs\nsteel-core/src/server/mspt_profiler/mod.rs\nsteel-core/src/server/mspt_profiler/tests.rs' ]; then
             mkdir -p "$RUNNER_TEMP/fluid-baseline"
             git archive 64ce462 | tar -x -C "$RUNNER_TEMP/fluid-baseline"
+            copy_benchmark "$RUNNER_TEMP/fluid-baseline"
             build_probe "$RUNNER_TEMP/fluid-baseline" fluid-baseline
           else
             echo "Skipping isolated fluid comparison: baseline no longer differs only in fluid collision."
@@ -78,7 +87,8 @@ jobs:
       - name: Run alternating crowd probes
         shell: bash
         env:
-          STEEL_MSPT_STRESS_TICKS: "160"
+          STEEL_MSPT_STRESS_TICKS: "480"
+          STEEL_MSPT_WARMUP_TICKS: "40"
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -90,18 +100,23 @@ jobs:
               dir="$RUNNER_TEMP/reports-$pair-$version"
               mkdir -p "$dir"
               echo "=== pair $pair $version ===" >> "$report"
-              STEEL_MSPT_REPORT_DIR="$dir" "$RUNNER_TEMP/paired-bin/$version" \
+              echo "bench_host: $(uptime)" >> "$report"
+              STEEL_MSPT_REPORT_DIR="$dir" /usr/bin/time -f 'bench_process: elapsed_s=%e user_s=%U system_s=%S' -o "$dir/time.txt" \
+                "$RUNNER_TEMP/paired-bin/$version" \
                 server::mspt_profiler::tests::mspt_probe_entity_crowd_collision_and_ai \
                 --exact --nocapture --test-threads=1 > "$dir/test.log" 2>&1
-              grep -E '^SCENARIO|^tick_ms:|mob_tick.ai.sensing|mob_tick.block_effects|mob_tick.effects_equipment|mob_tick.ai.goals|mob_tick.travel.move' \
+              grep -q 'test result: ok. 1 passed; 0 failed' "$dir/test.log"
+              cat "$dir/time.txt" >> "$report"
+              grep -E '^SCENARIO|^tick_ms:|^tick_ms_since_reset:|^bench_population:|^bench_window:|mob_tick.ai.sensing|mob_tick.block_effects|mob_tick.effects_equipment|mob_tick.ai.goals|mob_tick.travel.move' \
                 "$dir/02_entity_crowd.txt" >> "$report"
+              sleep 2
             done
           done
           python3 .ci/report.py 'Paired sensing and block-effects comparison (baseline 8f72b62)' "$report"
           {
             echo '## Paired sensing and block-effects comparison'
             echo '```text'
-            grep -E '^===|^SCENARIO|^tick_ms:|mob_tick.ai.sensing|mob_tick.block_effects|mob_tick.effects_equipment|mob_tick.ai.goals' "$report"
+            grep -E '^===|^SCENARIO|^tick_ms:|^tick_ms_since_reset:|^bench_|mob_tick.ai.sensing|mob_tick.block_effects|mob_tick.effects_equipment|mob_tick.ai.goals' "$report"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -128,7 +143,7 @@ jobs:
                 server::mspt_profiler::tests::mspt_probe_real_mixed_server_workload_top_100 \
                 --exact --nocapture --test-threads=1 > "$dir/test.log" 2>&1
               grep -q 'test result: ok. 1 passed; 0 failed' "$dir/test.log"
-              grep -E '^SCENARIO|^tick_ms:|scheduled_fluids|flowing_water|flowing_lava' "$dir/04_mixed_workload.txt" >> "$report"
+              grep -E '^SCENARIO|^tick_ms:|^tick_ms_since_reset:|scheduled_fluids|flowing_water|flowing_lava' "$dir/04_mixed_workload.txt" >> "$report"
             done
           done
           python3 .ci/report.py 'Paired mixed workload: fluid tag reload fix (baseline 64ce462)' "$report"

@@ -118,6 +118,13 @@ fn stress_ticks(default_release: usize, default_debug: usize) -> usize {
     }
 }
 
+fn stress_warmup_ticks() -> u64 {
+    env::var("STEEL_MSPT_WARMUP_TICKS")
+        .ok()
+        .and_then(|raw| raw.parse().ok())
+        .unwrap_or(2)
+}
+
 fn emit_ci_report_section(slug: &str, section_title: &str, body: &str) {
     if let Ok(dir) = env::var("STEEL_MSPT_REPORT_DIR")
         && !dir.is_empty()
@@ -856,8 +863,9 @@ fn mspt_probe_entity_crowd_collision_and_ai() {
     // The terrain fixture queues light work through normal block updates. Drain
     // setup before profiling so the first sample measures steady entity/collision
     // work rather than construction of the 5x5 test arena.
+    let warmup_ticks = stress_warmup_ticks();
     runtime.block_on(async {
-        for warmup in 1..=2u64 {
+        for warmup in 1..=warmup_ticks {
             server
                 .tick_worlds_game(&workers, warmup, true)
                 .await
@@ -866,14 +874,18 @@ fn mspt_probe_entity_crowd_collision_and_ai() {
     });
     server.mspt_profiler.reset();
     let ticks = stress_ticks(60, 5);
+    let mut elapsed_ms = Vec::with_capacity(ticks);
+    let ticking_start = world.entity_manager().ticking_entity_count();
     runtime.block_on(async {
         for tick in 1..=ticks as u64 {
             let t0 = Instant::now();
             server
-                .tick_worlds_game(&workers, tick + 2, true)
+                .tick_worlds_game(&workers, tick + warmup_ticks, true)
                 .await
                 .expect("crowd tick should succeed");
-            server.mspt_profiler.record_tick_total(t0.elapsed());
+            let elapsed = t0.elapsed();
+            elapsed_ms.push(elapsed.as_secs_f64() * 1000.0);
+            server.mspt_profiler.record_tick_total(elapsed);
         }
     });
 
@@ -881,6 +893,21 @@ fn mspt_probe_entity_crowd_collision_and_ai() {
     let report = server
         .mspt_profiler
         .format_full_report(MsptSortBy::Avg, Some(&ctx));
+    let mut diagnostics = format!(
+        "bench_population: warmup_ticks={warmup_ticks} ticking_start={ticking_start} ticking_end={}\n",
+        world.entity_manager().ticking_entity_count()
+    );
+    let window_size = ticks.div_ceil(4);
+    for (index, window) in elapsed_ms.chunks(window_size).enumerate() {
+        let mean = window.iter().sum::<f64>() / window.len() as f64;
+        let max = window.iter().copied().fold(0.0_f64, f64::max);
+        diagnostics.push_str(&format!(
+            "bench_window: index={} ticks={} avg_ms={mean:.4} max_ms={max:.4}\n",
+            index + 1,
+            window.len()
+        ));
+    }
+    let report = format!("{report}\n{diagnostics}");
     emit_ci_report_section(
         "02_entity_crowd",
         &format!("Entity Crowd Stress ({spawned} packed mobs in 16x16, {ticks} ticks)"),
@@ -1372,6 +1399,23 @@ fn profiler_disable_and_rolling_percentiles_work() {
     assert_eq!(snap.overloaded_ticks, 50);
     assert!((snap.p95_tick_ms - 95.0).abs() <= 2.0);
     assert!((snap.max_tick_ms - 100.0).abs() <= 0.1);
+}
+
+#[test]
+fn report_distinguishes_rolling_and_since_reset_tick_averages() {
+    let profiler = MsptProfiler::new();
+    for _ in 0..40 {
+        profiler.record_tick_total(Duration::from_millis(10));
+    }
+    for _ in 0..120 {
+        profiler.record_tick_total(Duration::from_millis(2));
+    }
+    let snapshot = profiler.snapshot(MsptSortBy::Avg, 10);
+    assert_eq!(snapshot.sampled_ticks, 160);
+    assert!((snapshot.avg_tick_ms - 2.0).abs() < f64::EPSILON);
+    assert!((snapshot.overall_avg_tick_ms - 4.0).abs() < f64::EPSILON);
+    let report = super::format_report_text(&snapshot, None, None);
+    assert!(report.contains("tick_ms_since_reset: avg=4.000"));
 }
 
 /// A process that stopped running must not keep its old average at the top of

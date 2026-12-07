@@ -256,6 +256,8 @@ pub struct MsptReportSnapshot {
     pub uptime_secs: f64,
     /// Average full-tick duration in milliseconds (rolling window).
     pub avg_tick_ms: f64,
+    /// Average full-tick duration since reset, matching process share denominators.
+    pub overall_avg_tick_ms: f64,
     /// Median (p50) full-tick duration in milliseconds (rolling window).
     pub median_tick_ms: f64,
     /// 95th percentile full-tick duration in milliseconds (rolling window).
@@ -741,6 +743,7 @@ impl MsptProfiler {
             overloaded_ticks: state.overloaded_ticks,
             uptime_secs,
             avg_tick_ms,
+            overall_avg_tick_ms,
             median_tick_ms,
             p95_tick_ms,
             p99_tick_ms,
@@ -848,6 +851,13 @@ fn append_report_header(
         snapshot.p99_tick_ms,
         snapshot.max_tick_ms,
         snapshot.estimated_tps,
+    );
+
+    let _ = writeln!(
+        out,
+        "tick_ms_since_reset: avg={:.3} (tick_ms avg and percentiles use last {} ticks; process shares use since-reset avg)",
+        snapshot.overall_avg_tick_ms,
+        ROLLING_WINDOW_TICKS,
     );
 
     if let Some(ctx) = server_context {
