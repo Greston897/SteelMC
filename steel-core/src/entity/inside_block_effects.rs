@@ -55,8 +55,8 @@ impl InsideBlockEffectType {
 /// order after the scan.
 pub struct InsideBlockEffectCollector {
     effects_in_step: [bool; EFFECT_TYPE_COUNT],
-    before_effects_in_step: [Vec<InsideBlockEffectCallback>; EFFECT_TYPE_COUNT],
-    after_effects_in_step: [Vec<InsideBlockEffectCallback>; EFFECT_TYPE_COUNT],
+    before_effects_in_step: [Vec<QueuedEffect>; EFFECT_TYPE_COUNT],
+    after_effects_in_step: [Vec<QueuedEffect>; EFFECT_TYPE_COUNT],
     final_effects: Vec<QueuedEffect>,
     last_step: i32,
     has_any: bool,
@@ -109,7 +109,7 @@ impl InsideBlockEffectCollector {
         effect_type: InsideBlockEffectType,
         effect: InsideBlockEffectCallback,
     ) {
-        self.before_effects_in_step[effect_type.index()].push(effect);
+        self.before_effects_in_step[effect_type.index()].push(QueuedEffect::Callback(effect));
         self.has_any = true;
         self.has_in_step = true;
     }
@@ -120,7 +120,7 @@ impl InsideBlockEffectCollector {
         effect_type: InsideBlockEffectType,
         effect: InsideBlockEffectCallback,
     ) {
-        self.after_effects_in_step[effect_type.index()].push(effect);
+        self.after_effects_in_step[effect_type.index()].push(QueuedEffect::Callback(effect));
         self.has_any = true;
         self.has_in_step = true;
     }
@@ -153,20 +153,14 @@ impl InsideBlockEffectCollector {
         self.has_in_step = false;
         for effect_type in APPLY_ORDER {
             let index = effect_type.index();
-            self.final_effects.extend(
-                self.before_effects_in_step[index]
-                    .drain(..)
-                    .map(QueuedEffect::Callback),
-            );
+            self.final_effects
+                .append(&mut self.before_effects_in_step[index]);
             if self.effects_in_step[index] {
                 self.effects_in_step[index] = false;
                 self.final_effects.push(QueuedEffect::BuiltIn(effect_type));
             }
-            self.final_effects.extend(
-                self.after_effects_in_step[index]
-                    .drain(..)
-                    .map(QueuedEffect::Callback),
-            );
+            self.final_effects
+                .append(&mut self.after_effects_in_step[index]);
         }
     }
 }
