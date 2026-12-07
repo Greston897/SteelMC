@@ -237,19 +237,25 @@ These were measured, not guessed, and are recorded so they are not retried.
 
 ## 5. Test outcomes
 
-Two commits carry the production changes: `07f340e` (items 1–21, everything except
-the doc edit) and `4677841` (this file). `07f340e` has every workflow green except
-`Full Conformance`, which was **cancelled** because the doc commit arrived while it
-was still running — not a failure, and the job that did finish on the last
-production commit with a conformance run (`f245aea`) passed. `Flint Tests` passed
-on `07f340e`, and `Headless Source Coverage` published its evidence chunks without
-error on both `07f340e` and `ca9955e`.
+The production changes are `3c68c26`, `ca9955e` and `07f340e` (items 18–21); the
+three commits after them only edit this file. On `d81f654` — the current head, and
+therefore the tree that contains every change described here — **all nine
+workflows are green**:
+
+`Build Report`, `Flint Tests`, `Full Conformance`, `Lint`, `Live Server Smoke`,
+`MSPT Profiler Stress & Top-100`, `Release Steel x86_64`, `Test`, `Vanilla Evidence`
+— plus `Headless Source Coverage`, which succeeded on `07f340e` and `ca9955e` with
+its evidence chunks published. An earlier `Full Conformance` run on `07f340e` shows
+`cancelled`: a following commit superseded it while it was running.
+
+`07f340e` also carries a passing `mspt-profiler` run, whose numbers are discussed in
+§1.2.
 
 | workflow | result |
 |---|---|
 | Lint | success |
 | Test | success |
-| Full Conformance | cancelled on `07f340e` (superseded); success on `f245aea`/`d3e988a` |
+| Full Conformance | success |
 | Build Report | success |
 | MSPT Profiler Stress & Top-100 | success |
 | Vanilla Evidence | success |
