@@ -381,6 +381,11 @@ impl PathTypeCache {
         path_type
     }
 
+    /// Discard entries before reusing this cache for an unrelated world or query.
+    pub fn clear(&mut self) {
+        self.path_types.fill(None);
+    }
+
     pub fn invalidate(&mut self, pos: BlockPos) {
         let key = PackedBlockPos::from(pos).as_raw();
         let index = Self::index(key);
@@ -650,6 +655,22 @@ mod tests {
         assert_eq!(cache.get_or_compute(&level, pos), PathType::Open);
         cache.invalidate(pos);
         assert_eq!(cache.get_or_compute(&level, pos), PathType::Open);
+    }
+
+    #[test]
+    fn clearing_path_type_cache_prevents_reuse_across_worlds() {
+        init_vanilla_registry();
+        let air = SingleBlockLevel {
+            state: REGISTRY.blocks.get_default_state_id(&vanilla_blocks::AIR),
+        };
+        let stone = SingleBlockLevel {
+            state: REGISTRY.blocks.get_default_state_id(&vanilla_blocks::STONE),
+        };
+        let pos = BlockPos::new(1, 64, 1);
+        let mut cache = PathTypeCache::new();
+        assert_eq!(cache.get_or_compute(&air, pos), PathType::Open);
+        cache.clear();
+        assert_eq!(cache.get_or_compute(&stone, pos), PathType::Blocked);
     }
 
     #[test]

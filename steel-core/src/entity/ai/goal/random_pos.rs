@@ -14,14 +14,8 @@ use crate::fluid::FluidStateExt as _;
 const RANDOM_POS_ATTEMPTS: usize = 10;
 
 thread_local! {
-    /// Path-type cache for goal-level position probes.
-    ///
-    /// `default_random_pos` classifies up to ten candidate positions per stroll decision,
-    /// and each classification reads up to 27 neighbouring blocks. That is the hottest
-    /// loop in `mob_tick.ai.goals`, and it used to allocate a fresh `PathfindingContext`
-    /// with no cache for every one of those reads. A thread-local cache keeps the repeats
-    /// free without contending on the world's pathfinding scratch lock, which a running
-    /// path search already holds for its whole duration.
+    /// Reusable scratch cache, cleared before each independent position classification.
+    /// This prevents stale values from another world or an earlier block update.
     static GOAL_PATH_TYPE_CACHE: RefCell<PathTypeCache> = RefCell::new(PathTypeCache::new());
 }
 
@@ -288,10 +282,10 @@ fn has_malus(mob: &(impl PathfinderMob + ?Sized), pos: BlockPos) -> bool {
         return true;
     };
     let mob_position = mob.block_position();
-    // Ten sampled positions per stroll decision each used to build an uncached context and
-    // then walk up to 27 blocks for the malus classification. The per-thread cache makes
-    // the repeats free without taking the world's pathfinding lock on every sample.
+    // Only reuse classifications within this probe: blocks and even the world can
+    // change between calls on the same worker thread.
     let path_type = with_goal_path_type_cache(|cache| {
+        cache.clear();
         let mut context = PathfindingContext::with_cache(world.as_ref(), mob_position, cache);
         WalkPathEvaluator::path_type_static(&mut context, pos)
     });
