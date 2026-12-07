@@ -1900,11 +1900,15 @@ pub trait LivingEntity: Entity {
 
     /// Ticks vanilla server-side mob-effect behavior and durations.
     fn tick_mob_effects(&self) {
+        let effects = self.active_mob_effects();
+        if effects.is_empty() {
+            return;
+        }
         let world = self.level();
         let dyn_self = self
             .as_living_entity()
             .expect("Self implements LivingEntity");
-        for effect in self.active_mob_effects() {
+        for effect in effects {
             if !effect.has_remaining_duration() {
                 self.living_base().tick_mob_effect_duration(effect.effect());
                 continue;
