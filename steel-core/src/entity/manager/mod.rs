@@ -1766,17 +1766,34 @@ impl WorldEntityManager {
         &self,
         aabb: &WorldAabb,
         origin: DVec3,
+        predicate: impl FnMut(&dyn Entity) -> bool,
+    ) -> Option<SharedEntity> {
+        self.nearest_entity_in_aabb_matching_type(aabb, origin, None, predicate)
+    }
+
+    /// Nearest query with an immutable type prefilter before expensive wide-query sorting.
+    pub(crate) fn nearest_entity_in_aabb_matching_type(
+        &self,
+        aabb: &WorldAabb,
+        origin: DVec3,
+        type_filter: Option<fn(EntityTypeRef) -> bool>,
         mut predicate: impl FnMut(&dyn Entity) -> bool,
     ) -> Option<SharedEntity> {
-        // Every goal that searches for a nearby entity goes through here, several
-        // times per tick per mob. Walk the hits under the read lock and clone the
-        // `Arc` of the single winner instead of materializing a `Vec` of every
-        // candidate and filtering it afterwards.
         let state = self.state.read();
         let mut best: Option<(&EntityEntry, f64)> = None;
 
-        Self::entity_query_entries(&state, aabb).for_each(|entry| {
-            if !entry.accessible || !predicate(entry.entity.as_ref()) {
+        Self::query_entries_with_type_filter(
+            &state,
+            aabb,
+            EntityCollisionCandidates::All,
+            Some(aabb),
+            type_filter,
+        )
+        .for_each(|entry| {
+            if !entry.accessible
+                || type_filter.is_some_and(|filter| !filter(entry.entity.entity_type()))
+                || !predicate(entry.entity.as_ref())
+            {
                 return;
             }
             let distance = entry.entity.position().distance_squared(origin);
@@ -1899,6 +1916,16 @@ impl WorldEntityManager {
         candidates: EntityCollisionCandidates,
         entry_bounds: Option<&WorldAabb>,
     ) -> EntityQueryEntries<'a> {
+        Self::query_entries_with_type_filter(state, aabb, candidates, entry_bounds, None)
+    }
+
+    fn query_entries_with_type_filter<'a>(
+        state: &'a ManagerState,
+        aabb: &WorldAabb,
+        candidates: EntityCollisionCandidates,
+        entry_bounds: Option<&WorldAabb>,
+        type_filter: Option<fn(EntityTypeRef) -> bool>,
+    ) -> EntityQueryEntries<'a> {
         let spatial_index = match candidates {
             EntityCollisionCandidates::All => &state.by_spatial_cell,
             EntityCollisionCandidates::HardCollisionRelevant => &state.by_hard_collision_cell,
@@ -1927,7 +1954,7 @@ impl WorldEntityManager {
             }
         }
 
-        EntityQueryEntries::new(state, entry_bounds, populated_cells)
+        EntityQueryEntries::new(state, entry_bounds, populated_cells, type_filter)
     }
 
     fn entity_ids_in_chunk_order(state: &ManagerState, chunk: ChunkPos) -> Vec<i32> {

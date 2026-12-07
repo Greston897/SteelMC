@@ -4,6 +4,7 @@ use std::{slice, vec::IntoIter};
 
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
+use steel_registry::entity_type::EntityTypeRef;
 use steel_utils::WorldAabb;
 
 use super::{EntityEntry, EntityQueryOrder, EntitySlot, ManagerState};
@@ -80,6 +81,7 @@ impl<'a> EntityQueryEntries<'a> {
         state: &'a ManagerState,
         aabb: Option<&WorldAabb>,
         cells: SmallVec<[&'a [EntitySlot]; MAX_MERGED_QUERY_CELLS]>,
+        type_filter: Option<fn(EntityTypeRef) -> bool>,
     ) -> Self {
         if let [cell] = cells.as_slice() {
             return Self::Single {
@@ -100,11 +102,16 @@ impl<'a> EntityQueryEntries<'a> {
             };
         }
 
-        // MSPT имба: пре-резерв 32 — без rehash на AABB запросах (физика, поиск энтити)
+        // Reject unrelated types before deduplication and sorting for wide queries.
+        // The caller must still apply the filter when consuming single/merged queries.
         let mut entity_ids = FxHashSet::with_capacity_and_hasher(32, rustc_hash::FxBuildHasher);
 
         for cell in cells {
-            entity_ids.extend(cell.iter().copied());
+            entity_ids.extend(cell.iter().copied().filter(|slot| {
+                type_filter.is_none_or(|filter| {
+                    filter(state.live_by_id.entry(*slot).entity.entity_type())
+                })
+            }));
         }
 
         let mut entries = entity_ids

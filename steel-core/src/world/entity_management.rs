@@ -816,6 +816,18 @@ impl World {
             .nearest_entity_in_aabb_matching(aabb, origin, predicate)
     }
 
+    /// Nearest entity with an immutable type prefilter.
+    pub(crate) fn nearest_entity_in_aabb_matching_type(
+        &self,
+        aabb: &WorldAabb,
+        origin: DVec3,
+        type_filter: Option<fn(EntityTypeRef) -> bool>,
+        predicate: impl FnMut(&dyn Entity) -> bool,
+    ) -> Option<SharedEntity> {
+        self.entity_manager
+            .nearest_entity_in_aabb_matching_type(aabb, origin, type_filter, predicate)
+    }
+
     /// Gets the nearest player to `position` within `max_distance`.
     #[must_use]
     pub fn nearest_player(

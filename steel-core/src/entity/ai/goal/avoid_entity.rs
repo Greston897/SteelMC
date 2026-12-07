@@ -85,18 +85,17 @@ impl Goal for AvoidEntityGoal {
                 .inflate_xyz(f64::from(self.max_dist), 3.0, f64::from(self.max_dist));
         let to_avoid = {
             let _span = phase_span(MobTickPhase::AiAvoidSearch);
-            world.nearest_entity_in_aabb_matching(&search_box, mob.position(), |entity| {
-                if self
-                    .type_filter
-                    .is_some_and(|filter| !filter(entity.entity_type()))
-                {
-                    return false;
-                }
-                entity.as_living_entity().is_some_and(|living| {
-                    self.avoid_entity_targeting
-                        .test(world.as_ref(), Some(mob), living)
-                })
-            })
+            world.nearest_entity_in_aabb_matching_type(
+                &search_box,
+                mob.position(),
+                self.type_filter,
+                |entity| {
+                    entity.as_living_entity().is_some_and(|living| {
+                        self.avoid_entity_targeting
+                            .test(world.as_ref(), Some(mob), living)
+                    })
+                },
+            )
         };
         let Some(to_avoid) = to_avoid else {
             return false;

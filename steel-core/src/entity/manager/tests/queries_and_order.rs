@@ -458,6 +458,48 @@ fn nearest_aabb_matching_query_returns_closest_match() {
 }
 
 #[test]
+fn nearest_type_prefilter_preserves_results_and_matching_callback_order() {
+    let manager = WorldEntityManager::new();
+    load_chunk(&manager, ChunkPos::new(0, 0));
+    for i in 0..16 {
+        let kind = if i % 3 == 0 {
+            &vanilla_entities::ZOMBIE
+        } else {
+            &vanilla_entities::PIG
+        };
+        let position = DVec3::new(1.0 + f64::from(i % 4) * 4.0, 64.0, 1.0 + f64::from(i / 4) * 4.0);
+        let entity = ManagerTestEntity::shared_with_type(i, Uuid::from_u128(i as u128 + 1), position, kind);
+        assert!(manager.add_live_entity(entity, EntityOwnership::ManagerOwned).is_ok());
+    }
+
+    for aabb in [
+        WorldAabb::new(0.0, 63.0, 0.0, 16.0, 67.0, 16.0),
+        WorldAabb::new(0.0, 63.0, 0.0, 3.0, 67.0, 3.0),
+    ] {
+        let mut expected_calls = Vec::new();
+        let expected = manager.nearest_entity_in_aabb_matching(&aabb, DVec3::ZERO, |entity| {
+            if entity.entity_type() != &vanilla_entities::ZOMBIE {
+                return false;
+            }
+            expected_calls.push(entity.id());
+            entity.id() != 0
+        });
+        let mut actual_calls = Vec::new();
+        let actual = manager.nearest_entity_in_aabb_matching_type(
+            &aabb,
+            DVec3::ZERO,
+            Some(|kind| kind == &vanilla_entities::ZOMBIE),
+            |entity| {
+                actual_calls.push(entity.id());
+                entity.id() != 0
+            },
+        );
+        assert_eq!(actual_calls, expected_calls);
+        assert_eq!(actual.as_ref().map(|entity| entity.id()), expected.as_ref().map(|entity| entity.id()));
+    }
+}
+
+#[test]
 fn accessible_entities_keep_tracking_start_order() {
     let manager = WorldEntityManager::new();
     let first_chunk = ChunkPos::new(0, 0);
