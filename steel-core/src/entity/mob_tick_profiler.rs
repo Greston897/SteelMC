@@ -14,7 +14,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
@@ -142,6 +142,8 @@ thread_local! {
     static PHASE_BATCH: RefCell<[BatchAccum; PHASE_COUNT]> =
         const { RefCell::new([BatchAccum::ZERO; PHASE_COUNT]) };
     static PHASES_ENABLED: Cell<bool> = const { Cell::new(false) };
+    static GOAL_START_BATCH: RefCell<FxHashMap<&'static str, BatchAccum>> =
+        RefCell::new(FxHashMap::default());
 }
 
 /// Scope guard that turns phase timing on for one entity-tick loop.
@@ -188,6 +190,13 @@ pub(crate) fn phase_span(phase: MobTickPhase) -> MobTickSpan {
     }
 }
 
+/// Records one goal start predicate in a per-thread profiling batch.
+pub(crate) fn record_goal_start(name: &'static str, elapsed: Duration) {
+    GOAL_START_BATCH.with_borrow_mut(|batch| {
+        batch.entry(name).or_insert(BatchAccum::ZERO).add(elapsed);
+    });
+}
+
 /// Guard that records one phase duration on drop.
 pub(crate) struct MobTickSpan {
     phase: Option<MobTickPhase>,
@@ -230,15 +239,25 @@ pub(crate) fn flush_mob_tick_phases(profiler: &MsptProfiler, scope: &Arc<str>) {
             *accum = BatchAccum::ZERO;
         }
     });
-    if map.is_empty() {
-        return;
+    if !map.is_empty() {
+        profiler.record_batch(
+            MsptCategory::Entity,
+            scope,
+            "",
+            "steel-core/src/entity/mob_tick_profiler.rs (MobTickSpan)",
+            "Optimize the phase with the largest share of mob tick time.",
+            &map,
+        );
     }
-    profiler.record_batch(
-        MsptCategory::Entity,
-        scope,
-        "",
-        "steel-core/src/entity/mob_tick_profiler.rs (MobTickSpan)",
-        "Optimize the phase with the largest share of mob tick time.",
-        &map,
-    );
+    GOAL_START_BATCH.with_borrow_mut(|batch| {
+        profiler.record_batch(
+            MsptCategory::Entity,
+            scope,
+            "goal.can_use:",
+            "steel-core/src/entity/ai/goal/selector.rs (Goal::can_use)",
+            "Compare goal predicates before optimizing or changing their intervals.",
+            batch,
+        );
+        batch.clear();
+    });
 }

@@ -900,6 +900,13 @@ fn mspt_probe_entity_crowd_collision_and_ai() {
     }
 
     assert!(
+        snapshot
+            .entries
+            .iter()
+            .any(|entry| entry.name.starts_with("goal.can_use:")),
+        "crowd report must attribute goal start predicates by type"
+    );
+    assert!(
         server
             .mspt_profiler
             .snapshot(MsptSortBy::Avg, 20)

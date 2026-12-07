@@ -1,8 +1,12 @@
+use std::any::type_name;
 use std::fmt;
 use std::iter;
 use std::ops::BitOr;
+use std::time::Instant;
 
-use crate::entity::mob_tick_profiler::{MobTickPhase, mob_tick_phases_enabled, phase_span};
+use crate::entity::mob_tick_profiler::{
+    MobTickPhase, mob_tick_phases_enabled, phase_span, record_goal_start,
+};
 use crate::entity::{PathfinderMob, SharedEntity};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +104,11 @@ impl BitOr for GoalControls {
 }
 
 pub trait Goal: Send {
+    /// Concrete goal type used only for opt-in profiler attribution.
+    fn profiler_name(&self) -> &'static str {
+        type_name::<Self>()
+    }
+
     fn controls(&self) -> GoalControls;
 
     fn can_use(&mut self, mob: &dyn PathfinderMob) -> bool;
@@ -302,8 +311,12 @@ impl GoalSelector {
                 continue;
             }
             let can_use = if profile_can_use {
+                let name = self.available_goals[index].goal.profiler_name();
                 let _span = phase_span(MobTickPhase::AiGoalsCanUse);
-                self.available_goals[index].can_use(mob)
+                let start = Instant::now();
+                let result = self.available_goals[index].can_use(mob);
+                record_goal_start(name, start.elapsed());
+                result
             } else {
                 self.available_goals[index].can_use(mob)
             };
