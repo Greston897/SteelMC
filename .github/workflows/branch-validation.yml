@@ -1,0 +1,213 @@
+name: Branch validation and MSPT
+
+on:
+  push:
+    branches:
+      - arena/8f77759f-steelmc
+    paths:
+      - '**/*.rs'
+      - '**/Cargo.toml'
+      - Cargo.lock
+      - rust-toolchain.toml
+      - '.ci/**'
+      - 'steel-registry/build_assets/**'
+      - 'steel-core/test_assets/**'
+      - '.github/workflows/branch-validation.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-Dwarnings"
+
+# Keep an in-progress run intact; only an older pending run can be superseded.
+concurrency:
+  group: branch-validation-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Nightly
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-10-14
+          components: rustfmt, clippy
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Spell Check
+        uses: crate-ci/typos@v1.48.0
+
+      - name: Clippy
+        if: always()
+        run: |
+          set -o pipefail
+          cargo clippy -r --workspace --all-targets --all-features 2>&1 | tee /tmp/clippy.log
+
+      - name: Format
+        if: always()
+        run: |
+          set -o pipefail
+          cargo fmt --all --check 2>&1 | tee /tmp/fmt.log
+
+      - name: Surface lint failures
+        if: failure()
+        run: |
+          for f in /tmp/fmt.log /tmp/clippy.log; do
+            [ -f "$f" ] || continue
+            grep -E "^(Diff in|error)" "$f" | head -40 | while IFS= read -r line; do
+              echo "::error title=lint::$line"
+            done
+          done
+          exit 1
+
+      - name: Preserve complete lint diagnostics
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PYTHON'
+          import base64, hashlib, json, os, pathlib, urllib.request, zlib
+          logs = {name: pathlib.Path('/tmp/' + name + '.log').read_text(errors='replace')
+                  for name in ('fmt', 'clippy') if pathlib.Path('/tmp/' + name + '.log').exists()}
+          raw = json.dumps(logs, ensure_ascii=False).encode()
+          digest = hashlib.sha256(raw).hexdigest()
+          encoded = base64.b64encode(zlib.compress(raw, 9)).decode()
+          chunks = [encoded[i:i + 44000] for i in range(0, len(encoded), 44000)]
+          for i, chunk in enumerate(chunks, 1):
+              body = f'LINT_DIAGNOSTICS_V1 {digest} {i}/{len(chunks)}\n{chunk}'
+              request = urllib.request.Request(
+                  f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}/commits/{os.environ['GITHUB_SHA']}/comments",
+                  data=json.dumps({'body': body}).encode(),
+                  headers={'Authorization': 'Bearer ' + os.environ['GH_TOKEN'], 'Content-Type': 'application/json'})
+              with urllib.request.urlopen(request) as response:
+                  response.read()
+          PYTHON
+
+      - name: cargo test
+        if: always()
+        run: |
+          set -o pipefail
+          cargo test --workspace --no-fail-fast --verbose 2>&1 | tee /tmp/test.log
+      - name: Index every observed test by crate and subsystem
+        if: always()
+        run: python3 .ci/summarize_rust_tests.py /tmp/test.log /tmp/automated-mechanics-tests.json
+      - name: Report all kernel subsystems without inferred parity percentages
+        if: always()
+        run: |
+          python3 .ci/subsystem_report.py /tmp/automated-mechanics-tests.json /tmp/SUBSYSTEMS-26.3-ACTIONS.md \
+            --sha "$GITHUB_SHA" --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          cat /tmp/SUBSYSTEMS-26.3-ACTIONS.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Attribute actual headless outcomes to every tracked Rust file
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 .ci/file_evidence_report.py /tmp/automated-mechanics-tests.json /tmp/file-evidence.json \
+            --sha "$GITHUB_SHA" --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --publish
+          cat /tmp/file-evidence.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish complete per-test outcomes (including ignored and failed)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: automated-mechanics-tests
+          path: |
+            /tmp/automated-mechanics-tests.json
+            /tmp/file-evidence.json
+            /tmp/file-evidence.md
+            /tmp/test.log
+            /tmp/SUBSYSTEMS-26.3-ACTIONS.md
+          if-no-files-found: error
+      - name: Publish the failing-test excerpt
+        if: failure()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          sed 's/\x1b\[[0-9;]*m//g' /tmp/test.log \
+            | grep -v -e '--extern ' -e '-L dependency' -e '^\s*Running `' \
+            > /tmp/test.clean.log || true
+          set +e
+          {
+            echo '### failures and panics'
+            grep -E -A25 '^(failures:|---- )|panicked at|test result: FAILED|overflowed its stack|error: test failed' \
+              /tmp/test.clean.log | head -300
+            echo '### log tail'
+            tail -n 400 /tmp/test.clean.log
+          } > /tmp/test-failures.log
+          python3 .ci/report.py 'Headless test failures' /tmp/test-failures.log || true
+          exit 0
+
+      - name: Surface failing tests
+        if: failure()
+        run: |
+          # `CARGO_TERM_COLOR=always` leaves ANSI escapes in the log; strip
+          # them before matching or every failure surfaces silently.
+          sed 's/\x1b\[[0-9;]*m//g' /tmp/test.log > /tmp/test.clean.log
+          {
+            # Put the actual panic before headings: check annotations may be capped.
+            grep -A18 '^error\[E' /tmp/test.clean.log | head -100
+            grep -A14 '^---- .* stdout ----' /tmp/test.clean.log | head -60
+            grep -E "^(error|failures:|test .* FAILED|---- )" /tmp/test.clean.log | head -40
+            # Build-script panics hide behind `failed to run custom build
+            # command`; surface the panic location and message as well.
+            grep -A8 '^  --- stderr' /tmp/test.clean.log | grep -v '^--$' | head -40
+          } | while IFS= read -r line; do
+            if [ -n "$line" ]; then echo "::error title=test::$line"; fi
+          done
+          exit 1
+
+      - name: Run release-optimized MSPT profiler stress probes
+        if: always()
+        shell: bash
+        env:
+          RUSTFLAGS: -Dwarnings
+          STEEL_MSPT_REPORT_PATH: /tmp/mspt-top100-report.txt
+          STEEL_MSPT_REPORT_DIR: /tmp/mspt-reports
+          STEEL_MSPT_STRESS_TICKS: "80"
+        run: |
+          set -o pipefail
+          rm -rf /tmp/mspt-top100-report.txt /tmp/mspt-reports /tmp/mspt-test.log /tmp/mspt-part1.txt /tmp/mspt-part2.txt /tmp/mspt-part3.txt /tmp/mspt-part4.txt
+          cargo test --profile evidence -p steel-core --lib server::mspt_profiler::tests:: -- --nocapture --test-threads=1 2>&1 | tee /tmp/mspt-test.log
+      - name: Publish MSPT Top-100 report
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if [ -d /tmp/mspt-reports ]; then
+            cat /tmp/mspt-reports/01_idle.txt /tmp/mspt-reports/02_entity_crowd.txt /tmp/mspt-reports/03_random_ticks_be.txt > /tmp/mspt-part1.txt 2>/dev/null || true
+            cat /tmp/mspt-reports/04_mixed_workload.txt > /tmp/mspt-part2.txt 2>/dev/null || true
+            cat /tmp/mspt-reports/05_single_player_survival.txt /tmp/mspt-reports/06_hundred_players_scale.txt > /tmp/mspt-part3.txt 2>/dev/null || true
+            cat /tmp/mspt-reports/07_pathfinding_pursuit.txt /tmp/mspt-reports/08_hopper_item_suction.txt /tmp/mspt-reports/09_block_light_broadcast.txt > /tmp/mspt-part4.txt 2>/dev/null || true
+            {
+              echo "## SteelMC MSPT Profiler Top-100 Report"
+              for f in /tmp/mspt-reports/*.txt; do
+                [ -f "$f" ] || continue
+                echo '```text'
+                cat "$f"
+                echo '```'
+              done
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -s /tmp/mspt-part1.txt ]; then
+            python3 .ci/report.py 'MSPT Profiler Report (Idle + Entity Crowd + Random Ticks/BE)' /tmp/mspt-part1.txt
+          fi
+          if [ -s /tmp/mspt-part2.txt ]; then
+            python3 .ci/report.py 'MSPT Profiler Report (Mixed Server Workload TOP-100)' /tmp/mspt-part2.txt
+          fi
+          if [ -s /tmp/mspt-part3.txt ]; then
+            python3 .ci/report.py 'MSPT Profiler Report (1-Player Survival + 100-Player Scale)' /tmp/mspt-part3.txt
+          fi
+          if [ -s /tmp/mspt-part4.txt ]; then
+            python3 .ci/report.py 'MSPT Profiler Report (Pathfinding + Hopper + Light Bursts)' /tmp/mspt-part4.txt
+          elif [ ! -s /tmp/mspt-part1.txt ] && [ -f /tmp/mspt-test.log ]; then
+            python3 .ci/report.py 'MSPT Profiler Failure Log' /tmp/mspt-test.log
+          fi

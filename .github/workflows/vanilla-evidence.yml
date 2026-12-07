@@ -19,6 +19,7 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         area: [biomes, structures, chunk-stages, flint-all, api-doctests, registry-sync-tags]
     steps:

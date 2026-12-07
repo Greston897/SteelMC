@@ -27,6 +27,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/baseline" "$RUNNER_TEMP/paired-bin"
           # Compare the same profiler and workload before these three changes.
           git archive 8f72b62 | tar -x -C "$RUNNER_TEMP/baseline"
+          # Only profiler instrumentation differs in these files. Refuse to
+          # compare if either file has since changed for another reason.
+          for file in steel-core/src/entity/mod.rs steel-core/src/entity/mob_tick_profiler.rs; do
+            git show "65a0a85:$file" > "$RUNNER_TEMP/instrumented-file"
+            cmp "$RUNNER_TEMP/instrumented-file" "$GITHUB_WORKSPACE/$file"
+            cp "$RUNNER_TEMP/instrumented-file" "$RUNNER_TEMP/baseline/$file"
+          done
           build_probe() {
             local dir="$1" label="$2"
             (cd "$dir" && cargo test --profile evidence -p steel-core --lib \

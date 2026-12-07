@@ -2,6 +2,8 @@ name: MSPT Profiler Stress & Top-100
 
 on:
   push:
+    branches-ignore:
+      - arena/8f77759f-steelmc
   pull_request:
   workflow_dispatch:
 

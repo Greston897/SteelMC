@@ -8,6 +8,8 @@ name: Build Report
 
 on:
   push:
+    branches-ignore:
+      - arena/8f77759f-steelmc
 
 permissions:
   contents: write

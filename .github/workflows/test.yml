@@ -2,6 +2,8 @@ name: Test
 
 on:
   push:
+    branches-ignore:
+      - arena/8f77759f-steelmc
   pull_request:
 
 permissions:
