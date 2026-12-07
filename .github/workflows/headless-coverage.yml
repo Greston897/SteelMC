@@ -44,7 +44,21 @@ jobs:
         if: failure()
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 .ci/report.py 'Headless coverage test failures' /tmp/coverage-tests.log
+        run: |
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          lines = Path('/tmp/coverage-tests.log').read_text(errors='replace').splitlines()
+          markers = ('FAILED', 'failures:', 'panicked at', 'error:')
+          selected = set()
+          for index, line in enumerate(lines):
+              if any(marker in line for marker in markers):
+                  selected.update(range(max(0, index - 3), min(len(lines), index + 12)))
+          Path('/tmp/coverage-failures.log').write_text(
+              '\n'.join(lines[index] for index in sorted(selected)) + '\n'
+          )
+          PYTHON
+          python3 .ci/report.py 'Headless coverage failure details' /tmp/coverage-failures.log
+          python3 .ci/report.py 'Headless coverage test failures' /tmp/coverage-tests.log
       - name: Index exact test outcomes and instrumented source lines
         if: always()
         env:
