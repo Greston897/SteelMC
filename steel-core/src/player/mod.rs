@@ -3520,18 +3520,49 @@ impl LivingEntity for Player {
         }
         let phase_start = prof.as_ref().map(|_| Instant::now());
         self.flush_inventory_resync();
+        let resync_elapsed = phase_start.map(|start| start.elapsed());
         self.broadcast_inventory_changes();
+        let broadcast_elapsed = phase_start.map(|start| start.elapsed());
         self.update_pose();
-        if let (Some(prof), Some(start)) = (prof.as_deref(), phase_start) {
-            prof.record_span(
-                MsptCategory::Packet,
-                "server",
-                "player.tick.inventory_pose",
-                start.elapsed(),
-                1,
-                "steel-core/src/player/mod.rs (Player::tick_living_entity)",
-                "Slot diffing (ItemStack::components_equal) and pose collision queries.",
-            );
+        let total_elapsed = phase_start.map(|start| start.elapsed());
+        if let (Some(prof), Some(resync), Some(broadcast), Some(total)) = (
+            prof.as_deref(),
+            resync_elapsed,
+            broadcast_elapsed,
+            total_elapsed,
+        ) {
+            for (name, duration, hint) in [
+                (
+                    "player.tick.inventory_pose",
+                    total,
+                    "Inspect child spans for inventory sync and pose collision costs.",
+                ),
+                (
+                    "player.tick.inventory_resync",
+                    resync,
+                    "Inspect pending inventory resync and menu state.",
+                ),
+                (
+                    "player.tick.inventory_broadcast",
+                    broadcast.saturating_sub(resync),
+                    "Inspect menu slot comparisons and changed-slot packets.",
+                ),
+                (
+                    "player.tick.pose",
+                    total.saturating_sub(broadcast),
+                    "Inspect pose fit collision queries.",
+                ),
+            ] {
+                prof.record_span(
+                    MsptCategory::Packet,
+                    "server",
+                    name,
+                    duration,
+                    1,
+                    "steel-core/src/player/mod.rs (Player::tick_living_entity)",
+                    hint,
+                );
+            }
         }
 
         let phase_start = prof.as_ref().map(|_| Instant::now());

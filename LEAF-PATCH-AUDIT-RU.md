@@ -172,7 +172,7 @@
 | 0164 | `0164-Optimize-checking-nearby-players-for-spawning.patch` | Ожидает анализа. |
 | 0165 | `0165-Optimize-baby-villager-sensor.patch` | Ожидает анализа. |
 | 0166 | `0166-Only-player-pushable.patch` | Ожидает анализа. |
-| 0167 | `0167-Remove-iterators-from-Inventory.patch` | Ожидает анализа. |
+| 0167 | `0167-Remove-iterators-from-Inventory.patch` | Изучен: удаляет Java-итераторы Inventory; Rust-итераторы не эквивалентны Java heap allocation. Изолированный выигрыш для профиля не подтверждён. |
 | 0168 | `0168-optimize-mob-despawn.patch` | Ожидает анализа. |
 | 0169 | `0169-Slightly-optimise-getNearestPlayer.patch` | Ожидает анализа. |
 | 0170 | `0170-Bulk-writes-to-writeLongArray-during-chunk-loading.patch` | Ожидает анализа. |
@@ -186,7 +186,7 @@
 | 0178 | `0178-rewrite-InsideBrownianWalk.patch` | Ожидает анализа. |
 | 0179 | `0179-Use-BFS-on-getSlopeDistance.patch` | Ожидает анализа. |
 | 0180 | `0180-Paper-PR-Throttle-failed-spawn-attempts.patch` | Ожидает анализа. |
-| 0181 | `0181-Improve-BlockEntity-ticking-isRemoved-check.patch` | Ожидает анализа. |
+| 0181 | `0181-Improve-BlockEntity-ticking-isRemoved-check.patch` | Изучен: ускоряет isRemoved через прямую ссылку; Steel уже проверяет `binding.entity.is_removed()` напрямую в `WorldBlockEntityTickers::tick_phase`. |
 | 0182 | `0182-Raytrace-AntiXray-SDK-integration.patch` | Ожидает анализа. |
 | 0183 | `0183-Optimize-ContextMap.create.patch` | Ожидает анализа. |
 | 0184 | `0184-Use-direct-iteration-on-Sensing.tick.patch` | Зависит от многотикового истечения из 0076; в Steel кеш полностью очищается каждый тик. |
@@ -201,13 +201,13 @@
 | 0193 | `0193-Sakura-copy-EntityList-implementation-to-BasicEntity.patch` | Ожидает анализа. |
 | 0194 | `0194-Protocol-Core.patch` | Ожидает анализа. |
 | 0195 | `0195-Async-switch-connection-state.patch` | Ожидает анализа. |
-| 0196 | `0196-Optimize-BlockEntities-tickersInLevel.patch` | Ожидает анализа. |
+| 0196 | `0196-Optimize-BlockEntities-tickersInLevel.patch` | Изучен: заменяет Java map тикеров на fastutil; перенос Java-коллекции не применим напрямую к Rust, выигрыш не установлен. |
 | 0197 | `0197-Pluto-Check-if-the-cactus-can-even-survive-being-pla.patch` | Ожидает анализа. |
-| 0198 | `0198-Only-tick-items-at-hand.patch` | Ожидает анализа. |
+| 0198 | `0198-Only-tick-items-at-hand.patch` | Изучен: ограничивает тики предметов в основном предметом в руке; это изменяет игровую механику, не переносится. |
 | 0199 | `0199-Optimise-player-movement-checks.patch` | Ожидает анализа. |
 | 0200 | `0200-Add-configurable-death-item-drop-knockback-settings.patch` | Ожидает анализа. |
 | 0201 | `0201-Optimize-getScaledTrackingDistance.patch` | Ожидает анализа. |
-| 0202 | `0202-Optimize-SynchedEntityData-packDirty.patch` | Ожидает анализа. |
+| 0202 | `0202-Optimize-SynchedEntityData-packDirty.patch` | Изучен: предварительно считает dirty metadata, чтобы зарезервировать Java ArrayList; Steel генерирует `Vec::new()` и одно проходное наполнение, второй проход не оправдан без замеров. |
 | 0203 | `0203-Cache-block-state-tags.patch` | Ожидает анализа. |
 | 0204 | `0204-optimize-getEntityStatus.patch` | Ожидает анализа. |
 | 0205 | `0205-Rail-Optimization-optimized-PoweredRailBlock-logic.patch` | Ожидает анализа. |
@@ -298,7 +298,7 @@
 | 0290 | `0290-Short-circuit-isOnFire-checks.patch` | Ожидает анализа. |
 | 0291 | `0291-optimize-ClientboundCommandsPacket-enumerateNodes.patch` | Ожидает анализа. |
 | 0292 | `0292-Replace-entity-tracker-by-fluid-map.patch` | Ожидает анализа. |
-| 0293 | `0293-Short-circuit-InventoryChangeTrigger-without-listene.patch` | Ожидает анализа. |
+| 0293 | `0293-Short-circuit-InventoryChangeTrigger-without-listene.patch` | Изучен: пропускает inventory advancement scan при отсутствии слушателей. Steel пока использует pull-dispatch по baked registry, а не такой индекс слушателей; прямой перенос небезопасен без корректного учёта прогресса/revoke и reload. |
 | 0294 | `0294-optimize-PathNavigation-shouldRecomputePath.patch` | Steel уже рассчитывает квадрат расстояния и хранит число узлов; сравнение условий и округления осталось проверить отдельно. |
 | 0295 | `0295-Optimize-PoiAccess-visited-section-tracking.patch` | Ожидает анализа. |
 | 0296 | `0296-optimize-entity-activation.patch` | Ожидает анализа. |

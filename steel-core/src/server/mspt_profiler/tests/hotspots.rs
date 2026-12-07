@@ -141,6 +141,18 @@ fn mspt_probe_pathfinding_pursuit() {
             .any(|entry| entry.name == "entity:zombie"),
         "pathfinding workload should be represented in entity profiler rows"
     );
+    let entries = server.mspt_profiler.snapshot(MsptSortBy::Avg, 1024).entries;
+    for name in [
+        "player.tick.inventory_pose",
+        "player.tick.inventory_resync",
+        "player.tick.inventory_broadcast",
+        "player.tick.pose",
+    ] {
+        assert!(
+            entries.iter().any(|entry| entry.name == name),
+            "player profiler should record {name}"
+        );
+    }
 }
 
 #[test]
