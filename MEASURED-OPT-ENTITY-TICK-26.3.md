@@ -199,6 +199,47 @@ suspicious.
     now `movement * (1 / length) * min(length, 8)`, which is the same expression
     with the second root removed.
 
+22. **The movement-collision broad phase uses the entry's cached box**
+    (`entity/manager/mod.rs`). `movement_collision_candidate_snapshot` passed
+    `entry_bounds: None`, so the spatial query returned every entity whose cell was
+    in range, and each of them then took its own base-state lock so the sweep could
+    test the live box — twice per move (once in the `retain`, once when pushing the
+    result). The query now passes the box, so the broad phase filters on the box the
+    entry already caches and keeps in step (`commit_move`,
+    `commit_bounding_box_change`). In the crowd the same few dozen neighbours are
+    locked by every moving entity every tick, so this is the single widest lock
+    reduction on the `travel.move` path. The accepted boxes are still read live, in
+    the same order, which is what a plugin selector that moves an entity observes.
+23. **A move that resolves to the current position is a no-op**
+    (`entity/base/mod.rs`). `try_set_position` always ran the callback: a manager
+    `validate_move` read lock, then a manager `commit_move` write lock, then a
+    chunk-dirty mark, for a position the entity already had. That case is common —
+    a mob wedged against terrain resolves to the same coordinates tick after tick —
+    and `apply_position` already reported it as "not moved". The fast path is taken
+    only when both the position and the derived box are exactly what the state
+    holds, so nothing observable changes.
+
+### 2.1 Server configuration added for this work
+
+The user asked for the Spigot/Paper-style knobs those forks expose. All of them
+default to the vanilla behaviour, so an untouched config file is unchanged.
+
+| key | section | effect |
+|---|---|---|
+| `mob_spawn_cap_multiplier` | `[server.performance]` | scales vanilla's per-chunk mob cap (`1.0` vanilla, `0.5` half, `0.0` off) |
+| `mob_spawn_range_chunks` | `[server.performance]` | chunk ring around each player that may receive natural spawns (`0` = vanilla 8) |
+| `mob_spawn_interval_ticks` | `[server.performance]` | ticks between natural-spawn passes (`0` = vanilla 400) |
+| `unknown_command_message` | `[server.misc]` | answer unknown commands with the vanilla error, or stay quiet |
+| `unknown_console_command_message` | `[server.misc]` | same, for the server console |
+| `shutdown_delay_ticks` | `[server.misc]` | grace ticks between a restart request and leaving the tick loop |
+| `shutdown_message` / `shutdown_broadcast` | `[server.misc]` | the kick text and whether the reason is broadcast |
+
+Leaf's equivalent knob (`EntityGoal.chanceTarget` and friends) throttles goal
+`canUse` bodies by a per-mob counter. It is not ported: it changes when goals
+start, which is a behavioural difference from vanilla, and the user's parity rule
+covers goal selection. The spawn-cap knobs reach the same tick-time reduction
+without touching any AI decision.
+
 ## 3. What the numbers ruled out
 
 These were measured, not guessed, and are recorded so they are not retried.
