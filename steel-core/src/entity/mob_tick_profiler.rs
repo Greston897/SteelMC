@@ -55,6 +55,14 @@ pub(crate) enum MobTickPhase {
     Travel,
     /// The collision-resolving move inside `travel`.
     TravelMove,
+    /// Entity broad-phase collision gathering in movement physics.
+    MoveEntityCollisions,
+    /// World-border and block collision gathering in movement physics.
+    MoveWorldCollisions,
+    /// Axis collision resolution in movement physics.
+    MoveResolve,
+    /// Step-up search in movement physics.
+    MoveStepUp,
     /// Movement-snapshot bookkeeping before the block sweep.
     TravelSnapshot,
     /// `step_on` block behavior for the block below the entity.
@@ -70,7 +78,7 @@ pub(crate) enum MobTickPhase {
 }
 
 impl MobTickPhase {
-    const ALL: [Self; 22] = [
+    const ALL: [Self; 26] = [
         Self::BaseTick,
         Self::EffectsEquipment,
         Self::Ai,
@@ -93,6 +101,10 @@ impl MobTickPhase {
         Self::AiAvoidSearch,
         Self::AiAvoidRandomPosition,
         Self::AiAvoidPath,
+        Self::MoveEntityCollisions,
+        Self::MoveWorldCollisions,
+        Self::MoveResolve,
+        Self::MoveStepUp,
     ];
 
     const fn name(self) -> &'static str {
@@ -113,6 +125,10 @@ impl MobTickPhase {
             Self::AiControls => "mob_tick.ai.controls",
             Self::Travel => "mob_tick.travel",
             Self::TravelMove => "mob_tick.travel.move",
+            Self::MoveEntityCollisions => "entity_move.entity_collisions",
+            Self::MoveWorldCollisions => "entity_move.world_collisions",
+            Self::MoveResolve => "entity_move.resolve",
+            Self::MoveStepUp => "entity_move.step_up",
 
             Self::TravelSnapshot => "mob_tick.travel.snapshot",
             Self::TravelStepOn => "mob_tick.travel.step_on",
@@ -147,6 +163,10 @@ impl MobTickPhase {
             Self::AiAvoidSearch => 19,
             Self::AiAvoidRandomPosition => 20,
             Self::AiAvoidPath => 21,
+            Self::MoveEntityCollisions => 22,
+            Self::MoveWorldCollisions => 23,
+            Self::MoveResolve => 24,
+            Self::MoveStepUp => 25,
         }
     }
 }

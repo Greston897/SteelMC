@@ -12,6 +12,7 @@ use glam::DVec3;
 use steel_utils::WorldAabb;
 
 use crate::behavior::BlockCollisionContext;
+use crate::entity::mob_tick_profiler::{MobTickPhase, phase_span};
 use crate::physics::{
     collision::CollisionWorld, physics_state::EntityPhysicsState, shapes::collide,
 };
@@ -127,7 +128,10 @@ pub(crate) fn move_entity(
     // across movements on this thread, instead of four fresh allocations per moving
     // entity per tick.
     let mut scratch = CollisionScratch::take();
-    scratch.collect_entity_collisions(world, &swept);
+    {
+        let _span = phase_span(MobTickPhase::MoveEntityCollisions);
+        scratch.collect_entity_collisions(world, &swept);
+    }
 
     // Perform basic collision resolution. The swept box is the same one the entity
     // sweep just used, so it is handed down instead of being rebuilt.
@@ -135,6 +139,7 @@ pub(crate) fn move_entity(
 
     // Try step-up if horizontal collision occurred
     if should_try_step_up(state, &collision_result, mover_type) {
+        let _span = phase_span(MobTickPhase::MoveStepUp);
         try_step_up(
             state,
             movement,
@@ -280,10 +285,16 @@ fn collide_with_world(
     scratch: &mut CollisionScratch,
 ) -> MoveResult {
     // Get all collision shapes that could intersect with our movement
-    scratch.fill_combined(world, swept_aabb, state.block_collision_context());
+    {
+        let _span = phase_span(MobTickPhase::MoveWorldCollisions);
+        scratch.fill_combined(world, swept_aabb, state.block_collision_context());
+    }
     let collisions = &scratch.all_boxes;
 
-    let (resolved, current_aabb) = collide_with_shapes(movement, aabb, collisions);
+    let (resolved, current_aabb) = {
+        let _span = phase_span(MobTickPhase::MoveResolve);
+        collide_with_shapes(movement, aabb, collisions)
+    };
     let final_position = state.position() + resolved;
 
     // Check if on ground (touching block below with epsilon tolerance)
