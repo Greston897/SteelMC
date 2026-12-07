@@ -1,6 +1,7 @@
 use std::fmt;
 use std::ops::BitOr;
 
+use crate::entity::mob_tick_profiler::{MobTickPhase, phase_span};
 use crate::entity::{PathfinderMob, SharedEntity};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -260,6 +261,7 @@ impl GoalSelector {
         // that goal's own running state, so one pass answers both. Splitting them
         // meant the whole goal list was walked twice per tick with the same virtual
         // `controls()` call on each running goal.
+        let cleanup_span = phase_span(MobTickPhase::AiGoalsCleanup);
         self.control_holders = [None; GoalControl::ALL.len()];
         for index in 0..self.available_goals.len() {
             let disabled_controls = self.disabled_controls;
@@ -284,6 +286,8 @@ impl GoalSelector {
             }
         }
 
+        drop(cleanup_span);
+        let select_span = phase_span(MobTickPhase::AiGoalsSelect);
         for index in 0..self.available_goals.len() {
             if !self.can_start_goal(index) {
                 continue;
@@ -314,6 +318,7 @@ impl GoalSelector {
             self.available_goals[index].start(mob);
         }
 
+        drop(select_span);
         self.tick_running_goals(mob, entity, true);
     }
 
@@ -323,6 +328,7 @@ impl GoalSelector {
         entity: &SharedEntity,
         force_tick_all_running_goals: bool,
     ) {
+        let _span = phase_span(MobTickPhase::AiGoalsRunning);
         for goal in &mut self.available_goals {
             if goal.is_running()
                 && (force_tick_all_running_goals || goal.requires_update_every_tick())

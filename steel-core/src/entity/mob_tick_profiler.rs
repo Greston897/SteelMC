@@ -33,6 +33,12 @@ pub(crate) enum MobTickPhase {
     AiSensing,
     /// Goal and target selector ticking.
     AiGoals,
+    /// Stop obsolete goals and rebuild control holders.
+    AiGoalsCleanup,
+    /// Select and start eligible goals.
+    AiGoalsSelect,
+    /// Tick currently running goals.
+    AiGoalsRunning,
     /// Path navigation tick plus `custom_server_ai_step`.
     AiNavigation,
     /// Move/look/jump controllers and the rest of `Mob::mob_server_ai_step`.
@@ -56,7 +62,7 @@ pub(crate) enum MobTickPhase {
 }
 
 impl MobTickPhase {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 18] = [
         Self::BaseTick,
         Self::EffectsEquipment,
         Self::Ai,
@@ -72,6 +78,9 @@ impl MobTickPhase {
         Self::Freezing,
         Self::Push,
         Self::Bookkeeping,
+        Self::AiGoalsCleanup,
+        Self::AiGoalsSelect,
+        Self::AiGoalsRunning,
     ];
 
     const fn name(self) -> &'static str {
@@ -81,6 +90,9 @@ impl MobTickPhase {
             Self::Ai => "mob_tick.ai",
             Self::AiSensing => "mob_tick.ai.sensing",
             Self::AiGoals => "mob_tick.ai.goals",
+            Self::AiGoalsCleanup => "mob_tick.ai.goals.cleanup",
+            Self::AiGoalsSelect => "mob_tick.ai.goals.select",
+            Self::AiGoalsRunning => "mob_tick.ai.goals.running",
             Self::AiNavigation => "mob_tick.ai.navigation",
             Self::AiControls => "mob_tick.ai.controls",
             Self::Travel => "mob_tick.travel",
@@ -112,6 +124,9 @@ impl MobTickPhase {
             Self::Freezing => 12,
             Self::Push => 13,
             Self::Bookkeeping => 14,
+            Self::AiGoalsCleanup => 15,
+            Self::AiGoalsSelect => 16,
+            Self::AiGoalsRunning => 17,
         }
     }
 }

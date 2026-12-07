@@ -886,6 +886,18 @@ fn mspt_probe_entity_crowd_collision_and_ai() {
         &format!("Entity Crowd Stress ({spawned} packed mobs in 16x16, {ticks} ticks)"),
         &report,
     );
+    let snapshot = server.mspt_profiler.snapshot(MsptSortBy::Avg, 100);
+    for phase in [
+        "mob_tick.ai.goals.cleanup",
+        "mob_tick.ai.goals.select",
+        "mob_tick.ai.goals.running",
+    ] {
+        assert!(
+            snapshot.entries.iter().any(|entry| entry.name == phase),
+            "crowd report must include {phase}"
+        );
+    }
+
     assert!(
         server
             .mspt_profiler
