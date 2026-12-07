@@ -126,7 +126,7 @@ pub struct RuntimeConfig {
     pub rcon: RconConfig,
     /// Smart proximity ticking, DAB, EAR, predictive wake-up, and high-player scaling.
     pub performance: PerformanceConfig,
-    /// Bukkit/Paper-style misc behaviour toggles.
+    /// Bukkit/Paper-style misc behavior toggles.
     pub misc: MiscConfig,
 }
 
@@ -233,9 +233,9 @@ impl PerformanceConfig {
     }
 }
 
-/// Bukkit/Paper-style miscellaneous behaviour toggles (`[server.misc]`).
+/// Bukkit/Paper-style miscellaneous behavior toggles (`[server.misc]`).
 ///
-/// Every field defaults to the vanilla behaviour, so an untouched config file
+/// Every field defaults to the vanilla behavior, so an untouched config file
 /// behaves exactly like the reference server.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]

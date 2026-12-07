@@ -100,7 +100,7 @@ pub struct ServerConfig {
     /// Smart proximity ticking, DAB, EAR, predictive wake-up, and high-player scaling.
     #[serde(default)]
     pub performance: PerformanceConfig,
-    /// Bukkit/Paper-style miscellaneous behaviour toggles.
+    /// Bukkit/Paper-style miscellaneous behavior toggles.
     #[serde(default)]
     pub misc: MiscConfig,
     /// The number of minutes required for a player to be idle for them to be kicked (timed out) from the server.

@@ -222,7 +222,7 @@ suspicious.
 ### 2.1 Server configuration added for this work
 
 The user asked for the Spigot/Paper-style knobs those forks expose. All of them
-default to the vanilla behaviour, so an untouched config file is unchanged.
+default to the vanilla behavior, so an untouched config file is unchanged.
 
 | key | section | effect |
 |---|---|---|
@@ -236,7 +236,7 @@ default to the vanilla behaviour, so an untouched config file is unchanged.
 
 Leaf's equivalent knob (`EntityGoal.chanceTarget` and friends) throttles goal
 `canUse` bodies by a per-mob counter. It is not ported: it changes when goals
-start, which is a behavioural difference from vanilla, and the user's parity rule
+start, which is a behavioral difference from vanilla, and the user's parity rule
 covers goal selection. The spawn-cap knobs reach the same tick-time reduction
 without touching any AI decision.
 

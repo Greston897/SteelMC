@@ -454,7 +454,7 @@
         },
         "misc": {
           "type": "object",
-          "description": "Bukkit/Paper-style miscellaneous behaviour toggles",
+          "description": "Bukkit/Paper-style miscellaneous behavior toggles",
           "additionalProperties": false,
           "properties": {
             "unknown_command_message": {

@@ -102,7 +102,7 @@ chunk_generation = 0
 # Worker threads for the Rayon chunk encoding pool.
 chunk_encoding = 0
 
-# Bukkit/Paper-style miscellaneous behaviour.
+# Bukkit/Paper-style miscellaneous behavior.
 [server.misc]
 # Reply with the vanilla "Unknown command" error instead of ignoring it.
 unknown_command_message = true
