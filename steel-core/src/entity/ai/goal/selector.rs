@@ -256,31 +256,29 @@ impl GoalSelector {
     }
 
     pub fn tick(&mut self, mob: &dyn PathfinderMob, entity: &SharedEntity) {
-        for index in 0..self.available_goals.len() {
-            let should_stop = {
-                let disabled_controls = self.disabled_controls;
-                let goal = &mut self.available_goals[index];
-                goal.is_running()
-                    && (goal.controls().intersects(disabled_controls)
-                        || !goal.can_continue_to_use(mob))
-            };
-            if should_stop {
-                self.available_goals[index].stop(mob);
-            }
-        }
-
-        // Snapshot which running goal holds each control. The candidate pass below
-        // used to rescan every goal once per control of every candidate; with the
-        // holders cached the occupancy check is a few comparisons instead.
+        // Stopping a goal and recording which control it holds are both driven by
+        // that goal's own running state, so one pass answers both. Splitting them
+        // meant the whole goal list was walked twice per tick with the same virtual
+        // `controls()` call on each running goal.
         self.control_holders = [None; GoalControl::ALL.len()];
         for index in 0..self.available_goals.len() {
-            let goal = &self.available_goals[index];
+            let disabled_controls = self.disabled_controls;
+            let goal = &mut self.available_goals[index];
             if !goal.is_running() {
                 continue;
             }
+            let controls = goal.controls();
+            if controls.intersects(disabled_controls) || !goal.can_continue_to_use(mob) {
+                goal.stop(mob);
+                continue;
+            }
+
+            // Snapshot which running goal holds each control. The candidate pass below
+            // used to rescan every goal once per control of every candidate; with the
+            // holders cached the occupancy check is a few comparisons instead.
             let priority = goal.priority;
             let interruptable = goal.goal.is_interruptable();
-            for control in goal.controls().iter() {
+            for control in controls.iter() {
                 self.control_holders[control.index()] =
                     Some(ControlHolder::holding(index, priority, interruptable));
             }
