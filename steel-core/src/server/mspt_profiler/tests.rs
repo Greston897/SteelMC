@@ -842,6 +842,10 @@ fn mspt_probe_real_mixed_server_workload_top_100() {
 }
 
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "the benchmark assembles the complete entity workload and records its timing windows"
+)]
 fn mspt_probe_entity_crowd_collision_and_ai() {
     let (runtime, server, overworld, _nether, _end) = build_three_dimension_server();
     let world = &overworld.world;
