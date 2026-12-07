@@ -30,7 +30,6 @@ use crate::worldgen::generators::vanilla::fuzzed_biome_at_block;
 pub const SPAWN_INTERVAL: usize = 400;
 
 /// Vanilla `NaturalSpawner.SPAWN_DISTANCE_CHUNK`: the spawn ring around a player.
-#[cfg(test)]
 pub const SPAWN_DISTANCE_CHUNK: i32 = 8;
 
 /// Vanilla `MobCategory.getMaxInstancesPerChunk()` for the spawnable-block cap.
@@ -300,11 +299,12 @@ fn try_spawn_category_in_random_chunk(world: &Arc<World>, category: MobCategory)
 #[must_use]
 fn is_within_configured_spawn_range(world: &Arc<World>, chunk: ChunkPos) -> bool {
     let configured = world.performance_config().mob_spawn_range_chunks;
-    let range = i32::from(if configured == 0 {
-        SPAWN_DISTANCE_CHUNK as u8
+    // `0` is the "unset" sentinel and keeps the vanilla ring.
+    let range = if configured == 0 {
+        SPAWN_DISTANCE_CHUNK
     } else {
-        configured
-    });
+        i32::from(configured)
+    };
     let range_squared = i64::from(range) * i64::from(range);
     let mut within = false;
     world.players.iter_players(|_uuid, player| {
@@ -446,6 +446,19 @@ mod tests {
         assert_eq!(max_instances_per_chunk(MobCategory::Monster), 70);
         assert_eq!(mob_cap(MobCategory::Monster, 1), 70 * 70 / 289);
         assert_eq!(mob_cap(MobCategory::Monster, 0), 0);
+    }
+
+    #[test]
+    fn configured_cap_multiplier_scales_the_vanilla_cap() {
+        let vanilla = mob_cap(MobCategory::Monster, 4);
+        // A neutral or absent configuration is exactly vanilla.
+        assert_eq!(scaled_mob_cap(MobCategory::Monster, 4, 1.0), vanilla);
+        assert_eq!(scaled_mob_cap(MobCategory::Monster, 4, 2.0), vanilla * 2);
+        assert_eq!(scaled_mob_cap(MobCategory::Monster, 4, 0.5), vanilla / 2);
+        // `0`, a negative value and a non-finite value all stop spawning.
+        assert_eq!(scaled_mob_cap(MobCategory::Monster, 4, 0.0), 0);
+        assert_eq!(scaled_mob_cap(MobCategory::Monster, 4, -1.0), 0);
+        assert_eq!(scaled_mob_cap(MobCategory::Monster, 4, f64::NAN), 0);
     }
 
     #[test]

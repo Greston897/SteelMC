@@ -236,7 +236,7 @@ impl PerformanceConfig {
 ///
 /// Every field defaults to the vanilla behaviour, so an untouched config file
 /// behaves exactly like the reference server.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MiscConfig {
     /// Reply to an unknown command with the vanilla error instead of silently
