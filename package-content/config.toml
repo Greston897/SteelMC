@@ -82,6 +82,10 @@ mob_spawn_cap_multiplier = 1.0
 mob_spawn_range_chunks = 0
 # Ticks between natural-spawn passes. Vanilla is 400 (one pass per 20 s).
 mob_spawn_interval_ticks = 400
+# Maximum naturally spawned mobs of the same type in one chunk (0 disables).
+# Existing unmarked entities and mobs spawned by spawners are not counted.
+natural_monster_type_limit_per_chunk = 8
+natural_animal_type_limit_per_chunk = 8
 
 # Optional worker counts for server thread pools. 0 or omitted uses each pool's automatic default.
 [server.threads]

@@ -244,6 +244,11 @@ fn build_terrain_floor(world: &Arc<World>, radius_chunks: i32) {
 }
 
 fn spawn_mob_at(world: &Arc<World>, entity_type: EntityTypeRef, pos: BlockPos) -> bool {
+    // Keep the fixed-size stress fixture independent of administrator spawn limits.
+    let mut config = world.performance_config();
+    config.natural_monster_type_limit_per_chunk = 0;
+    config.natural_animal_type_limit_per_chunk = 0;
+    world.set_performance_config(config);
     spawn_entity(
         world,
         EntitySpawnRequest {

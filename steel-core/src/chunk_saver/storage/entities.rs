@@ -163,6 +163,9 @@ impl ChunkStorage {
 
         let mut nbt = NbtCompound::new();
         entity.save_additional(&mut nbt);
+        if let Some(reason) = entity.base().spawn_reason() {
+            nbt.insert("steel:spawn_reason", reason.persistent_name());
+        }
         let mut nbt_bytes = Vec::new();
         nbt.write(&mut nbt_bytes);
 

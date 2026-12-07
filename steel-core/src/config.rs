@@ -181,6 +181,10 @@ pub struct PerformanceConfig {
     /// Interval (ticks) between natural-spawn passes. Vanilla runs one pass every
     /// 400 ticks; raising it linearly reduces spawn-related tick cost.
     pub mob_spawn_interval_ticks: u32,
+    /// Maximum naturally spawned monsters of the same type in one chunk; 0 disables.
+    pub natural_monster_type_limit_per_chunk: u16,
+    /// Maximum naturally spawned animals of the same type in one chunk; 0 disables.
+    pub natural_animal_type_limit_per_chunk: u16,
 }
 
 impl Default for PerformanceConfig {
@@ -203,6 +207,8 @@ impl Default for PerformanceConfig {
             mob_spawn_cap_multiplier: 1.0,
             mob_spawn_range_chunks: 0,
             mob_spawn_interval_ticks: 400,
+            natural_monster_type_limit_per_chunk: 8,
+            natural_animal_type_limit_per_chunk: 8,
         }
     }
 }
@@ -229,6 +235,8 @@ impl PerformanceConfig {
             mob_spawn_cap_multiplier: 1.0,
             mob_spawn_range_chunks: 0,
             mob_spawn_interval_ticks: 400,
+            natural_monster_type_limit_per_chunk: 0,
+            natural_animal_type_limit_per_chunk: 0,
         }
     }
 }

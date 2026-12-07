@@ -108,6 +108,10 @@ impl EntityRegistry {
         }
 
         entity.load_additional(*nbt);
+        let spawn_reason = nbt
+            .string("steel:spawn_reason")
+            .and_then(|value| EntitySpawnReason::from_persistent_name(&value.to_str()));
+        entity.base().set_spawn_reason(spawn_reason);
         entity.set_old_position_to_current();
         entity.base().set_old_rotation_to_current();
         entity.sync_base_entity_data();

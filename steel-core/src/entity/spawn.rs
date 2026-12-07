@@ -6,12 +6,12 @@ use simdnbt::owned::NbtCompound;
 use steel_math::{DEGREE_360, wrap_degrees};
 use steel_registry::data_components::vanilla_components::{CUSTOM_DATA, CUSTOM_NAME, ENTITY_DATA};
 use steel_registry::entity_data::EntityPose;
-use steel_registry::entity_type::EntityTypeRef;
+use steel_registry::entity_type::{EntityTypeRef, MobCategory};
 use steel_registry::item_stack::ItemStack;
 use steel_registry::{REGISTRY, RegistryExt};
 use steel_utils::nbt::NbtValueInput as _;
 use steel_utils::nbt::{NbtNumeric, merge_nbt_compounds, nbt_collection_values};
-use steel_utils::{BlockPos, Identifier, UuidExt, WorldAabb, axis::Axis, types::Difficulty};
+use steel_utils::{BlockPos, ChunkPos, Identifier, UuidExt, WorldAabb, axis::Axis, types::Difficulty};
 use text_components::TextComponent;
 use uuid::Uuid;
 
@@ -49,6 +49,61 @@ pub enum EntitySpawnReason {
 }
 
 impl EntitySpawnReason {
+    /// Stable name for Steel's persisted spawn-origin metadata.
+    #[must_use]
+    pub const fn persistent_name(self) -> &'static str {
+        match self {
+            Self::Natural => "Natural",
+            Self::ChunkGeneration => "ChunkGeneration",
+            Self::Spawner => "Spawner",
+            Self::Structure => "Structure",
+            Self::Breeding => "Breeding",
+            Self::MobSummoned => "MobSummoned",
+            Self::Jockey => "Jockey",
+            Self::Event => "Event",
+            Self::Conversion => "Conversion",
+            Self::Reinforcement => "Reinforcement",
+            Self::Triggered => "Triggered",
+            Self::Bucket => "Bucket",
+            Self::SpawnItemUse => "SpawnItemUse",
+            Self::Command => "Command",
+            Self::Dispenser => "Dispenser",
+            Self::Patrol => "Patrol",
+            Self::TrialSpawner => "TrialSpawner",
+            Self::Load => "Load",
+            Self::DimensionTravel => "DimensionTravel",
+            Self::Beehive => "Beehive",
+        }
+    }
+
+    /// Decodes Steel spawn-origin metadata. Unknown names remain unknown.
+    #[must_use]
+    pub fn from_persistent_name(name: &str) -> Option<Self> {
+        match name {
+            "Natural" => Some(Self::Natural),
+            "ChunkGeneration" => Some(Self::ChunkGeneration),
+            "Spawner" => Some(Self::Spawner),
+            "Structure" => Some(Self::Structure),
+            "Breeding" => Some(Self::Breeding),
+            "MobSummoned" => Some(Self::MobSummoned),
+            "Jockey" => Some(Self::Jockey),
+            "Event" => Some(Self::Event),
+            "Conversion" => Some(Self::Conversion),
+            "Reinforcement" => Some(Self::Reinforcement),
+            "Triggered" => Some(Self::Triggered),
+            "Bucket" => Some(Self::Bucket),
+            "SpawnItemUse" => Some(Self::SpawnItemUse),
+            "Command" => Some(Self::Command),
+            "Dispenser" => Some(Self::Dispenser),
+            "Patrol" => Some(Self::Patrol),
+            "TrialSpawner" => Some(Self::TrialSpawner),
+            "Load" => Some(Self::Load),
+            "DimensionTravel" => Some(Self::DimensionTravel),
+            "Beehive" => Some(Self::Beehive),
+            _ => None,
+        }
+    }
+
     #[must_use]
     pub const fn is_spawner(self) -> bool {
         matches!(self, Self::Spawner | Self::TrialSpawner)
@@ -112,6 +167,8 @@ pub(crate) enum EntitySpawnError {
     MissingFactory,
     InvalidEntityData,
     AddEntity,
+    /// Natural spawning is limited for this type in the target chunk.
+    NaturalChunkLimit,
 }
 
 /// Creates an entity instance through the generated entity factory registry.
@@ -251,6 +308,12 @@ fn load_entity_recursive_inner(
     };
 
     let entity = ENTITIES.create_and_load_for_spawn_view(request, nbt)?;
+    if !matches!(
+        reason,
+        EntitySpawnReason::Load | EntitySpawnReason::DimensionTravel
+    ) {
+        entity.base().set_spawn_reason(Some(reason));
+    }
     post_load(&entity);
     let mut loaded = LoadedEntity {
         root: entity,
@@ -377,11 +440,31 @@ pub(crate) fn spawn_entity(
     world: &Arc<World>,
     request: EntitySpawnRequest<'_>,
 ) -> Result<SharedEntity, EntitySpawnError> {
-    let entity = create_entity_instance(
-        world,
-        request.entity_type,
-        request.placement.factory_position(),
-    )?;
+    let position = request.placement.factory_position();
+    if request.reason == EntitySpawnReason::Natural {
+        let config = world.performance_config();
+        let limit = match request.entity_type.mob_category {
+            MobCategory::Monster => config.natural_monster_type_limit_per_chunk,
+            MobCategory::Creature => config.natural_animal_type_limit_per_chunk,
+            _ => 0,
+        };
+        if limit != 0 {
+            let count = world
+                .entity_manager()
+                .live_entities_in_chunk(ChunkPos::from_entity_pos(position))
+                .into_iter()
+                .filter(|entity| {
+                    entity.entity_type() == request.entity_type
+                        && entity.base().spawn_reason() == Some(EntitySpawnReason::Natural)
+                })
+                .count();
+            if count >= usize::from(limit) {
+                return Err(EntitySpawnError::NaturalChunkLimit);
+            }
+        }
+    }
+    let entity = create_entity_instance(world, request.entity_type, position)?;
+    entity.base().set_spawn_reason(Some(request.reason));
 
     let EntitySpawnPlacement::Block {
         pos,
@@ -546,6 +629,7 @@ mod tests {
         vanilla_pig_variants,
     };
     use steel_utils::types::Difficulty;
+    use steel_utils::{BlockPos, ChunkPos};
     use text_components::TextComponent;
 
     use crate::entity::entities::{ChickenEntity, CowEntity, PigEntity, SheepEntity};
@@ -555,12 +639,63 @@ mod tests {
     };
     use crate::test_support::{fresh_test_world, insert_ready_full_chunk};
 
-    use super::{AgeableMobGroupData, apply_item_stack_components};
+    use super::{
+        AgeableMobGroupData, EntitySpawnError, EntitySpawnPlacement, EntitySpawnRequest,
+        apply_item_stack_components, spawn_entity,
+    };
 
     fn entity_nbt(id: &str) -> NbtCompound {
         let mut entity = NbtCompound::new();
         entity.insert("id", id);
         entity
+    }
+
+    #[test]
+    fn natural_chunk_limit_excludes_spawners_and_other_types() {
+        init_vanilla_registry();
+        init_entities();
+        let fixture = fresh_test_world("natural_type_chunk_cap");
+        let world = &fixture.world;
+        insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+        let mut config = world.performance_config();
+        config.natural_animal_type_limit_per_chunk = 2;
+        world.set_performance_config(config);
+        let request = |entity_type, reason| EntitySpawnRequest {
+            entity_type,
+            placement: EntitySpawnPlacement::Block {
+                pos: BlockPos::new(1, 65, 1),
+                try_move_down: false,
+                moved_up: false,
+            },
+            reason,
+            finalize_spawn: false,
+            play_ambient_sound: false,
+            item_stack: None,
+            user_is_operator: false,
+        };
+        assert!(
+            spawn_entity(world, request(&vanilla_entities::PIG, EntitySpawnReason::Spawner)).is_ok()
+        );
+        for _ in 0..2 {
+            assert!(
+                spawn_entity(world, request(&vanilla_entities::PIG, EntitySpawnReason::Natural)).is_ok()
+            );
+        }
+        assert!(matches!(
+            spawn_entity(world, request(&vanilla_entities::PIG, EntitySpawnReason::Natural)),
+            Err(EntitySpawnError::NaturalChunkLimit)
+        ));
+        assert!(
+            spawn_entity(world, request(&vanilla_entities::PIG, EntitySpawnReason::Spawner)).is_ok()
+        );
+        assert!(
+            spawn_entity(world, request(&vanilla_entities::COW, EntitySpawnReason::Natural)).is_ok()
+        );
+        config.natural_animal_type_limit_per_chunk = 0;
+        world.set_performance_config(config);
+        assert!(
+            spawn_entity(world, request(&vanilla_entities::PIG, EntitySpawnReason::Natural)).is_ok()
+        );
     }
 
     #[test]

@@ -408,6 +408,20 @@
               "description": "Ticks between natural-spawn passes (vanilla 400, 0 = vanilla)",
               "minimum": 0,
               "default": 400
+            },
+            "natural_monster_type_limit_per_chunk": {
+              "type": "integer",
+              "description": "Maximum naturally spawned monsters of the same type in one chunk; 0 disables. Unmarked entities and spawner mobs are excluded.",
+              "minimum": 0,
+              "maximum": 65535,
+              "default": 8
+            },
+            "natural_animal_type_limit_per_chunk": {
+              "type": "integer",
+              "description": "Maximum naturally spawned animals of the same type in one chunk; 0 disables. Unmarked entities and spawner mobs are excluded.",
+              "minimum": 0,
+              "maximum": 65535,
+              "default": 8
             }
           },
           "additionalProperties": false

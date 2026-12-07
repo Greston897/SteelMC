@@ -342,6 +342,7 @@ fn proto_entities_roundtrip_and_promote_to_full_chunk() {
         entity_pos,
         Weak::new(),
     ));
+    crystal.base().set_spawn_reason(Some(EntitySpawnReason::Natural));
     crystal.set_beam_target(Some(BlockPos::new(0, 64, 0)));
     crystal.set_invulnerable(true);
     crystal.set_fall_distance(3.75);
@@ -405,6 +406,10 @@ fn proto_entities_roundtrip_and_promote_to_full_chunk() {
 
     let promoted = loaded_proto.promote_to_full();
     assert_eq!(promoted.pending_entities.len(), 1);
+    assert_eq!(
+        promoted.pending_entities[0].base().spawn_reason(),
+        Some(EntitySpawnReason::Natural)
+    );
     assert!(promoted.pending_entities[0].is_no_gravity());
     assert!(promoted.pending_entities[0].is_invulnerable());
     assert_eq!(promoted.pending_entities[0].air_supply(), 120);

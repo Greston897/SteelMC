@@ -4,7 +4,8 @@ use super::*;
 
 use crate::bootstrap::init_globals;
 use crate::entity::{
-    DEFAULT_MAX_AIR_SUPPLY, Entity, SharedEntity, entities::EndCrystalEntity, next_entity_id,
+    DEFAULT_MAX_AIR_SUPPLY, Entity, EntitySpawnReason, SharedEntity, entities::EndCrystalEntity,
+    next_entity_id,
 };
 use crate::test_support::{TestEntity, fresh_test_world, insert_ready_full_chunk};
 use glam::DVec3;

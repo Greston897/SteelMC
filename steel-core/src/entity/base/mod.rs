@@ -440,6 +440,8 @@ pub struct EntityBase {
     state: SyncMutex<EntityBaseState>,
     /// Shared vanilla save data outside the movement snapshot.
     save_data: SyncMutex<EntityBaseSaveData>,
+    /// Spawn provenance, absent for entities created before this metadata existed.
+    spawn_reason: SyncMutex<Option<super::EntitySpawnReason>>,
     /// Per-tick movement segments used by vanilla block-contact effects.
     movement_trace: SyncMutex<EntityMovementTrace>,
     /// Removal and tick bookkeeping.
@@ -531,6 +533,7 @@ impl EntityBase {
             world: SyncMutex::new(world),
             state: SyncMutex::new(state),
             save_data: SyncMutex::new(EntityBaseSaveData::new()),
+            spawn_reason: SyncMutex::new(None),
             movement_trace: SyncMutex::new(EntityMovementTrace::default()),
             lifecycle: SyncMutex::new(EntityLifecycleState::new()),
             relationships: SyncMutex::new(EntityRelationshipState::default()),
@@ -753,6 +756,17 @@ impl EntityBase {
     #[inline]
     pub fn fire_freeze_state(&self) -> EntityFireFreezeState {
         self.state.lock().fire_freeze
+    }
+
+    /// Returns the known spawn reason, or `None` for unmarked entities.
+    #[must_use]
+    pub fn spawn_reason(&self) -> Option<super::EntitySpawnReason> {
+        *self.spawn_reason.lock()
+    }
+
+    /// Records spawn provenance for persistence and natural-spawn limits.
+    pub fn set_spawn_reason(&self, reason: Option<super::EntitySpawnReason>) {
+        *self.spawn_reason.lock() = reason;
     }
 
     /// Returns a snapshot of shared vanilla save data.
