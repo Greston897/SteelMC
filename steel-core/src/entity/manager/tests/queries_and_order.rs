@@ -467,9 +467,18 @@ fn nearest_type_prefilter_preserves_results_and_matching_callback_order() {
         } else {
             &vanilla_entities::PIG
         };
-        let position = DVec3::new(1.0 + f64::from(i % 4) * 4.0, 64.0, 1.0 + f64::from(i / 4) * 4.0);
-        let entity = ManagerTestEntity::shared_with_type(i, Uuid::from_u128(i as u128 + 1), position, kind);
-        assert!(manager.add_live_entity(entity, EntityOwnership::ManagerOwned).is_ok());
+        let position = DVec3::new(
+            1.0 + f64::from(i % 4) * 4.0,
+            64.0,
+            1.0 + f64::from(i / 4) * 4.0,
+        );
+        let entity =
+            ManagerTestEntity::shared_with_type(i, Uuid::from_u128(i as u128 + 1), position, kind);
+        assert!(
+            manager
+                .add_live_entity(entity, EntityOwnership::ManagerOwned)
+                .is_ok()
+        );
     }
 
     for aabb in [
@@ -495,7 +504,10 @@ fn nearest_type_prefilter_preserves_results_and_matching_callback_order() {
             },
         );
         assert_eq!(actual_calls, expected_calls);
-        assert_eq!(actual.as_ref().map(|entity| entity.id()), expected.as_ref().map(|entity| entity.id()));
+        assert_eq!(
+            actual.as_ref().map(|entity| entity.id()),
+            expected.as_ref().map(|entity| entity.id())
+        );
     }
 }
 
