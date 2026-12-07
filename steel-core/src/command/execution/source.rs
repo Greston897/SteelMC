@@ -966,11 +966,17 @@ mod tests {
         let mut config = crate::config::MiscConfig::default();
         config.unknown_command_message = false;
         assert!(!unknown_command_message_enabled(&rcon, &config));
-        assert!(unknown_command_message_enabled(&CommandSender::Console, &config));
+        assert!(unknown_command_message_enabled(
+            &CommandSender::Console,
+            &config
+        ));
         config.unknown_console_command_message = false;
         config.unknown_command_message = true;
         assert!(unknown_command_message_enabled(&rcon, &config));
-        assert!(!unknown_command_message_enabled(&CommandSender::Console, &config));
+        assert!(!unknown_command_message_enabled(
+            &CommandSender::Console,
+            &config
+        ));
     }
 
     struct NamedTestEntity {
