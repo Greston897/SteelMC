@@ -189,10 +189,11 @@ fn build_page_component(
     children.push(TextComponent::plain("MSPT: ").color(Color::Gray));
     children.push(
         TextComponent::plain(format!(
-            "avg {:.2}ms | p50 {:.2}ms | p95 {:.2}ms | max {:.2}ms",
+            "recent ticks: avg {:.2}ms | p50 {:.2}ms | p95 {:.2}ms | since reset: avg {:.2}ms | max {:.2}ms",
             snapshot.avg_tick_ms,
             snapshot.median_tick_ms,
             snapshot.p95_tick_ms,
+            snapshot.overall_avg_tick_ms,
             snapshot.max_tick_ms
         ))
         .color(mspt_color),
@@ -207,6 +208,11 @@ fn build_page_component(
             if snapshot.enabled { "ON" } else { "OFF" },
         ))
         .color(Color::Gray),
+    );
+
+    children.push(
+        TextComponent::plain("Rows: avg, max, share and calls since reset; p95 over recent active samples. Background spans can overlap ticks.\n")
+            .color(Color::Gray),
     );
 
     // Process rows for the selected page
@@ -379,6 +385,30 @@ fn copy_report_button(clipboard_report: String, entry_count: usize) -> TextCompo
 #[cfg(test)]
 mod tests {
     use super::super::create_dispatcher;
+    use super::build_page_component;
+    use crate::server::mspt_profiler::{MsptProfiler, MsptSortBy};
+    use text_components::{TextComponent, content::Content};
+
+    fn flatten(component: &TextComponent, out: &mut String) {
+        if let Content::Text { text } = &component.content {
+            out.push_str(text);
+        }
+        for child in &component.children {
+            flatten(child, out);
+        }
+    }
+
+    #[test]
+    fn page_explains_sample_windows_and_background_spans() {
+        let profiler = MsptProfiler::new();
+        let snapshot = profiler.snapshot(MsptSortBy::Avg, 100);
+        let page = build_page_component(&snapshot, 1, 1, String::new());
+        let mut text = String::new();
+        flatten(&page, &mut text);
+        assert!(text.contains("recent ticks: avg"));
+        assert!(text.contains("since reset: avg"));
+        assert!(text.contains("Background spans can overlap ticks."));
+    }
 
     #[test]
     fn msptcheck_is_registered_and_executable() {
