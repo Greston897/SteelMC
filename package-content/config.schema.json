@@ -389,6 +389,25 @@
               "type": "boolean",
               "description": "Automatically tighten distant activation/chunk radii when many players are online",
               "default": true
+            },
+            "mob_spawn_cap_multiplier": {
+              "type": "number",
+              "description": "Multiplier on vanilla's per-chunk mob cap (1.0 = vanilla, 0.0 = no natural spawning)",
+              "minimum": 0.0,
+              "default": 1.0
+            },
+            "mob_spawn_range_chunks": {
+              "type": "integer",
+              "description": "Chunk ring around each player that may receive natural spawns (vanilla 8, 0 = vanilla)",
+              "minimum": 0,
+              "maximum": 32,
+              "default": 8
+            },
+            "mob_spawn_interval_ticks": {
+              "type": "integer",
+              "description": "Ticks between natural-spawn passes (vanilla 400, 0 = vanilla)",
+              "minimum": 0,
+              "default": 400
             }
           },
           "additionalProperties": false
@@ -432,6 +451,39 @@
             "url"
           ],
           "additionalProperties": false
+        },
+        "misc": {
+          "type": "object",
+          "description": "Bukkit/Paper-style miscellaneous behaviour toggles",
+          "additionalProperties": false,
+          "properties": {
+            "unknown_command_message": {
+              "type": "boolean",
+              "description": "Reply with the vanilla unknown-command error instead of staying quiet",
+              "default": true
+            },
+            "unknown_console_command_message": {
+              "type": "boolean",
+              "description": "Same, for commands typed on the server console",
+              "default": true
+            },
+            "shutdown_delay_ticks": {
+              "type": "integer",
+              "description": "Ticks to wait after a restart/shutdown request before leaving the tick loop",
+              "minimum": 0,
+              "default": 0
+            },
+            "shutdown_message": {
+              "type": "string",
+              "description": "Kick message used during a requested restart/shutdown",
+              "default": "Server is restarting"
+            },
+            "shutdown_broadcast": {
+              "type": "boolean",
+              "description": "Broadcast the restart/shutdown reason in chat",
+              "default": true
+            }
+          }
         }
       },
       "required": [
