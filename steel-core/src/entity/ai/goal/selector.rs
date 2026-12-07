@@ -2,7 +2,7 @@ use std::fmt;
 use std::iter;
 use std::ops::BitOr;
 
-use crate::entity::mob_tick_profiler::{MobTickPhase, phase_span};
+use crate::entity::mob_tick_profiler::{MobTickPhase, mob_tick_phases_enabled, phase_span};
 use crate::entity::{PathfinderMob, SharedEntity};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -296,11 +296,18 @@ impl GoalSelector {
 
         drop(cleanup_span);
         let select_span = phase_span(MobTickPhase::AiGoalsSelect);
+        let profile_can_use = mob_tick_phases_enabled();
         for index in 0..self.available_goals.len() {
             if !self.can_start_goal(index) {
                 continue;
             }
-            if !self.available_goals[index].can_use(mob) {
+            let can_use = if profile_can_use {
+                let _span = phase_span(MobTickPhase::AiGoalsCanUse);
+                self.available_goals[index].can_use(mob)
+            } else {
+                self.available_goals[index].can_use(mob)
+            };
+            if !can_use {
                 continue;
             }
 

@@ -37,6 +37,8 @@ pub(crate) enum MobTickPhase {
     AiGoalsCleanup,
     /// Select and start eligible goals.
     AiGoalsSelect,
+    /// Evaluate the start predicate of an eligible goal.
+    AiGoalsCanUse,
     /// Tick currently running goals.
     AiGoalsRunning,
     /// Path navigation tick plus `custom_server_ai_step`.
@@ -62,7 +64,7 @@ pub(crate) enum MobTickPhase {
 }
 
 impl MobTickPhase {
-    const ALL: [Self; 18] = [
+    const ALL: [Self; 19] = [
         Self::BaseTick,
         Self::EffectsEquipment,
         Self::Ai,
@@ -81,6 +83,7 @@ impl MobTickPhase {
         Self::AiGoalsCleanup,
         Self::AiGoalsSelect,
         Self::AiGoalsRunning,
+        Self::AiGoalsCanUse,
     ];
 
     const fn name(self) -> &'static str {
@@ -92,6 +95,7 @@ impl MobTickPhase {
             Self::AiGoals => "mob_tick.ai.goals",
             Self::AiGoalsCleanup => "mob_tick.ai.goals.cleanup",
             Self::AiGoalsSelect => "mob_tick.ai.goals.select",
+            Self::AiGoalsCanUse => "mob_tick.ai.goals.can_use",
             Self::AiGoalsRunning => "mob_tick.ai.goals.running",
             Self::AiNavigation => "mob_tick.ai.navigation",
             Self::AiControls => "mob_tick.ai.controls",
@@ -127,6 +131,7 @@ impl MobTickPhase {
             Self::AiGoalsCleanup => 15,
             Self::AiGoalsSelect => 16,
             Self::AiGoalsRunning => 17,
+            Self::AiGoalsCanUse => 18,
         }
     }
 }
@@ -157,6 +162,12 @@ impl Drop for MobTickPhases {
     fn drop(&mut self) {
         PHASES_ENABLED.with(|flag| flag.set(self.previous));
     }
+}
+
+/// Returns whether nested mob-tick phases are currently being recorded.
+#[inline]
+pub(crate) fn mob_tick_phases_enabled() -> bool {
+    PHASES_ENABLED.with(Cell::get)
 }
 
 /// Starts timing `phase`, or returns an inert guard when phase timing is off.

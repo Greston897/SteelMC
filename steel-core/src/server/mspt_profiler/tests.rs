@@ -890,6 +890,7 @@ fn mspt_probe_entity_crowd_collision_and_ai() {
     for phase in [
         "mob_tick.ai.goals.cleanup",
         "mob_tick.ai.goals.select",
+        "mob_tick.ai.goals.can_use",
         "mob_tick.ai.goals.running",
     ] {
         assert!(
