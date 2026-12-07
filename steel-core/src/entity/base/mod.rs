@@ -1497,7 +1497,7 @@ impl EntityBase {
         {
             let state = self.state.lock();
             if state.position == pos
-                && state.bounding_box == Self::make_bounding_box(pos, state.dimensions)
+                && state.bounding_box == EntityBaseState::make_bounding_box(pos, state.dimensions)
             {
                 return Ok(());
             }
