@@ -64,7 +64,8 @@ jobs:
               STEEL_MSPT_REPORT_DIR="$dir" "$RUNNER_TEMP/paired-bin/$version" \
                 server::mspt_profiler::tests::mspt_probe_entity_crowd_collision_and_ai \
                 --exact --nocapture --test-threads=1 > "$dir/test.log" 2>&1
-              cat "$dir/02_entity_crowd.txt" >> "$report"
+              grep -E '^SCENARIO|^tick_ms:|mob_tick.ai.goals.avoid.search|goal.can_use:.*AvoidEntityGoal|mob_tick.travel.move' \
+                "$dir/02_entity_crowd.txt" >> "$report"
             done
           done
           python3 .ci/report.py 'Paired avoidance crowd comparison (baseline 1f5ab61)' "$report"
