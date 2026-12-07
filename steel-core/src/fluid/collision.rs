@@ -164,19 +164,19 @@ mod tests {
         assert!(!is_fluid_excluded_block(block));
 
         let mut signs = RegistryTagOverlay::new();
-        signs.insert(BlockTag::SIGNS.clone(), vec![&block.key]);
+        signs.insert(BlockTag::SIGNS, vec![&block.key]);
         REGISTRY.blocks.install_tag_overlay(signs);
         assert!(is_fluid_excluded_block(block));
 
         let mut doors = RegistryTagOverlay::new();
-        doors.insert(BlockTag::SIGNS.clone(), Vec::new());
-        doors.insert(BlockTag::DOORS.clone(), vec![&block.key]);
+        doors.insert(BlockTag::SIGNS, Vec::new());
+        doors.insert(BlockTag::DOORS, vec![&block.key]);
         REGISTRY.blocks.install_tag_overlay(doors);
         assert!(is_fluid_excluded_block(block));
 
         let mut empty = RegistryTagOverlay::new();
-        empty.insert(BlockTag::SIGNS.clone(), Vec::new());
-        empty.insert(BlockTag::DOORS.clone(), Vec::new());
+        empty.insert(BlockTag::SIGNS, Vec::new());
+        empty.insert(BlockTag::DOORS, Vec::new());
         REGISTRY.blocks.install_tag_overlay(empty);
         assert!(!is_fluid_excluded_block(block));
         REGISTRY.blocks.clear_tag_overlay();
