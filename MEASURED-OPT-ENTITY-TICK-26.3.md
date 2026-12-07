@@ -199,17 +199,17 @@ suspicious.
     now `movement * (1 / length) * min(length, 8)`, which is the same expression
     with the second root removed.
 
-22. **The movement-collision broad phase uses the entry's cached box**
-    (`entity/manager/mod.rs`). `movement_collision_candidate_snapshot` passed
-    `entry_bounds: None`, so the spatial query returned every entity whose cell was
-    in range, and each of them then took its own base-state lock so the sweep could
-    test the live box — twice per move (once in the `retain`, once when pushing the
-    result). The query now passes the box, so the broad phase filters on the box the
-    entry already caches and keeps in step (`commit_move`,
-    `commit_bounding_box_change`). In the crowd the same few dozen neighbours are
-    locked by every moving entity every tick, so this is the single widest lock
-    reduction on the `travel.move` path. The accepted boxes are still read live, in
-    the same order, which is what a plugin selector that moves an entity observes.
+22. **Rejected: filtering movement-collision candidates by the cached box.**
+    `movement_collision_candidate_snapshot` took every candidate's base-state lock
+    to read a box the entry already caches, so passing
+    `entry_bounds: Some(aabb)` looked free. It is not: vanilla completes
+    `getEntities` — every selector callback included — before reading any box, and
+    `entity::manager::tests::spatial_queries::collision_snapshot_keeps_candidates_moved_into_bounds_by_an_earlier_callback`
+    pins exactly that. A predicate that runs for one candidate may move a
+    neighbour into the query region, and that neighbour has to be visited. Filtering
+    the broad phase on the pre-callback box drops it. Reverted; the double box read
+    stays, because it is the price of the ordering vanilla guarantees.
+
 23. **A move that resolves to the current position is a no-op**
     (`entity/base/mod.rs`). `try_set_position` always ran the callback: a manager
     `validate_move` read lock, then a manager `commit_move` write lock, then a
