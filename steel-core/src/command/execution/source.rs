@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, ptr, sync::Arc};
 
 use crate::{
     command::{
-        brigadier::CommandSyntaxError,
+        brigadier::{CommandSyntaxError, CommandSyntaxErrorKind},
         registration::{entity_selector_advanced_permission_expr, entity_selector_permission_expr},
         sender::CommandSender,
     },
@@ -593,6 +593,14 @@ impl ExecutionCommandSource for CommandSource {
 
     fn handle_error(&self, error: &CommandSyntaxError, forked: bool) {
         if forked || self.silent {
+            return;
+        }
+        // Bukkit `unknown-command-message`: a server configured to stay quiet on
+        // unknown commands simply does not answer them. The parse already failed,
+        // so nothing is executed either way.
+        if error.kind() == &CommandSyntaxErrorKind::UnknownCommand
+            && !self.server.config.misc.unknown_command_message
+        {
             return;
         }
         self.send_failure(error.message_component());

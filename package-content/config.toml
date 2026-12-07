@@ -72,6 +72,16 @@ active_chunk_tick_radius = 1
 distant_chunk_tick_interval = 0
 auto_scale_for_player_count = true
 
+# Natural-spawn tuning (Spigot `mob-spawn-range` / Paper spawn limits).
+# Multiplier on vanilla's per-chunk mob cap. 1.0 = vanilla (70 monsters per
+# 289-chunk player area), 0.5 = half, 0.0 = no natural spawning at all.
+mob_spawn_cap_multiplier = 1.0
+# Chunk ring around each player that may receive natural spawns.
+# Vanilla is 8; keep it at or below simulation_distance. 0 = vanilla.
+mob_spawn_range_chunks = 8
+# Ticks between natural-spawn passes. Vanilla is 400 (one pass per 20 s).
+mob_spawn_interval_ticks = 400
+
 # Optional worker counts for server thread pools. 0 or omitted uses each pool's automatic default.
 [server.threads]
 # CPU cores this server may use. 0 detects the real limit: the smaller of the
@@ -91,6 +101,21 @@ packet_workers = 0
 chunk_generation = 0
 # Worker threads for the Rayon chunk encoding pool.
 chunk_encoding = 0
+
+# Bukkit/Paper-style miscellaneous behaviour.
+[server.misc]
+# Reply with the vanilla "Unknown command" error instead of ignoring it.
+unknown_command_message = true
+# Same, for commands typed on the server console.
+unknown_console_command_message = true
+# Ticks to wait after a restart/shutdown request before leaving the tick loop.
+# 0 stops on the current tick; a small delay (e.g. 20) lets saves flush and
+# lets players read the reason.
+shutdown_delay_ticks = 0
+# Kick message used during a requested restart/shutdown.
+shutdown_message = "Server is restarting"
+# Broadcast the restart/shutdown reason in chat before the delay starts.
+shutdown_broadcast = true
 
 # Compression settings
 [server.compression]

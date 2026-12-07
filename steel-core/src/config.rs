@@ -126,6 +126,8 @@ pub struct RuntimeConfig {
     pub rcon: RconConfig,
     /// Smart proximity ticking, DAB, EAR, predictive wake-up, and high-player scaling.
     pub performance: PerformanceConfig,
+    /// Bukkit/Paper-style misc behaviour toggles.
+    pub misc: MiscConfig,
 }
 
 /// Smart proximity ticking and predictive wake-up configuration (`[server.performance]`).
@@ -165,6 +167,19 @@ pub struct PerformanceConfig {
     /// Automatically tighten distant activation/chunk radii when many players are online (e.g. 50-100)
     /// while preserving full responsiveness right next to every player and ahead of their movement.
     pub auto_scale_for_player_count: bool,
+    /// Multiplier applied to vanilla's per-chunk mob cap (`0.0` stops natural spawning,
+    /// `1.0` is vanilla, `2.0` doubles the cap).
+    ///
+    /// Vanilla allows 70 monsters per 289-chunk player area; a crowded server that
+    /// keeps the vanilla cap spends most of its tick in mob AI. This scales the cap
+    /// without touching any other spawning rule.
+    pub mob_spawn_cap_multiplier: f64,
+    /// Actor-style `mob-spawn-range`: shrink or grow the chunk ring a natural spawn
+    /// pass may place a mob in. Vanilla uses 8; keep `<= simulation_distance`.
+    pub mob_spawn_range_chunks: u8,
+    /// Interval (ticks) between natural-spawn passes. Vanilla runs one pass every
+    /// 400 ticks; raising it linearly reduces spawn-related tick cost.
+    pub mob_spawn_interval_ticks: u32,
 }
 
 impl Default for PerformanceConfig {
@@ -184,6 +199,9 @@ impl Default for PerformanceConfig {
             active_chunk_tick_radius: 1,
             distant_chunk_tick_interval: 0,
             auto_scale_for_player_count: true,
+            mob_spawn_cap_multiplier: 1.0,
+            mob_spawn_range_chunks: 8,
+            mob_spawn_interval_ticks: 400,
         }
     }
 }
@@ -207,6 +225,45 @@ impl PerformanceConfig {
             active_chunk_tick_radius: 1,
             distant_chunk_tick_interval: 0,
             auto_scale_for_player_count: true,
+            mob_spawn_cap_multiplier: 1.0,
+            mob_spawn_range_chunks: 8,
+            mob_spawn_interval_ticks: 400,
+        }
+    }
+}
+
+/// Bukkit/Paper-style miscellaneous behaviour toggles (`[server.misc]`).
+///
+/// Every field defaults to the vanilla behaviour, so an untouched config file
+/// behaves exactly like the reference server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MiscConfig {
+    /// Reply to an unknown command with the vanilla error instead of silently
+    /// ignoring it (Bukkit `spam-exclusions`-adjacent `unknown-command` message).
+    pub unknown_command_message: bool,
+    /// Show the Bukkit-style console line when an unknown *console* command is
+    /// typed, instead of only logging it.
+    pub unknown_console_command_message: bool,
+    /// Delay (server ticks) between a restart/shutdown being requested and the
+    /// process leaving the tick loop. `0` stops on the current tick.
+    ///
+    /// A non-zero delay lets in-flight saves flush and players see the reason.
+    pub shutdown_delay_ticks: u32,
+    /// Kick message shown to players during a requested restart/shutdown.
+    pub shutdown_message: String,
+    /// Broadcast the restart/shutdown reason in chat before the delay starts.
+    pub shutdown_broadcast: bool,
+}
+
+impl Default for MiscConfig {
+    fn default() -> Self {
+        Self {
+            unknown_command_message: true,
+            unknown_console_command_message: true,
+            shutdown_delay_ticks: 0,
+            shutdown_message: "Server is restarting".to_string(),
+            shutdown_broadcast: true,
         }
     }
 }
@@ -267,6 +324,7 @@ impl Default for RuntimeConfig {
             chunk_encoding_threads: None,
             rcon: RconConfig::default(),
             performance: PerformanceConfig::default(),
+            misc: MiscConfig::default(),
         }
     }
 }

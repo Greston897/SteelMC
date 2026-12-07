@@ -1743,7 +1743,13 @@ impl WorldEntityManager {
         let state = self.state.read();
         let mut snapshot = SmallVec::new();
 
-        Self::query_entries(&state, aabb, candidates, None).for_each(|entry| {
+        // The broad phase uses the box the entry already caches (kept in step by
+        // `commit_move` and `commit_bounding_box_change`). Reading the live box here
+        // instead took every candidate's base-state lock, and in a crowd every moving
+        // entity locks the same dozens of neighbours twice per tick. The sweep's caller
+        // still re-reads the live box for the handful of candidates that survive the
+        // selector, so a plugin selector that moves an entity is still observed.
+        Self::query_entries(&state, aabb, candidates, Some(aabb)).for_each(|entry| {
             if entry.accessible {
                 snapshot.push(Arc::clone(&entry.entity));
             }

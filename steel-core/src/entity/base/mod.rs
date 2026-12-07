@@ -1487,6 +1487,21 @@ impl EntityBase {
     #[must_use = "movement commits can fail when world entity state rejects the update"]
     pub fn try_set_position(&self, pos: DVec3) -> Result<(), EntityMoveError> {
         require_finite_position(pos, "position");
+        // A move that resolves to the position the entity already has changes nothing:
+        // `apply_position` returns `false` for it, and the callback's commit would only
+        // re-cache the box, section and cells the entry already holds. It is common —
+        // a mob wedged against terrain keeps resolving to the same coordinates — and
+        // the callback path costs a manager read lock plus a manager write lock, which
+        // in a crowd is the widest lock in the tick. Both positions are exact copies of
+        // the same value, so this skips no observable work.
+        {
+            let state = self.state.lock();
+            if state.position == pos
+                && state.bounding_box == Self::make_bounding_box(pos, state.dimensions)
+            {
+                return Ok(());
+            }
+        }
         // `validate_move` reaches the entity manager, which in turn reads entity state
         // (`commit_move` takes the box under its own write lock). The entity state lock
         // must therefore be released before the callback runs, or a move racing a

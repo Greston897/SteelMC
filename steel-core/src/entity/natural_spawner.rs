@@ -56,6 +56,24 @@ pub const fn mob_cap(category: MobCategory, players: usize) -> usize {
     max_instances_per_chunk(category) * players * 70 / 289
 }
 
+/// Applies the configured cap multiplier to the vanilla per-category cap.
+///
+/// `1.0` is exactly the vanilla result, so an untouched configuration behaves
+/// identically; `0.0` suppresses the category entirely.
+#[must_use]
+pub fn scaled_mob_cap(category: MobCategory, players: usize, multiplier: f64) -> usize {
+    let vanilla = mob_cap(category, players);
+    if !multiplier.is_finite() || multiplier <= 0.0 {
+        return 0;
+    }
+    if (multiplier - 1.0).abs() < f64::EPSILON {
+        return vanilla;
+    }
+    // `as` truncates toward zero, matching how vanilla a whole-number cap would
+    // read; a fractional multiplier therefore rounds the cap down.
+    (vanilla as f64 * multiplier) as usize
+}
+
 /// Counts live mobs of `category` in `world`, mirroring vanilla
 /// `NaturalSpawner.getFilteredEntities`'s per-category count.
 #[must_use]
@@ -69,7 +87,9 @@ pub fn count_category(world: &World, category: MobCategory) -> usize {
 ///
 /// Returns the number of mobs spawned.
 pub fn tick_natural_spawning(world: &Arc<World>, tick_count: usize) -> usize {
-    if !tick_count.is_multiple_of(SPAWN_INTERVAL) {
+    let performance = world.performance_config();
+    let spawn_interval = performance.mob_spawn_interval_ticks.max(1) as usize;
+    if !tick_count.is_multiple_of(spawn_interval) {
         return 0;
     }
     if world.difficulty() == Difficulty::Peaceful {
@@ -95,7 +115,7 @@ pub fn tick_natural_spawning(world: &Arc<World>, tick_count: usize) -> usize {
         if !category_spawning_enabled(world, category) {
             continue;
         }
-        let cap = mob_cap(category, players);
+        let cap = scaled_mob_cap(category, players, performance.mob_spawn_cap_multiplier);
         // Vanilla `spawnForChunk` keeps a running per-category counter
         // (`mobCategoryCounts`) and adds to it as mobs appear. Counting from the
         // entity list on every iteration was O(entities) per player per
@@ -248,6 +268,11 @@ fn try_spawn_category_in_random_chunk(world: &Arc<World>, category: MobCategory)
     }
 
     let pos = BlockPos::new(x, y, z);
+    // Spigot `mob-spawn-range`: the chunk has to sit within the configured ring
+    // around some player, not just anywhere in the entity-ticking set.
+    if !is_within_configured_spawn_range(world, chunk_pos) {
+        return 0;
+    }
     let spawn_point = world.level_data.read().data().spawn;
     let world_spawn = BlockPos::new(spawn_point.x, spawn_point.y, spawn_point.z);
     if !is_right_distance_for_spawn(world, chunk_pos, pos, world_spawn) {
@@ -265,6 +290,31 @@ fn try_spawn_category_in_random_chunk(world: &Arc<World>, category: MobCategory)
     }
 
     spawn_pack(world, candidate, pos, &mut random)
+}
+
+/// Returns whether `chunk` lies inside the configured mob-spawn ring of a player.
+///
+/// Vanilla hard-codes 8 chunks; the ring is a server setting because it directly
+/// scales both the spawn attempts and the number of ticking mobs. `0` means
+/// "use the vanilla constant", which keeps default behaviour byte-identical.
+#[must_use]
+fn is_within_configured_spawn_range(world: &Arc<World>, chunk: ChunkPos) -> bool {
+    let configured = world.performance_config().mob_spawn_range_chunks;
+    let range = i32::from(if configured == 0 {
+        SPAWN_DISTANCE_CHUNK as u8
+    } else {
+        configured
+    });
+    let range_squared = i64::from(range) * i64::from(range);
+    let mut within = false;
+    world.players.iter_players(|_uuid, player| {
+        let player_chunk = ChunkPos::from_entity_pos(player.position());
+        let dx = i64::from(chunk.x() - player_chunk.x());
+        let dz = i64::from(chunk.z() - player_chunk.z());
+        within = dx * dx + dz * dz <= range_squared;
+        !within
+    });
+    within
 }
 
 /// Vanilla `NaturalSpawner.isRightDistanceToPlayerAndSpawnPoint`.
