@@ -19,6 +19,7 @@ use steel_utils::{BlockPos, ChunkPos, WorldAabb, types::Difficulty};
 use steel_worldgen::biomes::obfuscate_biome_seed;
 
 use crate::chunk::heightmap::HeightmapType;
+use crate::entity::Entity as _;
 use crate::entity::spawn::{EntitySpawnPlacement, EntitySpawnReason, EntitySpawnRequest};
 use crate::entity::spawn_entity;
 use crate::entity::spawn_placements::SpawnPlacements;
