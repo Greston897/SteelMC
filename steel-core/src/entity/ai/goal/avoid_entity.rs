@@ -86,7 +86,10 @@ impl Goal for AvoidEntityGoal {
         let to_avoid = {
             let _span = phase_span(MobTickPhase::AiAvoidSearch);
             world.nearest_entity_in_aabb_matching(&search_box, mob.position(), |entity| {
-                if self.type_filter.is_some_and(|filter| !filter(entity.entity_type())) {
+                if self
+                    .type_filter
+                    .is_some_and(|filter| !filter(entity.entity_type()))
+                {
                     return false;
                 }
                 entity.as_living_entity().is_some_and(|living| {

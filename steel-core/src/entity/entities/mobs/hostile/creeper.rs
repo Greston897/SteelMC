@@ -124,9 +124,7 @@ impl CreeperEntity {
                     FELINE_AVOID_DISTANCE,
                     FELINE_AVOID_WALK_SPEED,
                     FELINE_AVOID_SPRINT_SPEED,
-                    |kind| {
-                        kind == &vanilla_entities::CAT || kind == &vanilla_entities::OCELOT
-                    },
+                    |kind| kind == &vanilla_entities::CAT || kind == &vanilla_entities::OCELOT,
                 ),
             );
             goal_selector.add_goal(4, MeleeAttackGoal::new(APPROACH_SPEED_MODIFIER, false));
