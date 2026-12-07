@@ -1,4 +1,5 @@
 use std::fmt;
+use std::iter;
 use std::ops::BitOr;
 
 use crate::entity::mob_tick_profiler::{MobTickPhase, phase_span};
@@ -71,9 +72,16 @@ impl GoalControls {
     }
 
     pub fn iter(self) -> impl Iterator<Item = GoalControl> {
-        GoalControl::ALL
-            .into_iter()
-            .filter(move |control| self.contains(*control))
+        // Visit only set flags, retaining the established MOVE/LOOK/JUMP/TARGET order.
+        let mut remaining = self.0 & 0b1111;
+        iter::from_fn(move || {
+            if remaining == 0 {
+                return None;
+            }
+            let index = remaining.trailing_zeros() as usize;
+            remaining &= remaining - 1;
+            Some(GoalControl::ALL[index])
+        })
     }
 }
 
@@ -456,6 +464,18 @@ mod tests {
     use crate::entity::{
         Entity, EntityBase, LivingEntity, LivingEntityBase, Mob, MobBase, PathfinderMob,
     };
+
+    #[test]
+    fn control_iterator_visits_known_flags_in_order_for_every_bit_pattern() {
+        for bits in u8::MIN..=u8::MAX {
+            let controls = GoalControls::from_bits_for_test(bits);
+            let expected: Vec<_> = GoalControl::ALL
+                .into_iter()
+                .filter(|control| controls.contains(*control))
+                .collect();
+            assert_eq!(controls.iter().collect::<Vec<_>>(), expected);
+        }
+    }
 
     struct TestPathfinderMob {
         base: EntityBase,
