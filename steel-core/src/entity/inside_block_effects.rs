@@ -5,6 +5,12 @@ use crate::entity::Entity;
 /// Callback queued around an inside-block effect.
 pub type InsideBlockEffectCallback = Box<dyn Fn(&dyn Entity) + Send + Sync + 'static>;
 
+// Built-in effects need no heap-allocated closure; custom callbacks remain boxed.
+enum QueuedEffect {
+    BuiltIn(InsideBlockEffectType),
+    Callback(InsideBlockEffectCallback),
+}
+
 const NO_STEP: i32 = -1;
 const EFFECT_TYPE_COUNT: usize = 5;
 const APPLY_ORDER: [InsideBlockEffectType; EFFECT_TYPE_COUNT] = [
@@ -51,7 +57,7 @@ pub struct InsideBlockEffectCollector {
     effects_in_step: [bool; EFFECT_TYPE_COUNT],
     before_effects_in_step: [Vec<InsideBlockEffectCallback>; EFFECT_TYPE_COUNT],
     after_effects_in_step: [Vec<InsideBlockEffectCallback>; EFFECT_TYPE_COUNT],
-    final_effects: Vec<InsideBlockEffectCallback>,
+    final_effects: Vec<QueuedEffect>,
     last_step: i32,
     has_any: bool,
     has_in_step: bool,
@@ -133,7 +139,10 @@ impl InsideBlockEffectCollector {
             if !entity.is_alive() {
                 break;
             }
-            effect(entity);
+            match effect {
+                QueuedEffect::BuiltIn(effect_type) => entity.apply_inside_block_effect(effect_type),
+                QueuedEffect::Callback(callback) => callback(entity),
+            }
         }
 
         self.last_step = NO_STEP;
@@ -144,16 +153,20 @@ impl InsideBlockEffectCollector {
         self.has_in_step = false;
         for effect_type in APPLY_ORDER {
             let index = effect_type.index();
-            self.final_effects
-                .append(&mut self.before_effects_in_step[index]);
+            self.final_effects.extend(
+                self.before_effects_in_step[index]
+                    .drain(..)
+                    .map(QueuedEffect::Callback),
+            );
             if self.effects_in_step[index] {
                 self.effects_in_step[index] = false;
-                self.final_effects.push(Box::new(move |entity| {
-                    entity.apply_inside_block_effect(effect_type);
-                }));
+                self.final_effects.push(QueuedEffect::BuiltIn(effect_type));
             }
-            self.final_effects
-                .append(&mut self.after_effects_in_step[index]);
+            self.final_effects.extend(
+                self.after_effects_in_step[index]
+                    .drain(..)
+                    .map(QueuedEffect::Callback),
+            );
         }
     }
 }
@@ -269,6 +282,22 @@ mod tests {
         collector.apply_and_clear(entity.as_ref());
 
         assert_eq!(*entity.calls.lock(), vec!["before", "fire_ignite", "after"]);
+    }
+
+    #[test]
+    fn collector_deduplicates_each_effect_per_step_and_can_be_reused() {
+        let entity = EffectTestEntity::new();
+        let mut collector = InsideBlockEffectCollector::new();
+        collector.advance_step(0);
+        collector.apply(InsideBlockEffectType::Freeze);
+        collector.apply(InsideBlockEffectType::Freeze);
+        collector.advance_step(1);
+        collector.apply(InsideBlockEffectType::Freeze);
+        collector.apply_and_clear(entity.as_ref());
+        collector.advance_step(0);
+        collector.apply(InsideBlockEffectType::Extinguish);
+        collector.apply_and_clear(entity.as_ref());
+        assert_eq!(*entity.calls.lock(), vec!["freeze", "freeze", "extinguish"]);
     }
 
     #[test]
