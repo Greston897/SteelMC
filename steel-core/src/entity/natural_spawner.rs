@@ -33,6 +33,7 @@ use crate::worldgen::generators::vanilla::fuzzed_biome_at_block;
 pub const SPAWN_INTERVAL: usize = 400;
 
 /// Vanilla `NaturalSpawner.SPAWN_DISTANCE_CHUNK`: the spawn ring around a player.
+#[cfg(test)]
 pub const SPAWN_DISTANCE_CHUNK: i32 = 8;
 
 /// Vanilla `MobCategory.getMaxInstancesPerChunk()` for the spawnable-block cap.
@@ -298,20 +299,14 @@ fn try_spawn_category_in_random_chunk(world: &Arc<World>, category: MobCategory)
     spawn_pack(world, candidate, pos, &mut random)
 }
 
-/// Returns whether `chunk` lies inside the configured mob-spawn ring of a player.
-///
-/// Vanilla hard-codes 8 chunks; the ring is a server setting because it directly
-/// scales both the spawn attempts and the number of ticking mobs. `0` means
-/// "use the vanilla constant", which keeps default behaviour byte-identical.
+/// Returns whether `chunk` passes the optional player-distance filter.
 #[must_use]
 fn is_within_configured_spawn_range(world: &Arc<World>, chunk: ChunkPos) -> bool {
     let configured = world.performance_config().mob_spawn_range_chunks;
-    // `0` is the "unset" sentinel and keeps the vanilla ring.
-    let range = if configured == 0 {
-        SPAWN_DISTANCE_CHUNK
-    } else {
-        i32::from(configured)
-    };
+    if configured == 0 {
+        return true;
+    }
+    let range = i32::from(configured);
     let range_squared = i64::from(range) * i64::from(range);
     let mut within = false;
     world.players.iter_players(|_uuid, player| {

@@ -77,8 +77,9 @@ auto_scale_for_player_count = true
 # 289-chunk player area), 0.5 = half, 0.0 = no natural spawning at all.
 mob_spawn_cap_multiplier = 1.0
 # Chunk ring around each player that may receive natural spawns.
-# Vanilla is 8; keep it at or below simulation_distance. 0 = vanilla.
-mob_spawn_range_chunks = 8
+# 0 disables the additional filter (default); nonzero values use a circular
+# chunk distance. Keep it at or below simulation_distance.
+mob_spawn_range_chunks = 0
 # Ticks between natural-spawn passes. Vanilla is 400 (one pass per 20 s).
 mob_spawn_interval_ticks = 400
 
@@ -106,15 +107,10 @@ chunk_encoding = 0
 [server.misc]
 # Reply with the vanilla "Unknown command" error instead of ignoring it.
 unknown_command_message = true
-# Same, for commands typed on the server console.
+# Reserved settings below are not implemented and currently have no effect.
 unknown_console_command_message = true
-# Ticks to wait after a restart/shutdown request before leaving the tick loop.
-# 0 stops on the current tick; a small delay (e.g. 20) lets saves flush and
-# lets players read the reason.
 shutdown_delay_ticks = 0
-# Kick message used during a requested restart/shutdown.
 shutdown_message = "Server is restarting"
-# Broadcast the restart/shutdown reason in chat before the delay starts.
 shutdown_broadcast = true
 
 # Compression settings

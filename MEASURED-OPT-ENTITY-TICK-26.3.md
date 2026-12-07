@@ -1,8 +1,7 @@
 # Measured: allocation-free entity movement, single-lock tick snapshots, leash fast path
 
 Branch: `arena/8f77759f-steelmc`, based on `a2310e2`.
-The last production change is `ea7e26a`; the commits after it only touch this
-document. The numbers below describe the code that is on the branch now.
+Historical measurements below refer to the named commits, not necessarily the current tree. See `OPTIMIZATION-STATUS-RU.md` for current status and limitations.
 
 This file separates **measurements** (numbers from named CI runs), **what the
 numbers ruled out** (probes that closed a theory), **hypotheses** (what the
@@ -51,14 +50,13 @@ Two of those runs cleanly bracket the comparison that matters:
 | `55b6c5a` (before the per-thread goal cache) | 2.021 | 0.4429 | 0.3352 |
 | `c2229d3` (with the per-thread goal cache) | 1.496 | 0.3277 | 0.2610 |
 
-Both spans moved in that pair, which is the measurement the cache change is
-claimed on.
+Both spans moved in that pair, but the run-to-run variation means this pair alone does not establish a cache improvement.
 
 The run on `07f340e` is outside that band on the high side (crowd 2.700,
 `ai.goals` 0.6617, `travel.move` 0.4843) even though it contains the changes in
 items 18–21. That is the same ±40 % runner variance that made single-run claims
 worthless earlier in this document, so items 18–21 are **not** claimed as measured
-wins yet; the pair above is still the only defensible before/after on the branch.
+wins yet; the pair above is also insufficient to establish a causal improvement.
 The `07f340e` run is useful for one thing: the shape of the phase split did not
 change (`ai.goals` 24.5 %, `travel` 21.4 %, `travel.move` 17.9 %, `block_effects`
 8.6 %, `push` 6.3 %), which is what says the profile is still measuring the same
@@ -208,7 +206,7 @@ suspicious.
     pins exactly that. A predicate that runs for one candidate may move a
     neighbour into the query region, and that neighbour has to be visited. Filtering
     the broad phase on the pre-callback box drops it. Reverted; the double box read
-    stays, because it is the price of the ordering vanilla guarantees.
+    is avoided by the separate selector and box-reading phases described in item 19.
 
 23. **A move that resolves to the current position is a no-op**
     (`entity/base/mod.rs`). `try_set_position` always ran the callback: a manager
@@ -227,18 +225,17 @@ default to the vanilla behavior, so an untouched config file is unchanged.
 | key | section | effect |
 |---|---|---|
 | `mob_spawn_cap_multiplier` | `[server.performance]` | scales vanilla's per-chunk mob cap (`1.0` vanilla, `0.5` half, `0.0` off) |
-| `mob_spawn_range_chunks` | `[server.performance]` | chunk ring around each player that may receive natural spawns (`0` = vanilla 8) |
+| `mob_spawn_range_chunks` | `[server.performance]` | chunk ring around each player that may receive natural spawns (`0` = no extra filter) |
 | `mob_spawn_interval_ticks` | `[server.performance]` | ticks between natural-spawn passes (`0` = vanilla 400) |
 | `unknown_command_message` | `[server.misc]` | answer unknown commands with the vanilla error, or stay quiet |
-| `unknown_console_command_message` | `[server.misc]` | same, for the server console |
-| `shutdown_delay_ticks` | `[server.misc]` | grace ticks between a restart request and leaving the tick loop |
-| `shutdown_message` / `shutdown_broadcast` | `[server.misc]` | the kick text and whether the reason is broadcast |
+| `unknown_console_command_message` | `[server.misc]` | reserved; no effect |
+| `shutdown_delay_ticks` | `[server.misc]` | reserved; no effect |
+| `shutdown_message` / `shutdown_broadcast` | `[server.misc]` | reserved; no effect |
 
 Leaf's equivalent knob (`EntityGoal.chanceTarget` and friends) throttles goal
 `canUse` bodies by a per-mob counter. It is not ported: it changes when goals
 start, which is a behavioral difference from vanilla, and the user's parity rule
-covers goal selection. The spawn-cap knobs reach the same tick-time reduction
-without touching any AI decision.
+covers goal selection. Spawn limits may reduce future mob counts, but their impact on tick time has not been measured.
 
 ## 3. What the numbers ruled out
 
@@ -278,10 +275,7 @@ These were measured, not guessed, and are recorded so they are not retried.
 
 ## 5. Test outcomes
 
-The production changes are `3c68c26`, `ca9955e` and `07f340e` (items 18–21); the
-three commits after them only edit this file. On `d81f654` — the current head, and
-therefore the tree that contains every change described here — **all nine
-workflows are green**:
+On historical commit `d81f654`, **all nine workflows were green**:
 
 `Build Report`, `Flint Tests`, `Full Conformance`, `Lint`, `Live Server Smoke`,
 `MSPT Profiler Stress & Top-100`, `Release Steel x86_64`, `Test`, `Vanilla Evidence`

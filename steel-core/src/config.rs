@@ -175,8 +175,8 @@ pub struct PerformanceConfig {
     /// keeps the vanilla cap spends most of its tick in mob AI. This scales the cap
     /// without touching any other spawning rule.
     pub mob_spawn_cap_multiplier: f64,
-    /// Actor-style `mob-spawn-range`: shrink or grow the chunk ring a natural spawn
-    /// pass may place a mob in. Vanilla uses 8; keep `<= simulation_distance`.
+    /// Optional maximum distance in chunks from a player for natural spawning.
+    /// Zero disables this additional filter and preserves the previous behavior.
     pub mob_spawn_range_chunks: u8,
     /// Interval (ticks) between natural-spawn passes. Vanilla runs one pass every
     /// 400 ticks; raising it linearly reduces spawn-related tick cost.
@@ -201,7 +201,7 @@ impl Default for PerformanceConfig {
             distant_chunk_tick_interval: 0,
             auto_scale_for_player_count: true,
             mob_spawn_cap_multiplier: 1.0,
-            mob_spawn_range_chunks: 8,
+            mob_spawn_range_chunks: 0,
             mob_spawn_interval_ticks: 400,
         }
     }
@@ -227,7 +227,7 @@ impl PerformanceConfig {
             distant_chunk_tick_interval: 0,
             auto_scale_for_player_count: true,
             mob_spawn_cap_multiplier: 1.0,
-            mob_spawn_range_chunks: 8,
+            mob_spawn_range_chunks: 0,
             mob_spawn_interval_ticks: 400,
         }
     }
@@ -235,25 +235,21 @@ impl PerformanceConfig {
 
 /// Bukkit/Paper-style miscellaneous behavior toggles (`[server.misc]`).
 ///
-/// Every field defaults to the vanilla behavior, so an untouched config file
-/// behaves exactly like the reference server.
+/// Only `unknown_command_message` is currently implemented. The remaining fields
+/// are reserved and do not affect server behavior yet.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MiscConfig {
     /// Reply to an unknown command with the vanilla error instead of silently
     /// ignoring it (Bukkit `spam-exclusions`-adjacent `unknown-command` message).
     pub unknown_command_message: bool,
-    /// Show the Bukkit-style console line when an unknown *console* command is
-    /// typed, instead of only logging it.
+    /// Reserved; currently has no effect.
     pub unknown_console_command_message: bool,
-    /// Delay (server ticks) between a restart/shutdown being requested and the
-    /// process leaving the tick loop. `0` stops on the current tick.
-    ///
-    /// A non-zero delay lets in-flight saves flush and players see the reason.
+    /// Reserved; currently has no effect.
     pub shutdown_delay_ticks: u32,
-    /// Kick message shown to players during a requested restart/shutdown.
+    /// Reserved; currently has no effect.
     pub shutdown_message: String,
-    /// Broadcast the restart/shutdown reason in chat before the delay starts.
+    /// Reserved; currently has no effect.
     pub shutdown_broadcast: bool,
 }
 

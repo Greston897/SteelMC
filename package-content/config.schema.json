@@ -398,10 +398,10 @@
             },
             "mob_spawn_range_chunks": {
               "type": "integer",
-              "description": "Chunk ring around each player that may receive natural spawns (vanilla 8, 0 = vanilla)",
+              "description": "Maximum circular chunk distance from a player for natural spawns (0 disables this additional filter)",
               "minimum": 0,
-              "maximum": 32,
-              "default": 8
+              "maximum": 255,
+              "default": 0
             },
             "mob_spawn_interval_ticks": {
               "type": "integer",
@@ -464,23 +464,23 @@
             },
             "unknown_console_command_message": {
               "type": "boolean",
-              "description": "Same, for commands typed on the server console",
+              "description": "Reserved; currently has no effect",
               "default": true
             },
             "shutdown_delay_ticks": {
               "type": "integer",
-              "description": "Ticks to wait after a restart/shutdown request before leaving the tick loop",
+              "description": "Reserved; currently has no effect",
               "minimum": 0,
               "default": 0
             },
             "shutdown_message": {
               "type": "string",
-              "description": "Kick message used during a requested restart/shutdown",
+              "description": "Reserved; currently has no effect",
               "default": "Server is restarting"
             },
             "shutdown_broadcast": {
               "type": "boolean",
-              "description": "Broadcast the restart/shutdown reason in chat",
+              "description": "Reserved; currently has no effect",
               "default": true
             }
           }
