@@ -652,7 +652,10 @@ mod tests {
         insert_ready_full_chunk(world, ChunkPos::new(0, 0));
         let mut config = world.performance_config();
         config.natural_animal_type_limit_per_chunk = 2;
+        config.natural_monster_type_limit_per_chunk = 1;
         world.set_performance_config(config);
+        world.set_difficulty(Difficulty::Normal);
+        insert_ready_full_chunk(world, ChunkPos::new(1, 0));
         let request = |entity_type, reason| EntitySpawnRequest {
             entity_type,
             placement: EntitySpawnPlacement::Block {
@@ -703,6 +706,27 @@ mod tests {
             )
             .is_ok()
         );
+        assert!(
+            spawn_entity(
+                world,
+                request(&vanilla_entities::ZOMBIE, EntitySpawnReason::Natural)
+            )
+            .is_ok()
+        );
+        assert!(matches!(
+            spawn_entity(
+                world,
+                request(&vanilla_entities::ZOMBIE, EntitySpawnReason::Natural)
+            ),
+            Err(EntitySpawnError::NaturalChunkLimit)
+        ));
+        let mut other_chunk = request(&vanilla_entities::ZOMBIE, EntitySpawnReason::Natural);
+        other_chunk.placement = EntitySpawnPlacement::Block {
+            pos: BlockPos::new(17, 65, 1),
+            try_move_down: false,
+            moved_up: false,
+        };
+        assert!(spawn_entity(world, other_chunk).is_ok());
         config.natural_animal_type_limit_per_chunk = 0;
         world.set_performance_config(config);
         assert!(
