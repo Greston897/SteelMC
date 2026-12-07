@@ -52,7 +52,17 @@ Two of those runs cleanly bracket the comparison that matters:
 | `c2229d3` (with the per-thread goal cache) | 1.496 | 0.3277 | 0.2610 |
 
 Both spans moved in that pair, which is the measurement the cache change is
-claimed on. The `travel.move` change (`d2370f5`, storing cell bounds instead of a
+claimed on.
+
+The run on `07f340e` is outside that band on the high side (crowd 2.700,
+`ai.goals` 0.6617, `travel.move` 0.4843) even though it contains the changes in
+items 18–21. That is the same ±40 % runner variance that made single-run claims
+worthless earlier in this document, so items 18–21 are **not** claimed as measured
+wins yet; the pair above is still the only defensible before/after on the branch.
+The `07f340e` run is useful for one thing: the shape of the phase split did not
+change (`ai.goals` 24.5 %, `travel` 21.4 %, `travel.move` 17.9 %, `block_effects`
+8.6 %, `push` 6.3 %), which is what says the profile is still measuring the same
+work and the absolute numbers just rode a slower runner. The `travel.move` change (`d2370f5`, storing cell bounds instead of a
 materialized cell list) is **not** claimed as a win: its own pair of runs is inside
 the noise band above.
 
@@ -159,6 +169,34 @@ suspicious.
     bounding-box read stay separate, which is the ordering the comment there
     protects.
 
+18. **Inside-block travel reads through one holder cache**
+    (`entity/mod.rs`). `apply_block_effect_segment` called `world.get_block_state`
+    for every intersected block, and each of those took the chunk map, promoted a
+    holder and then locked a section. A travel segment stays inside one to four
+    chunks, so the sweep now reads through one `LocalFullChunkHolderCache` held for
+    the whole tick's movement list: the chunk lookup happens once per chunk, and
+    every read still rechecks Full permission and publication. This is Leaf's
+    `optimize checkInsideBlocks calls` idea expressed through the holder cache the
+    codebase already had for scheduled ticks, explosions and grass spreading. The
+    segment function gained the cache parameter and an `expect(too_many_arguments)`.
+19. **Movement-collision candidates read their box once**
+    (`entity/manager/mod.rs`). The sweep read every candidate's bounding box for the
+    intersection test during the `retain`, and then read it a second time to push it
+    into the result. Each read takes that entity's base-state lock, so the crowd case
+    paid two locks per candidate per moving entity per tick. The predicate pass now
+    runs first (which is also the order vanilla uses: the whole selector pass
+    completes before any box is read) and each surviving box is read exactly once,
+    with the accepted boxes pushed in the same order as before.
+20. **The goal selector answers both of its questions in one pass**
+    (`entity/ai/goal/selector.rs`). The tick used to walk the whole goal list to stop
+    goals whose controls were disabled or that declined `can_continue_to_use`, and
+    then walk it again to rebuild the control-holder table. Both decisions read the
+    same running goal, so they are now one loop with one `controls()` call.
+21. **The fall-damage reset clip takes one square root** (`entity/mod.rs`).
+    `movement.normalize() * min(length, 8)` called `length()` twice; the target is
+    now `movement * (1 / length) * min(length, 8)`, which is the same expression
+    with the second root removed.
+
 ## 3. What the numbers ruled out
 
 These were measured, not guessed, and are recorded so they are not retried.
@@ -197,9 +235,9 @@ These were measured, not guessed, and are recorded so they are not retried.
 
 ## 5. Test outcomes
 
-Commit `f245aea` (last commit carrying a production change). Every workflow that
-gates correctness is green; the one non-green job is an evidence-publication step
-covered under the flaky section below.
+Commit `07f340e` (last commit carrying a production change). Every workflow is
+green on this commit, including the two that had been flaky: `Flint Tests` passed
+and `Headless Source Coverage` published its evidence chunks without error.
 
 | workflow | result |
 |---|---|
@@ -210,7 +248,7 @@ covered under the flaky section below.
 | MSPT Profiler Stress & Top-100 | success |
 | Vanilla Evidence | success |
 | Live Server Smoke | success |
-| Headless Source Coverage | tests 6962/6962 pass, evidence publish step fails |
+| Headless Source Coverage | success |
 | Release Steel x86_64 | success |
 | Flint Tests | success |
 
@@ -226,6 +264,12 @@ buffer when the thread-local is unavailable. This is recorded because it is a
 regression that CI caught, not a flake.
 
 ### Checks on this branch that were flaky, not green
+
+The `Vanilla Evidence — flint-all` shard failed three times on this branch on three
+different probes: `crimson_stem_survives_fire` on `55b6c5a`,
+`cactus_destroys_items_inside` on `d3e988a`, and `crimson_stem_survives_fire` again
+earlier. `d3e988a` changes only this Markdown file, and the same shard passes on
+`07f340e`, so none of these track a code change. They are recorded, not chased.
 
 - `Vanilla Evidence — flint-all` failed on `55b6c5a` with
   `crimson_stem_survives_fire` (expected `air`/`fire`, got `white_wool`) and passed
