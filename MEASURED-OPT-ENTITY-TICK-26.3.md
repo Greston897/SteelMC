@@ -62,9 +62,11 @@ wins yet; the pair above is still the only defensible before/after on the branch
 The `07f340e` run is useful for one thing: the shape of the phase split did not
 change (`ai.goals` 24.5 %, `travel` 21.4 %, `travel.move` 17.9 %, `block_effects`
 8.6 %, `push` 6.3 %), which is what says the profile is still measuring the same
-work and the absolute numbers just rode a slower runner. The `travel.move` change (`d2370f5`, storing cell bounds instead of a
-materialized cell list) is **not** claimed as a win: its own pair of runs is inside
-the noise band above.
+work and the absolute numbers just rode a slower runner.
+
+The `travel.move` change (`d2370f5`, storing cell bounds instead of a materialized
+cell list) is **not** claimed as a win either: its own pair of runs is inside the
+noise band above.
 
 ### 1.3 100-player rows that moved
 
