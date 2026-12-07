@@ -25,6 +25,7 @@ use steel_registry::vanilla_custom_stats;
 use steel_registry::vanilla_game_rules::COMMAND_BLOCK_OUTPUT;
 use steel_utils::threading::{pool_sizes_for_available, resolve_pool_threads};
 use steel_utils::translations;
+use text_components::TextComponent;
 use tokio::sync::oneshot::Sender;
 
 impl Server {
@@ -112,7 +113,11 @@ impl Server {
             // Claim the removal first so a later tick cannot run the ordinary disconnect
             // path for the same player and award the leave-game stat twice.
             let _ = self.reserve_player_disconnect(player);
-            player.disconnect(translations::MULTIPLAYER_DISCONNECT_SERVER_SHUTDOWN.msg());
+            if self.config.misc.shutdown_message.is_empty() {
+                player.disconnect(translations::MULTIPLAYER_DISCONNECT_SERVER_SHUTDOWN.msg());
+            } else {
+                player.disconnect(TextComponent::plain(self.config.misc.shutdown_message.as_str()));
+            }
             assert_eq!(
                 player.remove_all_menus(),
                 MenuRemovalStatus::Complete,

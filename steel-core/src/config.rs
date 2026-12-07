@@ -235,8 +235,8 @@ impl PerformanceConfig {
 
 /// Bukkit/Paper-style miscellaneous behavior toggles (`[server.misc]`).
 ///
-/// Unknown-command settings are active. Shutdown settings are reserved and
-/// do not affect server behavior yet.
+/// Unknown-command and shutdown-message settings are active. Shutdown delay
+/// and broadcast settings are reserved and do not affect server behavior yet.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MiscConfig {
@@ -247,7 +247,7 @@ pub struct MiscConfig {
     pub unknown_console_command_message: bool,
     /// Reserved; currently has no effect.
     pub shutdown_delay_ticks: u32,
-    /// Reserved; currently has no effect.
+    /// Custom shutdown disconnect message; an empty string uses the vanilla message.
     pub shutdown_message: String,
     /// Reserved; currently has no effect.
     pub shutdown_broadcast: bool,
@@ -259,7 +259,7 @@ impl Default for MiscConfig {
             unknown_command_message: true,
             unknown_console_command_message: true,
             shutdown_delay_ticks: 0,
-            shutdown_message: "Server is restarting".to_string(),
+            shutdown_message: String::new(),
             shutdown_broadcast: true,
         }
     }

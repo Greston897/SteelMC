@@ -475,8 +475,8 @@
             },
             "shutdown_message": {
               "type": "string",
-              "description": "Reserved; currently has no effect",
-              "default": "Server is restarting"
+              "description": "Disconnect message during shutdown; empty uses the translated default",
+              "default": ""
             },
             "shutdown_broadcast": {
               "type": "boolean",

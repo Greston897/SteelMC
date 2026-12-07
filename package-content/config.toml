@@ -109,9 +109,10 @@ chunk_encoding = 0
 unknown_command_message = true
 # Reply to unknown commands entered at the console.
 unknown_console_command_message = true
-# Reserved shutdown settings are not implemented and currently have no effect.
+# Reserved: the shutdown delay and broadcast settings have no effect yet.
 shutdown_delay_ticks = 0
-shutdown_message = "Server is restarting"
+# Empty uses the default translated shutdown message.
+shutdown_message = ""
 shutdown_broadcast = true
 
 # Compression settings

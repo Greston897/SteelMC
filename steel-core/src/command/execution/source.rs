@@ -916,7 +916,7 @@ impl CommandExecutionContext<CommandSource> {
     }
 }
 
-fn unknown_command_message_enabled(sender: &CommandSender, config: &MiscConfig) -> bool {
+const fn unknown_command_message_enabled(sender: &CommandSender, config: &MiscConfig) -> bool {
     if matches!(sender, CommandSender::Console) {
         config.unknown_console_command_message
     } else {
@@ -946,8 +946,10 @@ mod tests {
     use steel_registry::{entity_type::EntityTypeRef, vanilla_entities};
     use steel_utils::Identifier;
     use text_components::TextComponent;
+    use tokio::sync::mpsc::unbounded_channel;
 
-    use crate::command::sender::CommandSender;
+    use crate::command::sender::{CommandSender, RconOutput};
+    use crate::config::MiscConfig;
     use crate::entity::{Entity, EntityBase};
     use crate::permission::{
         PermissionContext, PermissionEntry, PermissionExpr, PermissionKey, PermissionSet,
@@ -961,10 +963,12 @@ mod tests {
 
     #[test]
     fn unknown_command_messages_have_independent_console_and_rcon_settings() {
-        let (sender, _receiver) = tokio::sync::mpsc::unbounded_channel();
-        let rcon = CommandSender::Rcon(crate::command::sender::RconOutput::new(sender));
-        let mut config = crate::config::MiscConfig::default();
-        config.unknown_command_message = false;
+        let (sender, _receiver) = unbounded_channel();
+        let rcon = CommandSender::Rcon(RconOutput::new(sender));
+        let mut config = MiscConfig {
+            unknown_command_message: false,
+            ..MiscConfig::default()
+        };
         assert!(!unknown_command_message_enabled(&rcon, &config));
         assert!(unknown_command_message_enabled(
             &CommandSender::Console,

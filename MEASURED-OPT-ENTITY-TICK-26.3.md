@@ -230,7 +230,8 @@ default to the vanilla behavior, so an untouched config file is unchanged.
 | `unknown_command_message` | `[server.misc]` | answer unknown commands with the vanilla error, or stay quiet |
 | `unknown_console_command_message` | `[server.misc]` | control unknown-command replies for the console independently |
 | `shutdown_delay_ticks` | `[server.misc]` | reserved; no effect |
-| `shutdown_message` / `shutdown_broadcast` | `[server.misc]` | reserved; no effect |
+| `shutdown_message` | `[server.misc]` | custom shutdown disconnect message; empty uses the translated default |
+| `shutdown_broadcast` | `[server.misc]` | reserved; no effect |
 
 Leaf's equivalent knob (`EntityGoal.chanceTarget` and friends) throttles goal
 `canUse` bodies by a per-mob counter. It is not ported: it changes when goals
