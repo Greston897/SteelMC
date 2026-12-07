@@ -2,10 +2,7 @@
 //!
 //! Equivalent to various collision checks in FlowingFluid.java.
 
-use std::ptr;
-use std::sync::{Arc, LazyLock};
-
-use rustc_hash::FxHashSet;
+use std::sync::Arc;
 
 use crate::behavior::BlockStateBehaviorExt;
 use crate::behavior::{BLOCK_BEHAVIORS, FLUID_BEHAVIORS};
@@ -17,7 +14,7 @@ use steel_registry::blocks::block_state_ext::BlockStateExt;
 use steel_registry::blocks::properties::Direction;
 use steel_registry::fluid::FluidRef;
 use steel_registry::vanilla_block_tags::BlockTag;
-use steel_registry::{REGISTRY, TaggedRegistryExt as _, vanilla_blocks};
+use steel_registry::vanilla_blocks;
 use steel_utils::{BlockPos, BlockStateId};
 
 // Vanilla caches these wall checks in a 200-entry thread-local LRU. Steel calls
@@ -89,35 +86,19 @@ pub fn can_hold_any_fluid_state(state: BlockStateId) -> bool {
     !is_fluid_excluded_block(state.get_block())
 }
 
-/// Precomputed pointer set of vanilla fluid-excluded blocks (explicit blocks plus
-/// `#minecraft:signs` and `#minecraft:doors`), avoiding repeated tag string hashing
-/// inside the flowing-fluid DFS hot loop.
-static FLUID_EXCLUDED_BLOCKS: LazyLock<FxHashSet<usize>> = LazyLock::new(|| {
-    let mut excluded = FxHashSet::default();
-    for block in [
-        &vanilla_blocks::LADDER,
-        &vanilla_blocks::CACTUS,
-        &vanilla_blocks::SUGAR_CANE,
-        &vanilla_blocks::BUBBLE_COLUMN,
-        &vanilla_blocks::NETHER_PORTAL,
-        &vanilla_blocks::END_PORTAL,
-        &vanilla_blocks::END_GATEWAY,
-        &vanilla_blocks::STRUCTURE_VOID,
-    ] {
-        excluded.insert(ptr::from_ref(block) as usize);
-    }
-    for block in REGISTRY.blocks.iter_tag(&BlockTag::SIGNS) {
-        excluded.insert(ptr::from_ref(block) as usize);
-    }
-    for block in REGISTRY.blocks.iter_tag(&BlockTag::DOORS) {
-        excluded.insert(ptr::from_ref(block) as usize);
-    }
-    excluded
-});
-
-/// Returns true if a block is in the vanilla fluid exclusion list.
+/// Checks the live tag overlay as well as the fixed excluded blocks.
+/// Datapack reloads can replace sign and door tags during the server lifetime.
 fn is_fluid_excluded_block(block: BlockRef) -> bool {
-    FLUID_EXCLUDED_BLOCKS.contains(&(ptr::from_ref(block) as usize))
+    block == &vanilla_blocks::LADDER
+        || block == &vanilla_blocks::CACTUS
+        || block == &vanilla_blocks::SUGAR_CANE
+        || block == &vanilla_blocks::BUBBLE_COLUMN
+        || block == &vanilla_blocks::NETHER_PORTAL
+        || block == &vanilla_blocks::END_PORTAL
+        || block == &vanilla_blocks::END_GATEWAY
+        || block == &vanilla_blocks::STRUCTURE_VOID
+        || block.has_tag(&BlockTag::SIGNS)
+        || block.has_tag(&BlockTag::DOORS)
 }
 
 /// Vanilla equivalent: `FlowingFluid.canHoldSpecificFluid(BlockGetter, BlockPos, BlockState, Fluid)`.
@@ -170,6 +151,36 @@ mod tests {
     use steel_utils::ChunkPos;
 
     use super::*;
+
+    // Runs as a separate process: mutating the global registry overlay must not
+    // race the rest of the workspace tests.
+    #[test]
+    #[ignore = "global tag overlay; run separately with --exact --ignored"]
+    fn fluid_exclusions_follow_tag_overlay_reload() {
+        use steel_registry::{REGISTRY, RegistryTagOverlay, TaggedRegistryExt as _};
+
+        init_vanilla_registry();
+        let block = &vanilla_blocks::STONE;
+        assert!(!is_fluid_excluded_block(block));
+
+        let mut signs = RegistryTagOverlay::new();
+        signs.insert(BlockTag::SIGNS.clone(), vec![&block.key]);
+        REGISTRY.blocks.install_tag_overlay(signs);
+        assert!(is_fluid_excluded_block(block));
+
+        let mut doors = RegistryTagOverlay::new();
+        doors.insert(BlockTag::SIGNS.clone(), Vec::new());
+        doors.insert(BlockTag::DOORS.clone(), vec![&block.key]);
+        REGISTRY.blocks.install_tag_overlay(doors);
+        assert!(is_fluid_excluded_block(block));
+
+        let mut empty = RegistryTagOverlay::new();
+        empty.insert(BlockTag::SIGNS.clone(), Vec::new());
+        empty.insert(BlockTag::DOORS.clone(), Vec::new());
+        REGISTRY.blocks.install_tag_overlay(empty);
+        assert!(!is_fluid_excluded_block(block));
+        REGISTRY.blocks.clear_tag_overlay();
+    }
 
     /// The `FullCube` shortcut in [`can_pass_through_wall`] must agree with
     /// asking `merged_offset_face_occludes` directly for every state pairing

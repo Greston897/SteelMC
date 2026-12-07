@@ -165,6 +165,13 @@ jobs:
           done
           exit 1
 
+      - name: Check live fluid tag reload in isolation
+        if: always()
+        run: |
+          set -o pipefail
+          cargo test -p steel-core --lib fluid::collision::tests::fluid_exclusions_follow_tag_overlay_reload -- --exact --ignored --test-threads=1 2>&1 | tee /tmp/fluid-tag-reload.log
+          grep -q 'test result: ok. 1 passed; 0 failed' /tmp/fluid-tag-reload.log
+
       - name: Run release-optimized MSPT profiler stress probes
         if: always()
         shell: bash
