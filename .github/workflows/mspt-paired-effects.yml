@@ -67,7 +67,7 @@ jobs:
           build_probe "$GITHUB_WORKSPACE" current
           # Run a separate mixed-workload comparison only while the fluid fix
           # is the sole non-CI, non-documentation change against this baseline.
-          changes=$(git diff --name-only 64ce462 "$GITHUB_SHA" -- . ':(exclude).github/**' ':(exclude)**/*.md')
+          changes=$(git diff --name-only 64ce462 "$GITHUB_SHA" -- . ':(exclude,glob).github/**' ':(exclude,glob)**/*.md')
           if [ "$changes" = 'steel-core/src/fluid/collision.rs' ]; then
             mkdir -p "$RUNNER_TEMP/fluid-baseline"
             git archive 64ce462 | tar -x -C "$RUNNER_TEMP/fluid-baseline"
