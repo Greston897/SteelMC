@@ -198,6 +198,12 @@ pub trait TaggedRegistryExt: RegistryExt {
     fn install_tag_overlay(&self, overlay: RegistryTagOverlay);
     /// Drops the data-pack tag overlay, restoring the baked tag set.
     fn clear_tag_overlay(&self);
+    /// Returns whether a tag overlay may be active.
+    ///
+    /// Implementations without overlay introspection conservatively return true.
+    fn has_tag_overlay(&self) -> bool {
+        true
+    }
     /// Publication counter of the tag overlay.
     fn tag_generation(&self) -> u64;
     /// Baked (vanilla) tag ids, sorted; excludes data-pack additions.

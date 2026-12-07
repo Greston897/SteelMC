@@ -220,6 +220,10 @@ macro_rules! impl_tagged_registry {
                 self.tags.clear_overlay();
             }
 
+            fn has_tag_overlay(&self) -> bool {
+                self.tags.has_overlay()
+            }
+
             fn tag_generation(&self) -> u64 {
                 self.tags.generation()
             }

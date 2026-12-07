@@ -73,12 +73,12 @@ jobs:
           }
           build_probe "$RUNNER_TEMP/baseline" baseline
           build_probe "$GITHUB_WORKSPACE" current
-          # Run a separate mixed-workload comparison only while the fluid fix
-          # is the sole non-CI, non-documentation change against this baseline.
-          changes=$(git diff --name-only 64ce462 "$GITHUB_SHA" -- . ':(exclude,glob).github/**' ':(exclude,glob)**/*.md')
-          if [ "$changes" = $'steel-core/src/fluid/collision.rs\nsteel-core/src/server/mspt_profiler/mod.rs\nsteel-core/src/server/mspt_profiler/tests.rs' ]; then
+          # The only production differences must be the fluid fast path and
+          # registry overlay accessor, or the fluid comparison is not isolated.
+          changes=$(git diff --name-only 4437f7b "$GITHUB_SHA" -- . ':(exclude,glob).github/**' ':(exclude,glob)**/*.md')
+          if [ "$changes" = $'steel-core/src/fluid/collision.rs\nsteel-registry/src/macros.rs\nsteel-registry/src/registry/mod.rs' ]; then
             mkdir -p "$RUNNER_TEMP/fluid-baseline"
-            git archive 64ce462 | tar -x -C "$RUNNER_TEMP/fluid-baseline"
+            git archive 4437f7b | tar -x -C "$RUNNER_TEMP/fluid-baseline"
             copy_benchmark "$RUNNER_TEMP/fluid-baseline"
             build_probe "$RUNNER_TEMP/fluid-baseline" fluid-baseline
           else
@@ -146,9 +146,9 @@ jobs:
               grep -E '^SCENARIO|^tick_ms:|^tick_ms_since_reset:|scheduled_fluids|flowing_water|flowing_lava' "$dir/04_mixed_workload.txt" >> "$report"
             done
           done
-          python3 .ci/report.py 'Paired mixed workload: fluid tag reload fix (baseline 64ce462)' "$report"
+          python3 .ci/report.py 'Paired mixed workload: fluid tag fast path (baseline 4437f7b)' "$report"
           {
-            echo '## Paired mixed workload: fluid tag reload fix'
+            echo '## Paired mixed workload: fluid tag fast path'
             echo '```text'
             cat "$report"
             echo '```'

@@ -2,7 +2,10 @@
 //!
 //! Equivalent to various collision checks in FlowingFluid.java.
 
-use std::sync::Arc;
+use std::ptr;
+use std::sync::{Arc, LazyLock};
+
+use rustc_hash::FxHashSet;
 
 use crate::behavior::BlockStateBehaviorExt;
 use crate::behavior::{BLOCK_BEHAVIORS, FLUID_BEHAVIORS};
@@ -14,7 +17,7 @@ use steel_registry::blocks::block_state_ext::BlockStateExt;
 use steel_registry::blocks::properties::Direction;
 use steel_registry::fluid::FluidRef;
 use steel_registry::vanilla_block_tags::BlockTag;
-use steel_registry::vanilla_blocks;
+use steel_registry::{REGISTRY, RegistryExt as _, TaggedRegistryExt as _, vanilla_blocks};
 use steel_utils::{BlockPos, BlockStateId};
 
 // Vanilla caches these wall checks in a 200-entry thread-local LRU. Steel calls
@@ -86,9 +89,40 @@ pub fn can_hold_any_fluid_state(state: BlockStateId) -> bool {
     !is_fluid_excluded_block(state.get_block())
 }
 
-/// Checks the live tag overlay as well as the fixed excluded blocks.
-/// Datapack reloads can replace sign and door tags during the server lifetime.
+// The baked set never changes. When any datapack block-tag overlay is present,
+// use live tags instead; clearing the overlay immediately restores this path.
+static BAKED_FLUID_EXCLUSIONS: LazyLock<FxHashSet<usize>> = LazyLock::new(|| {
+    let mut excluded = FxHashSet::default();
+    for block in [
+        &vanilla_blocks::LADDER,
+        &vanilla_blocks::CACTUS,
+        &vanilla_blocks::SUGAR_CANE,
+        &vanilla_blocks::BUBBLE_COLUMN,
+        &vanilla_blocks::NETHER_PORTAL,
+        &vanilla_blocks::END_PORTAL,
+        &vanilla_blocks::END_GATEWAY,
+        &vanilla_blocks::STRUCTURE_VOID,
+    ] {
+        excluded.insert(ptr::from_ref(block) as usize);
+    }
+    for tag in [&BlockTag::SIGNS, &BlockTag::DOORS] {
+        if let Some(keys) = REGISTRY.blocks.baked_tag_keys(tag) {
+            for key in keys {
+                if let Some(block) = REGISTRY.blocks.by_key(key) {
+                    excluded.insert(ptr::from_ref(block) as usize);
+                }
+            }
+        }
+    }
+    excluded
+});
+
+/// Checks live tags when a datapack overlay is active, and baked tags otherwise.
 fn is_fluid_excluded_block(block: BlockRef) -> bool {
+    if !REGISTRY.blocks.has_tag_overlay() {
+        return BAKED_FLUID_EXCLUSIONS.contains(&(ptr::from_ref(block) as usize));
+    }
+
     block == &vanilla_blocks::LADDER
         || block == &vanilla_blocks::CACTUS
         || block == &vanilla_blocks::SUGAR_CANE
@@ -162,11 +196,13 @@ mod tests {
         init_vanilla_registry();
         let block = &vanilla_blocks::STONE;
         assert!(!is_fluid_excluded_block(block));
+        assert!(is_fluid_excluded_block(&vanilla_blocks::OAK_SIGN));
 
         let mut signs = RegistryTagOverlay::new();
         signs.insert(BlockTag::SIGNS, vec![&block.key]);
         REGISTRY.blocks.install_tag_overlay(signs);
         assert!(is_fluid_excluded_block(block));
+        assert!(!is_fluid_excluded_block(&vanilla_blocks::OAK_SIGN));
 
         let mut doors = RegistryTagOverlay::new();
         doors.insert(BlockTag::SIGNS, Vec::new());
@@ -180,6 +216,8 @@ mod tests {
         REGISTRY.blocks.install_tag_overlay(empty);
         assert!(!is_fluid_excluded_block(block));
         REGISTRY.blocks.clear_tag_overlay();
+        assert!(!is_fluid_excluded_block(block));
+        assert!(is_fluid_excluded_block(&vanilla_blocks::OAK_SIGN));
     }
 
     /// The `FullCube` shortcut in [`can_pass_through_wall`] must agree with
