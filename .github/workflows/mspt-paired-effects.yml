@@ -4,6 +4,11 @@ on:
   push:
     paths:
       - .github/workflows/mspt-paired-effects.yml
+      - steel-core/src/entity/base/mod.rs
+      - steel-core/src/entity/entity/mod.rs
+      - steel-core/src/entity/inside_block_effects.rs
+      - steel-core/src/entity/living_entity.rs
+      - steel-core/src/entity/ai/sensing.rs
   workflow_dispatch:
 
 permissions:

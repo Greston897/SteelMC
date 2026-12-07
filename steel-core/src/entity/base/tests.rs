@@ -137,6 +137,20 @@ impl EntityLevelCallback for CountingCallback {
     }
 }
 
+struct ValidationRejectingCallback;
+
+impl EntityLevelCallback for ValidationRejectingCallback {
+    fn validate_move(&self, _old_pos: DVec3, _new_pos: DVec3) -> Result<(), EntityMoveError> {
+        Err(EntityMoveError::Inactive { entity_id: 1 })
+    }
+
+    fn on_move_committed(&self, _old_pos: DVec3, _new_pos: DVec3) -> Result<(), EntityMoveError> {
+        panic!("commit must not run after validation fails")
+    }
+
+    fn on_remove(&self, _reason: RemovalReason) {}
+}
+
 struct CommitRejectingCallback;
 
 impl EntityLevelCallback for CommitRejectingCallback {
@@ -391,6 +405,28 @@ fn killed_player_can_reserve_respawn_transition() {
     };
     assert!(base.is_world_change_token_pending(pending_token));
     assert!(base.finish_pending_world_change(pending_token));
+}
+
+#[test]
+fn unchanged_position_still_checks_lifecycle_commit() {
+    let pos = DVec3::new(1.0, 2.0, 3.0);
+    let base = EntityBase::new(
+        1,
+        pos,
+        EntityDimensions::new(0.25, 0.25, 0.125),
+        Weak::<World>::new(),
+    );
+    base.set_level_callback(Arc::new(ValidationRejectingCallback));
+    assert!(matches!(
+        base.try_set_position(pos),
+        Err(EntityMoveError::Inactive { entity_id: 1 })
+    ));
+    base.set_level_callback(Arc::new(CommitRejectingCallback));
+    assert!(matches!(
+        base.try_set_position(pos),
+        Err(EntityMoveError::NotLive { entity_id: 1 })
+    ));
+    assert_eq!(base.position(), pos);
 }
 
 #[test]

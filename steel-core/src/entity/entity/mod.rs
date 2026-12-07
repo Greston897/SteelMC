@@ -25,10 +25,6 @@ const FUDGE_SMALL_DIMENSION_LIMIT: f32 = 4.0;
 const FUDGE_POSITION_EPSILON: f64 = 1.0e-6;
 
 const MAX_ENTITY_MOTION_COMPONENT: f64 = 10.0;
-/// Planar speed below which a block speed factor cannot change the resolved
-/// velocity in any way an observer could see (Leaf's "skip negligible planar
-/// movement multiplication").
-const PLANAR_SPEED_EPSILON: f64 = 1.0e-6;
 
 fn landing_particle_count(fall_distance: f64, safe_fall_distance: f64) -> Option<i32> {
     let power = (fall_distance + 1.0e-6 - safe_fall_distance)
@@ -3885,25 +3881,13 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
             self.apply_movement_side_effects_after_move(&world, result.actual_movement);
         }
 
-        // Leaf: skip the block speed-factor probe when the planar velocity is
-        // negligible or the factor is neutral. `block_speed_factor` reads the block
-        // at the entity position and possibly the one below it, which is two chunk
-        // lookups per moving entity per tick purely to multiply by 1.0.
+        let speed_factor = f64::from(self.block_speed_factor());
         let vel = self.velocity();
-        if vel.x < -PLANAR_SPEED_EPSILON
-            || vel.x > PLANAR_SPEED_EPSILON
-            || vel.z < -PLANAR_SPEED_EPSILON
-            || vel.z > PLANAR_SPEED_EPSILON
-        {
-            let speed_factor = f64::from(self.block_speed_factor());
-            if (speed_factor - 1.0).abs() >= PLANAR_SPEED_EPSILON {
-                self.set_velocity(DVec3::new(
-                    vel.x * speed_factor,
-                    vel.y,
-                    vel.z * speed_factor,
-                ));
-            }
-        }
+        self.set_velocity(DVec3::new(
+            vel.x * speed_factor,
+            vel.y,
+            vel.z * speed_factor,
+        ));
 
         Some(result)
     }

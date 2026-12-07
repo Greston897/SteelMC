@@ -75,7 +75,7 @@
 | 0067 | `0067-Measure-last-tick-time.patch` | Ожидает анализа. |
 | 0068 | `0068-Increase-time-statistics-in-intervals.patch` | Ожидает анализа. |
 | 0069 | `0069-For-collision-check-has-physics-before-same-vehicle.patch` | Ожидает анализа. |
-| 0070 | `0070-Skip-negligible-planar-movement-multiplication.patch` | Ожидает анализа. |
+| 0070 | `0070-Skip-negligible-planar-movement-multiplication.patch` | Leaf использует порог 1e-6; аналог отменён в Steel, поскольку менял малые ненулевые скорости и пропускал переопределяемый метод. Производительный эффект не доказан. |
 | 0071 | `0071-Optimize-matching-item-checks.patch` | На рассмотрении: сравнение компонентов в Steel может не быть рефлексивным для всех значений; shortcut по адресу требует отдельной проверки. |
 | 0072 | `0072-Pre-compute-VarLong-sizes.patch` | Ожидает анализа. |
 | 0073 | `0073-Optimize-VarInt-write-and-VarLong-write.patch` | Аналог уже есть в `steel-utils/src/codec/variable_integer.rs`: быстрые пути 1–3 байта и упаковка VarInt/VarLong; дополнительные сравнительные тесты/замеры ещё нужны. |
