@@ -9,6 +9,7 @@ on:
       - steel-core/src/entity/inside_block_effects.rs
       - steel-core/src/entity/living_entity.rs
       - steel-core/src/entity/ai/sensing.rs
+      - steel-core/src/fluid/collision.rs
   workflow_dispatch:
 
 permissions:
@@ -22,7 +23,7 @@ concurrency:
 jobs:
   paired:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
@@ -64,6 +65,16 @@ jobs:
           }
           build_probe "$RUNNER_TEMP/baseline" baseline
           build_probe "$GITHUB_WORKSPACE" current
+          # Run a separate mixed-workload comparison only while the fluid fix
+          # is the sole non-CI, non-documentation change against this baseline.
+          changes=$(git diff --name-only 64ce462 "$GITHUB_SHA" -- . ':(exclude).github/**' ':(exclude)**/*.md')
+          if [ "$changes" = 'steel-core/src/fluid/collision.rs' ]; then
+            mkdir -p "$RUNNER_TEMP/fluid-baseline"
+            git archive 64ce462 | tar -x -C "$RUNNER_TEMP/fluid-baseline"
+            build_probe "$RUNNER_TEMP/fluid-baseline" fluid-baseline
+          else
+            echo "Skipping isolated fluid comparison: baseline no longer differs only in fluid collision."
+          fi
       - name: Run alternating crowd probes
         shell: bash
         env:
@@ -91,5 +102,39 @@ jobs:
             echo '## Paired sensing and block-effects comparison'
             echo '```text'
             grep -E '^===|^SCENARIO|^tick_ms:|mob_tick.ai.sensing|mob_tick.block_effects|mob_tick.effects_equipment|mob_tick.ai.goals' "$report"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Compare fluid reload fix with the previous implementation
+        shell: bash
+        env:
+          STEEL_MSPT_STRESS_TICKS: "160"
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ ! -x "$RUNNER_TEMP/paired-bin/fluid-baseline" ]; then
+            echo 'Isolated fluid comparison skipped: baseline requires updating.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          report="$RUNNER_TEMP/paired-fluid-report.txt"
+          : > "$report"
+          for pair in 1 2 3; do
+            if [ "$pair" = 2 ]; then order='current fluid-baseline'; else order='fluid-baseline current'; fi
+            for version in $order; do
+              dir="$RUNNER_TEMP/fluid-reports-$pair-$version"
+              mkdir -p "$dir"
+              echo "=== pair $pair $version ===" >> "$report"
+              STEEL_MSPT_REPORT_DIR="$dir" "$RUNNER_TEMP/paired-bin/$version" \
+                server::mspt_profiler::tests::mspt_probe_real_mixed_server_workload_top_100 \
+                --exact --nocapture --test-threads=1 > "$dir/test.log" 2>&1
+              grep -q 'test result: ok. 1 passed; 0 failed' "$dir/test.log"
+              grep -E '^SCENARIO|^tick_ms:|scheduled_fluids|flowing_water|flowing_lava' "$dir/04_mixed_workload.txt" >> "$report"
+            done
+          done
+          python3 .ci/report.py 'Paired mixed workload: fluid tag reload fix (baseline 64ce462)' "$report"
+          {
+            echo '## Paired mixed workload: fluid tag reload fix'
+            echo '```text'
+            cat "$report"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

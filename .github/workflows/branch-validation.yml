@@ -4,15 +4,8 @@ on:
   push:
     branches:
       - arena/8f77759f-steelmc
-    paths:
-      - '**/*.rs'
-      - '**/Cargo.toml'
-      - Cargo.lock
-      - rust-toolchain.toml
-      - '.ci/**'
-      - 'steel-registry/build_assets/**'
-      - 'steel-core/test_assets/**'
-      - '.github/workflows/branch-validation.yml'
+    paths-ignore:
+      - '**/*.md'
   workflow_dispatch:
 
 permissions:
