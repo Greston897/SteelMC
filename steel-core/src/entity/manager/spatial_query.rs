@@ -106,12 +106,16 @@ impl<'a> EntityQueryEntries<'a> {
         // The caller must still apply the filter when consuming single/merged queries.
         let mut entity_ids = FxHashSet::with_capacity_and_hasher(32, rustc_hash::FxBuildHasher);
 
-        for cell in cells {
-            entity_ids.extend(cell.iter().copied().filter(|slot| {
-                type_filter.is_none_or(|filter| {
+        if let Some(filter) = type_filter {
+            for cell in cells {
+                entity_ids.extend(cell.iter().copied().filter(|slot| {
                     filter(state.live_by_id.entry(*slot).entity.entity_type())
-                })
-            }));
+                }));
+            }
+        } else {
+            for cell in cells {
+                entity_ids.extend(cell.iter().copied());
+            }
         }
 
         let mut entries = entity_ids
