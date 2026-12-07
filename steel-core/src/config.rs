@@ -235,15 +235,15 @@ impl PerformanceConfig {
 
 /// Bukkit/Paper-style miscellaneous behavior toggles (`[server.misc]`).
 ///
-/// Only `unknown_command_message` is currently implemented. The remaining fields
-/// are reserved and do not affect server behavior yet.
+/// Unknown-command settings are active. Shutdown settings are reserved and
+/// do not affect server behavior yet.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MiscConfig {
     /// Reply to an unknown command with the vanilla error instead of silently
     /// ignoring it (Bukkit `spam-exclusions`-adjacent `unknown-command` message).
     pub unknown_command_message: bool,
-    /// Reserved; currently has no effect.
+    /// Reply to unknown console commands instead of silently ignoring them.
     pub unknown_console_command_message: bool,
     /// Reserved; currently has no effect.
     pub shutdown_delay_ticks: u32,

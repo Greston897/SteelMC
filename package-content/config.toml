@@ -107,8 +107,9 @@ chunk_encoding = 0
 [server.misc]
 # Reply with the vanilla "Unknown command" error instead of ignoring it.
 unknown_command_message = true
-# Reserved settings below are not implemented and currently have no effect.
+# Reply to unknown commands entered at the console.
 unknown_console_command_message = true
+# Reserved shutdown settings are not implemented and currently have no effect.
 shutdown_delay_ticks = 0
 shutdown_message = "Server is restarting"
 shutdown_broadcast = true

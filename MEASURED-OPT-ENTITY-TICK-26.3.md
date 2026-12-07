@@ -228,7 +228,7 @@ default to the vanilla behavior, so an untouched config file is unchanged.
 | `mob_spawn_range_chunks` | `[server.performance]` | chunk ring around each player that may receive natural spawns (`0` = no extra filter) |
 | `mob_spawn_interval_ticks` | `[server.performance]` | ticks between natural-spawn passes (`0` = vanilla 400) |
 | `unknown_command_message` | `[server.misc]` | answer unknown commands with the vanilla error, or stay quiet |
-| `unknown_console_command_message` | `[server.misc]` | reserved; no effect |
+| `unknown_console_command_message` | `[server.misc]` | control unknown-command replies for the console independently |
 | `shutdown_delay_ticks` | `[server.misc]` | reserved; no effect |
 | `shutdown_message` / `shutdown_broadcast` | `[server.misc]` | reserved; no effect |
 

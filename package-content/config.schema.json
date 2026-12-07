@@ -464,7 +464,7 @@
             },
             "unknown_console_command_message": {
               "type": "boolean",
-              "description": "Reserved; currently has no effect",
+              "description": "Reply to unknown console commands",
               "default": true
             },
             "shutdown_delay_ticks": {

@@ -6,6 +6,7 @@ use crate::{
         registration::{entity_selector_advanced_permission_expr, entity_selector_permission_expr},
         sender::CommandSender,
     },
+    config::MiscConfig,
     entity::{Entity, EntityAnchor, SharedEntity},
     permission::{
         PermissionContext, PermissionExpr, PermissionKey, PermissionMetadataExpression,
@@ -595,11 +596,8 @@ impl ExecutionCommandSource for CommandSource {
         if forked || self.silent {
             return;
         }
-        // Bukkit `unknown-command-message`: a server configured to stay quiet on
-        // unknown commands simply does not answer them. The parse already failed,
-        // so nothing is executed either way.
         if error.kind() == &CommandSyntaxErrorKind::UnknownCommand
-            && !self.server.config.misc.unknown_command_message
+            && !unknown_command_message_enabled(&self.sender, &self.server.config.misc)
         {
             return;
         }
@@ -918,6 +916,14 @@ impl CommandExecutionContext<CommandSource> {
     }
 }
 
+fn unknown_command_message_enabled(sender: &CommandSender, config: &MiscConfig) -> bool {
+    if matches!(sender, CommandSender::Console) {
+        config.unknown_console_command_message
+    } else {
+        config.unknown_command_message
+    }
+}
+
 fn admin_broadcast_source_name(
     entity: Option<&dyn Entity>,
     sender: &CommandSender,
@@ -948,7 +954,24 @@ mod tests {
         PermissionState,
     };
 
-    use super::{CommandAuthorizationContext, admin_broadcast_source_name, normalize_rotation};
+    use super::{
+        CommandAuthorizationContext, admin_broadcast_source_name, normalize_rotation,
+        unknown_command_message_enabled,
+    };
+
+    #[test]
+    fn unknown_command_messages_have_independent_console_and_rcon_settings() {
+        let (sender, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let rcon = CommandSender::Rcon(crate::command::sender::RconOutput::new(sender));
+        let mut config = crate::config::MiscConfig::default();
+        config.unknown_command_message = false;
+        assert!(!unknown_command_message_enabled(&rcon, &config));
+        assert!(unknown_command_message_enabled(&CommandSender::Console, &config));
+        config.unknown_console_command_message = false;
+        config.unknown_command_message = true;
+        assert!(unknown_command_message_enabled(&rcon, &config));
+        assert!(!unknown_command_message_enabled(&CommandSender::Console, &config));
+    }
 
     struct NamedTestEntity {
         base: EntityBase,
