@@ -11,7 +11,9 @@ use steel_registry::item_stack::ItemStack;
 use steel_registry::{REGISTRY, RegistryExt};
 use steel_utils::nbt::NbtValueInput as _;
 use steel_utils::nbt::{NbtNumeric, merge_nbt_compounds, nbt_collection_values};
-use steel_utils::{BlockPos, ChunkPos, Identifier, UuidExt, WorldAabb, axis::Axis, types::Difficulty};
+use steel_utils::{
+    BlockPos, ChunkPos, Identifier, UuidExt, WorldAabb, axis::Axis, types::Difficulty,
+};
 use text_components::TextComponent;
 use uuid::Uuid;
 
@@ -238,10 +240,6 @@ pub(crate) fn load_entity_recursive_owned(
     load_entity_recursive(world, &borrowed, reason, post_load)
 }
 
-#[expect(
-    clippy::only_used_in_recursion,
-    reason = "The spawn reason must be propagated to every nested passenger load."
-)]
 fn load_entity_recursive_inner(
     world: &Arc<World>,
     nbt: &BorrowedNbtCompoundView<'_, '_>,
@@ -674,27 +672,50 @@ mod tests {
             user_is_operator: false,
         };
         assert!(
-            spawn_entity(world, request(&vanilla_entities::PIG, EntitySpawnReason::Spawner)).is_ok()
+            spawn_entity(
+                world,
+                request(&vanilla_entities::PIG, EntitySpawnReason::Spawner)
+            )
+            .is_ok()
         );
         for _ in 0..2 {
             assert!(
-                spawn_entity(world, request(&vanilla_entities::PIG, EntitySpawnReason::Natural)).is_ok()
+                spawn_entity(
+                    world,
+                    request(&vanilla_entities::PIG, EntitySpawnReason::Natural)
+                )
+                .is_ok()
             );
         }
         assert!(matches!(
-            spawn_entity(world, request(&vanilla_entities::PIG, EntitySpawnReason::Natural)),
+            spawn_entity(
+                world,
+                request(&vanilla_entities::PIG, EntitySpawnReason::Natural)
+            ),
             Err(EntitySpawnError::NaturalChunkLimit)
         ));
         assert!(
-            spawn_entity(world, request(&vanilla_entities::PIG, EntitySpawnReason::Spawner)).is_ok()
+            spawn_entity(
+                world,
+                request(&vanilla_entities::PIG, EntitySpawnReason::Spawner)
+            )
+            .is_ok()
         );
         assert!(
-            spawn_entity(world, request(&vanilla_entities::COW, EntitySpawnReason::Natural)).is_ok()
+            spawn_entity(
+                world,
+                request(&vanilla_entities::COW, EntitySpawnReason::Natural)
+            )
+            .is_ok()
         );
         config.natural_animal_type_limit_per_chunk = 0;
         world.set_performance_config(config);
         assert!(
-            spawn_entity(world, request(&vanilla_entities::PIG, EntitySpawnReason::Natural)).is_ok()
+            spawn_entity(
+                world,
+                request(&vanilla_entities::PIG, EntitySpawnReason::Natural)
+            )
+            .is_ok()
         );
     }
 

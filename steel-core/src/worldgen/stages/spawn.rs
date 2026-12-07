@@ -243,7 +243,9 @@ fn build_generated_entity(
     entity.set_old_position_to_current();
     entity.base().set_old_rotation_to_current();
 
-    entity.base().set_spawn_reason(Some(EntitySpawnReason::ChunkGeneration));
+    entity
+        .base()
+        .set_spawn_reason(Some(EntitySpawnReason::ChunkGeneration));
     if let Some(mob) = entity.as_mob() {
         mob.set_y_head_rot(yaw);
         mob.set_y_body_rot(yaw);

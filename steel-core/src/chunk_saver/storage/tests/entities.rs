@@ -342,7 +342,9 @@ fn proto_entities_roundtrip_and_promote_to_full_chunk() {
         entity_pos,
         Weak::new(),
     ));
-    crystal.base().set_spawn_reason(Some(EntitySpawnReason::Natural));
+    crystal
+        .base()
+        .set_spawn_reason(Some(EntitySpawnReason::Natural));
     crystal.set_beam_target(Some(BlockPos::new(0, 64, 0)));
     crystal.set_invulnerable(true);
     crystal.set_fall_distance(3.75);
