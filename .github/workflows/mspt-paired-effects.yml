@@ -10,6 +10,8 @@ on:
       - steel-core/src/entity/living_entity.rs
       - steel-core/src/entity/ai/sensing.rs
       - steel-core/src/fluid/collision.rs
+      - steel-core/src/server/mspt_profiler/mod.rs
+      - steel-core/src/server/mspt_profiler/tests.rs
   workflow_dispatch:
 
 permissions:
@@ -73,10 +75,10 @@ jobs:
           }
           build_probe "$RUNNER_TEMP/baseline" baseline
           build_probe "$GITHUB_WORKSPACE" current
-          # The only production differences must be the fluid fast path and
-          # registry overlay accessor, or the fluid comparison is not isolated.
+          # Only the fluid path, registry overlay accessor and shared benchmark
+          # instrumentation may differ, or the comparison is not isolated.
           changes=$(git diff --name-only 4437f7b "$GITHUB_SHA" -- . ':(exclude,glob).github/**' ':(exclude,glob)**/*.md')
-          if [ "$changes" = $'steel-core/src/fluid/collision.rs\nsteel-registry/src/macros.rs\nsteel-registry/src/registry/mod.rs' ]; then
+          if [ "$changes" = $'steel-core/src/fluid/collision.rs\nsteel-core/src/server/mspt_profiler/mod.rs\nsteel-core/src/server/mspt_profiler/tests.rs\nsteel-registry/src/macros.rs\nsteel-registry/src/registry/mod.rs' ]; then
             mkdir -p "$RUNNER_TEMP/fluid-baseline"
             git archive 4437f7b | tar -x -C "$RUNNER_TEMP/fluid-baseline"
             copy_benchmark "$RUNNER_TEMP/fluid-baseline"
