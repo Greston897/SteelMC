@@ -446,19 +446,14 @@ pub(crate) fn spawn_entity(
             MobCategory::Creature => config.natural_animal_type_limit_per_chunk,
             _ => 0,
         };
-        if limit != 0 {
-            let count = world
-                .entity_manager()
-                .live_entities_in_chunk(ChunkPos::from_entity_pos(position))
-                .into_iter()
-                .filter(|entity| {
-                    entity.entity_type() == request.entity_type
-                        && entity.base().spawn_reason() == Some(EntitySpawnReason::Natural)
-                })
-                .count();
-            if count >= usize::from(limit) {
-                return Err(EntitySpawnError::NaturalChunkLimit);
-            }
+        if limit != 0
+            && world.entity_manager().natural_type_limit_reached(
+                ChunkPos::from_entity_pos(position),
+                request.entity_type,
+                usize::from(limit),
+            )
+        {
+            return Err(EntitySpawnError::NaturalChunkLimit);
         }
     }
     let entity = create_entity_instance(world, request.entity_type, position)?;

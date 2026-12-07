@@ -21,7 +21,7 @@ use std::{
 use glam::DVec3;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use smallvec::SmallVec;
-use steel_registry::entity_type::MobCategory;
+use steel_registry::entity_type::{EntityTypeRef, MobCategory};
 use steel_registry::vanilla_entities;
 use steel_utils::locks::{SyncMutex, SyncRwLock};
 use steel_utils::{BlockPos, ChunkPos, PackedSectionPos, SectionPos, WorldAabb};
@@ -30,7 +30,10 @@ use uuid::Uuid;
 use self::entries::{EntityEntries, EntitySlot};
 use self::spatial_query::EntityQueryEntries;
 use super::ticking::VehicleChain;
-use super::{Entity, NullEntityCallback, RemovalReason, SharedEntity, tick_vehicle_passengers_if};
+use super::{
+    Entity, EntitySpawnReason, NullEntityCallback, RemovalReason, SharedEntity,
+    tick_vehicle_passengers_if,
+};
 use crate::entity::mob_tick_profiler::{MobTickPhases, flush_mob_tick_phases};
 use crate::server::mspt_profiler::{BatchAccum, MsptCategory, MsptProfiler};
 use crate::world::activation::{DabAiSkipGuard, EntityTickDecision, WorldActivationSnapshot};
@@ -2009,6 +2012,30 @@ impl WorldEntityManager {
             .filter_map(|entity_id| state.live_by_id.get(entity_id))
             .map(|entry| Arc::clone(&entry.entity))
             .collect()
+    }
+
+    /// Tests a per-type natural spawn limit without cloning a chunk snapshot.
+    pub(crate) fn natural_type_limit_reached(
+        &self,
+        chunk: ChunkPos,
+        entity_type: EntityTypeRef,
+        limit: usize,
+    ) -> bool {
+        let state = self.state.read();
+        let first = PackedSectionPos::from(SectionPos::new(chunk.0.x, 0, chunk.0.y));
+        let last = PackedSectionPos::from(SectionPos::new(chunk.0.x, -1, chunk.0.y));
+        state
+            .by_section
+            .range(first..=last)
+            .flat_map(|(_, entity_ids)| entity_ids.iter())
+            .filter_map(|entity_id| state.live_by_id.get(*entity_id))
+            .filter(|entry| {
+                entry.entity.entity_type() == entity_type
+                    && entry.entity.base().spawn_reason() == Some(EntitySpawnReason::Natural)
+            })
+            .take(limit)
+            .count()
+            >= limit
     }
 
     #[must_use]
