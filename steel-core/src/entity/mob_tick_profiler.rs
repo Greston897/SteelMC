@@ -63,6 +63,14 @@ pub(crate) enum MobTickPhase {
     MoveResolve,
     /// Step-up search in movement physics.
     MoveStepUp,
+    /// Commit the resolved position to the entity and spatial index.
+    MovePosition,
+    /// Refresh the supporting block after moving.
+    MoveSupport,
+    /// Apply fall damage and refresh fluid contact after moving.
+    MoveFall,
+    /// Apply movement-related callbacks and game events.
+    MoveEffects,
     /// Movement-snapshot bookkeeping before the block sweep.
     TravelSnapshot,
     /// `step_on` block behavior for the block below the entity.
@@ -78,7 +86,7 @@ pub(crate) enum MobTickPhase {
 }
 
 impl MobTickPhase {
-    const ALL: [Self; 26] = [
+    const ALL: [Self; 30] = [
         Self::BaseTick,
         Self::EffectsEquipment,
         Self::Ai,
@@ -105,6 +113,10 @@ impl MobTickPhase {
         Self::MoveWorldCollisions,
         Self::MoveResolve,
         Self::MoveStepUp,
+        Self::MovePosition,
+        Self::MoveSupport,
+        Self::MoveFall,
+        Self::MoveEffects,
     ];
 
     const fn name(self) -> &'static str {
@@ -129,6 +141,10 @@ impl MobTickPhase {
             Self::MoveWorldCollisions => "entity_move.world_collisions",
             Self::MoveResolve => "entity_move.resolve",
             Self::MoveStepUp => "entity_move.step_up",
+            Self::MovePosition => "entity_move.position",
+            Self::MoveSupport => "entity_move.support",
+            Self::MoveFall => "entity_move.fall",
+            Self::MoveEffects => "entity_move.effects",
 
             Self::TravelSnapshot => "mob_tick.travel.snapshot",
             Self::TravelStepOn => "mob_tick.travel.step_on",
@@ -167,6 +183,10 @@ impl MobTickPhase {
             Self::MoveWorldCollisions => 23,
             Self::MoveResolve => 24,
             Self::MoveStepUp => 25,
+            Self::MovePosition => 26,
+            Self::MoveSupport => 27,
+            Self::MoveFall => 28,
+            Self::MoveEffects => 29,
         }
     }
 }

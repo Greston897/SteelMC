@@ -7,6 +7,7 @@ use crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache;
 use crate::entity::{
     entities::objects::vehicles::{AbstractBoat, AbstractMinecart},
     leash::Leashable,
+    mob_tick_profiler::{MobTickPhase, phase_span},
     pushing::EntityPush,
 };
 use crate::scoreboard::ScoreHolder;
@@ -3789,6 +3790,7 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
 
         // Update entity state
         if should_apply_resolved_movement(movement, result.actual_movement) {
+            let _span = phase_span(MobTickPhase::MovePosition);
             self.reset_fall_distance_on_resetting_clip(&world, result.actual_movement);
             if let Err(error) = self.try_set_position(result.final_position) {
                 log::debug!(
@@ -3810,6 +3812,7 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
             movement,
         );
         let ground_contact = if vertical_state_update.refreshes_state() {
+            let _span = phase_span(MobTickPhase::MoveSupport);
             self.ground_contact_after_movement(result.on_ground, Some(result.actual_movement))
         } else {
             self.base().ground_contact()
@@ -3817,10 +3820,11 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
         self.base()
             .set_movement_flags(movement_flags, ground_contact);
 
-        if self.is_server_driven_movement()
-            && Arc::clone(&self).apply_fall_damage_after_move(&result, &world)
-        {
-            return Some(result);
+        if self.is_server_driven_movement() {
+            let _span = phase_span(MobTickPhase::MoveFall);
+            if Arc::clone(&self).apply_fall_damage_after_move(&result, &world) {
+                return Some(result);
+            }
         }
 
         // Vanilla: Entity.move() zeros velocity components on collision.
@@ -3876,7 +3880,10 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
             self.set_velocity(next_velocity);
         }
 
-        self.apply_movement_side_effects_after_move(&world, result.actual_movement);
+        {
+            let _span = phase_span(MobTickPhase::MoveEffects);
+            self.apply_movement_side_effects_after_move(&world, result.actual_movement);
+        }
 
         // Leaf: skip the block speed-factor probe when the planar velocity is
         // negligible or the factor is neutral. `block_speed_factor` reads the block
