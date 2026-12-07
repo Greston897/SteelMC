@@ -11,6 +11,8 @@ name: Full Conformance
 
 on:
   push:
+    paths-ignore:
+      - '**/*.md'
   pull_request:
   workflow_dispatch:
 

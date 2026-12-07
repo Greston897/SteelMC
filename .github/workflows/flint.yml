@@ -4,6 +4,8 @@ on:
   push:
     branches: ['**']
     tags: ['**']
+    paths-ignore:
+      - '**/*.md'
   pull_request:
 
 
@@ -13,6 +15,11 @@ env:
 
 permissions:
   contents: write
+
+# Keep a running verification, but supersede stale pending commits.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   test:

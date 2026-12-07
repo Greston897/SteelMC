@@ -14,6 +14,11 @@ on:
 permissions:
   contents: write
 
+# Keep a running verification, but supersede stale pending commits.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   paired:
     runs-on: ubuntu-latest

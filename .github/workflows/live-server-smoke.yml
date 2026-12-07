@@ -2,6 +2,8 @@ name: Live Server Smoke
 
 on:
   push:
+    paths-ignore:
+      - '**/*.md'
   pull_request:
   workflow_dispatch:
 
@@ -9,7 +11,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: live-server-smoke-${{ github.ref }}-${{ github.sha }}
+  group: live-server-smoke-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:

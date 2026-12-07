@@ -16,7 +16,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: headless-source-coverage-${{ github.ref }}-${{ github.sha }}
+  group: headless-source-coverage-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:

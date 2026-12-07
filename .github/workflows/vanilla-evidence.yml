@@ -2,6 +2,8 @@ name: Vanilla Evidence
 
 on:
   push:
+    paths-ignore:
+      - '**/*.md'
   pull_request:
   workflow_dispatch:
 
@@ -9,7 +11,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: vanilla-evidence-${{ github.ref }}-${{ github.sha }}
+  group: vanilla-evidence-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
