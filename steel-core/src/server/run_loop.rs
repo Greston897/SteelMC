@@ -116,7 +116,8 @@ impl Server {
             if self.config.misc.shutdown_message.is_empty() {
                 player.disconnect(translations::MULTIPLAYER_DISCONNECT_SERVER_SHUTDOWN.msg());
             } else {
-                player.disconnect(TextComponent::plain(self.config.misc.shutdown_message.as_str()));
+                let message = self.config.misc.shutdown_message.to_owned();
+                player.disconnect(TextComponent::plain(message));
             }
             assert_eq!(
                 player.remove_all_menus(),
