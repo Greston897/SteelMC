@@ -50,15 +50,6 @@ use steel_utils::types::InteractionHand;
 
 const DEFAULT_STEP_HEIGHT: f32 = 0.6;
 
-/// Vanilla `Villager.registerGoals` avoidance selector.
-///
-/// Vanilla avoids the whole `Zombie` class, which covers husks, drowned, zombie
-/// villagers and zombified piglins, so the generated class-hierarchy flag is the
-/// right test rather than a single entity-type comparison.
-fn is_zombie(entity: &dyn LivingEntity, _world: &World) -> bool {
-    Entity::entity_type(entity).is_zombie
-}
-
 #[entity_behavior(class = "Villager")]
 /// The vanilla villager (profession, type and level live in the synced data).
 pub struct VillagerEntity {
@@ -128,7 +119,10 @@ impl VillagerEntity {
             goal_selector.add_goal(1, PanicGoal::new(2.0));
             // Vanilla `Villager.registerGoals`: `AvoidEntityGoal<Zombie>` at
             // priority 1 with an 8 block radius and 0.6 speed modifiers.
-            goal_selector.add_goal(1, AvoidEntityGoal::with_selector(8.0, 0.6, 0.6, is_zombie));
+            goal_selector.add_goal(
+                1,
+                AvoidEntityGoal::with_type_filter(8.0, 0.6, 0.6, |kind| kind.is_zombie),
+            );
             goal_selector.add_goal(2, BreedGoal::new(1.0));
             // Vanilla `Villager.registerGoals` walks back toward its home POI and
             // opens doors on the way, so a villager that strayed still returns.

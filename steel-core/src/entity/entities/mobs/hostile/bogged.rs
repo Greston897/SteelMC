@@ -113,11 +113,11 @@ impl BoggedEntity {
             goal_selector.add_goal(3, FleeSunGoal::new(1.0));
             goal_selector.add_goal(
                 3,
-                AvoidEntityGoal::with_selector(
+                AvoidEntityGoal::with_type_filter(
                     WOLF_AVOID_DISTANCE,
                     WOLF_FLEE_WALK_SPEED,
                     WOLF_FLEE_SPRINT_SPEED,
-                    |entity, _| entity.entity_type() == &vanilla_entities::WOLF,
+                    |kind| kind == &vanilla_entities::WOLF,
                 ),
             );
             goal_selector.add_goal(

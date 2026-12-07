@@ -1,3 +1,4 @@
+use steel_registry::entity_type::EntityTypeRef;
 use steel_utils::BlockPos;
 
 use super::random_pos::default_random_pos_away;
@@ -16,6 +17,7 @@ pub struct AvoidEntityGoal {
     walk_speed_modifier: f64,
     sprint_speed_modifier: f64,
     avoid_entity_targeting: TargetingConditions,
+    type_filter: Option<fn(EntityTypeRef) -> bool>,
 }
 
 impl AvoidEntityGoal {
@@ -42,10 +44,29 @@ impl AvoidEntityGoal {
             max_dist,
             walk_speed_modifier,
             sprint_speed_modifier,
+            type_filter: None,
             avoid_entity_targeting: TargetingConditions::for_combat()
                 .range(f64::from(max_dist))
                 .selector(selector),
         }
+    }
+    /// Reject unrelated entity types before evaluating targeting conditions.
+    /// The filter must depend only on the immutable entity type.
+    #[must_use]
+    pub(crate) fn with_type_filter(
+        max_dist: f32,
+        walk_speed_modifier: f64,
+        sprint_speed_modifier: f64,
+        type_filter: fn(EntityTypeRef) -> bool,
+    ) -> Self {
+        let mut goal = Self::with_selector(
+            max_dist,
+            walk_speed_modifier,
+            sprint_speed_modifier,
+            |_, _| true,
+        );
+        goal.type_filter = Some(type_filter);
+        goal
     }
 }
 
@@ -65,6 +86,9 @@ impl Goal for AvoidEntityGoal {
         let to_avoid = {
             let _span = phase_span(MobTickPhase::AiAvoidSearch);
             world.nearest_entity_in_aabb_matching(&search_box, mob.position(), |entity| {
+                if self.type_filter.is_some_and(|filter| !filter(entity.entity_type())) {
+                    return false;
+                }
                 entity.as_living_entity().is_some_and(|living| {
                     self.avoid_entity_targeting
                         .test(world.as_ref(), Some(mob), living)
@@ -154,6 +178,16 @@ mod tests {
         let pig = PigEntity::new(&vanilla_entities::PIG, 1, DVec3::ZERO, Weak::new());
 
         assert!(entity_selector::no_creative_or_spectator(&pig));
+    }
+
+    #[test]
+    fn type_filter_preserves_zombie_class_membership() {
+        init_vanilla_registry();
+        let goal = AvoidEntityGoal::with_type_filter(8.0, 0.6, 0.6, |kind| kind.is_zombie);
+        let filter = goal.type_filter.expect("type filter must be installed");
+        assert!(filter(&vanilla_entities::ZOMBIE));
+        assert!(filter(&vanilla_entities::HUSK));
+        assert!(!filter(&vanilla_entities::VILLAGER));
     }
 
     #[test]

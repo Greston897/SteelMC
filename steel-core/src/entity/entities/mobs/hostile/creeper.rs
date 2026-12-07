@@ -120,13 +120,12 @@ impl CreeperEntity {
             goal_selector.add_goal(0, FloatGoal::new(&mob_base));
             goal_selector.add_goal(
                 3,
-                AvoidEntityGoal::with_selector(
+                AvoidEntityGoal::with_type_filter(
                     FELINE_AVOID_DISTANCE,
                     FELINE_AVOID_WALK_SPEED,
                     FELINE_AVOID_SPRINT_SPEED,
-                    |entity, _| {
-                        entity.entity_type() == &vanilla_entities::CAT
-                            || entity.entity_type() == &vanilla_entities::OCELOT
+                    |kind| {
+                        kind == &vanilla_entities::CAT || kind == &vanilla_entities::OCELOT
                     },
                 ),
             );
