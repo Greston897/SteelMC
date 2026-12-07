@@ -108,9 +108,11 @@ impl<'a> EntityQueryEntries<'a> {
 
         if let Some(filter) = type_filter {
             for cell in cells {
-                entity_ids.extend(cell.iter().copied().filter(|slot| {
-                    filter(state.live_by_id.entry(*slot).entity.entity_type())
-                }));
+                entity_ids.extend(
+                    cell.iter()
+                        .copied()
+                        .filter(|slot| filter(state.live_by_id.entry(*slot).entity.entity_type())),
+                );
             }
         } else {
             for cell in cells {
