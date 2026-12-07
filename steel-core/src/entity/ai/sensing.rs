@@ -1,12 +1,11 @@
 //! Per-mob sensing caches.
 
-use rustc_hash::FxHashSet;
+use rustc_hash::FxHashMap;
 
 /// Vanilla `Sensing` line-of-sight cache.
 #[derive(Debug, Default)]
 pub(crate) struct Sensing {
-    seen: FxHashSet<i32>,
-    unseen: FxHashSet<i32>,
+    visibility: FxHashMap<i32, bool>,
 }
 
 impl Sensing {
@@ -18,8 +17,7 @@ impl Sensing {
 
     /// Clears per-tick sensing results.
     pub(crate) fn tick(&mut self) {
-        self.seen.clear();
-        self.unseen.clear();
+        self.visibility.clear();
     }
 
     /// Returns cached line-of-sight for `target_id`, computing it on first use.
@@ -28,20 +26,7 @@ impl Sensing {
         target_id: i32,
         test: impl FnOnce() -> bool,
     ) -> bool {
-        if self.seen.contains(&target_id) {
-            return true;
-        }
-        if self.unseen.contains(&target_id) {
-            return false;
-        }
-
-        let has_line_of_sight = test();
-        if has_line_of_sight {
-            self.seen.insert(target_id);
-        } else {
-            self.unseen.insert(target_id);
-        }
-        has_line_of_sight
+        *self.visibility.entry(target_id).or_insert_with(test)
     }
 }
 
@@ -72,6 +57,18 @@ mod tests {
             false
         }));
         assert_eq!(calls.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn sensing_keeps_independent_targets_and_clears_both_outcomes() {
+        let mut sensing = Sensing::new();
+        assert!(sensing.has_line_of_sight(1, || true));
+        assert!(!sensing.has_line_of_sight(2, || false));
+        assert!(sensing.has_line_of_sight(1, || false));
+        assert!(!sensing.has_line_of_sight(2, || true));
+        sensing.tick();
+        assert!(!sensing.has_line_of_sight(1, || false));
+        assert!(sensing.has_line_of_sight(2, || true));
     }
 
     #[test]
