@@ -1,4 +1,5 @@
 use std::env;
+use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Cursor, Write as _};
 use std::path::Path;
@@ -123,6 +124,29 @@ fn stress_warmup_ticks() -> u64 {
         .ok()
         .and_then(|raw| raw.parse().ok())
         .unwrap_or(2)
+}
+
+fn crowd_benchmark_diagnostics(
+    elapsed_ms: &[f64],
+    warmup_ticks: u64,
+    ticking_start: usize,
+    ticking_end: usize,
+) -> String {
+    let mut diagnostics = format!(
+        "bench_population: warmup_ticks={warmup_ticks} ticking_start={ticking_start} ticking_end={ticking_end}\n"
+    );
+    let window_size = elapsed_ms.len().div_ceil(4).max(1);
+    for (index, window) in elapsed_ms.chunks(window_size).enumerate() {
+        let mean = window.iter().sum::<f64>() / window.len() as f64;
+        let max = window.iter().copied().fold(0.0_f64, f64::max);
+        let _ = writeln!(
+            diagnostics,
+            "bench_window: index={} ticks={} avg_ms={mean:.4} max_ms={max:.4}",
+            index + 1,
+            window.len()
+        );
+    }
+    diagnostics
 }
 
 fn emit_ci_report_section(slug: &str, section_title: &str, body: &str) {
@@ -893,20 +917,12 @@ fn mspt_probe_entity_crowd_collision_and_ai() {
     let report = server
         .mspt_profiler
         .format_full_report(MsptSortBy::Avg, Some(&ctx));
-    let mut diagnostics = format!(
-        "bench_population: warmup_ticks={warmup_ticks} ticking_start={ticking_start} ticking_end={}\n",
-        world.entity_manager().ticking_entity_count()
+    let diagnostics = crowd_benchmark_diagnostics(
+        &elapsed_ms,
+        warmup_ticks,
+        ticking_start,
+        world.entity_manager().ticking_entity_count(),
     );
-    let window_size = ticks.div_ceil(4);
-    for (index, window) in elapsed_ms.chunks(window_size).enumerate() {
-        let mean = window.iter().sum::<f64>() / window.len() as f64;
-        let max = window.iter().copied().fold(0.0_f64, f64::max);
-        diagnostics.push_str(&format!(
-            "bench_window: index={} ticks={} avg_ms={mean:.4} max_ms={max:.4}\n",
-            index + 1,
-            window.len()
-        ));
-    }
     let report = format!("{report}\n{diagnostics}");
     emit_ci_report_section(
         "02_entity_crowd",

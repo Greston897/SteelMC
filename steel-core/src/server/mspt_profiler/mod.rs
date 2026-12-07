@@ -856,8 +856,7 @@ fn append_report_header(
     let _ = writeln!(
         out,
         "tick_ms_since_reset: avg={:.3} (tick_ms avg and percentiles use last {} ticks; process shares use since-reset avg)",
-        snapshot.overall_avg_tick_ms,
-        ROLLING_WINDOW_TICKS,
+        snapshot.overall_avg_tick_ms, ROLLING_WINDOW_TICKS,
     );
 
     if let Some(ctx) = server_context {
