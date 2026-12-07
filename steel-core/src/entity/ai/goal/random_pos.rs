@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::f64::consts::{FRAC_PI_2, SQRT_2};
 
 use glam::DVec3;
@@ -7,21 +6,11 @@ use steel_utils::BlockPos;
 use steel_utils::random::{Random, legacy_random::LegacyRandom};
 
 use crate::entity::PathfinderMob;
-use crate::entity::ai::path::{PathTypeCache, PathfindingContext};
+use crate::entity::ai::path::PathfindingContext;
 use crate::entity::ai::walk::WalkPathEvaluator;
 use crate::fluid::FluidStateExt as _;
 
 const RANDOM_POS_ATTEMPTS: usize = 10;
-
-thread_local! {
-    /// Reusable scratch cache, cleared before each independent position classification.
-    /// This prevents stale values from another world or an earlier block update.
-    static GOAL_PATH_TYPE_CACHE: RefCell<PathTypeCache> = RefCell::new(PathTypeCache::new());
-}
-
-fn with_goal_path_type_cache<R>(f: impl FnOnce(&mut PathTypeCache) -> R) -> R {
-    GOAL_PATH_TYPE_CACHE.with_borrow_mut(f)
-}
 
 pub(super) fn default_random_pos(
     mob: &(impl PathfinderMob + ?Sized),
@@ -282,13 +271,10 @@ fn has_malus(mob: &(impl PathfinderMob + ?Sized), pos: BlockPos) -> bool {
         return true;
     };
     let mob_position = mob.block_position();
-    // Only reuse classifications within this probe: blocks and even the world can
-    // change between calls on the same worker thread.
-    let path_type = with_goal_path_type_cache(|cache| {
-        cache.clear();
-        let mut context = PathfindingContext::with_cache(world.as_ref(), mob_position, cache);
-        WalkPathEvaluator::path_type_static(&mut context, pos)
-    });
+    // Each block in this single classification is visited at most once, so a
+    // cross-probe cache only adds hashing and can retain stale world state.
+    let mut context = PathfindingContext::new(world.as_ref(), mob_position);
+    let path_type = WalkPathEvaluator::path_type_static(&mut context, pos);
     mob.get_pathfinding_malus(path_type) != 0.0
 }
 
