@@ -84,6 +84,7 @@ fn packaged_config_matches_the_runtime_config_defaults() {
         chunk_encoding_threads,
         rcon,
         performance,
+        misc,
     } = config.server.into_runtime_config();
     let defaults = RuntimeConfig::default();
 
@@ -140,6 +141,7 @@ fn packaged_config_matches_the_runtime_config_defaults() {
     assert_eq!(chunk_encoding_threads, None);
     assert_eq!(rcon, defaults.rcon);
     assert_eq!(performance, defaults.performance);
+    assert_eq!(misc, defaults.misc);
 }
 
 #[test]
