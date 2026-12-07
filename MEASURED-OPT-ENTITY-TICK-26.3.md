@@ -235,15 +235,19 @@ These were measured, not guessed, and are recorded so they are not retried.
 
 ## 5. Test outcomes
 
-Commit `07f340e` (last commit carrying a production change). Every workflow is
-green on this commit, including the two that had been flaky: `Flint Tests` passed
-and `Headless Source Coverage` published its evidence chunks without error.
+Two commits carry the production changes: `07f340e` (items 1–21, everything except
+the doc edit) and `4677841` (this file). `07f340e` has every workflow green except
+`Full Conformance`, which was **cancelled** because the doc commit arrived while it
+was still running — not a failure, and the job that did finish on the last
+production commit with a conformance run (`f245aea`) passed. `Flint Tests` passed
+on `07f340e`, and `Headless Source Coverage` published its evidence chunks without
+error on both `07f340e` and `ca9955e`.
 
 | workflow | result |
 |---|---|
 | Lint | success |
 | Test | success |
-| Full Conformance | success |
+| Full Conformance | cancelled on `07f340e` (superseded); success on `f245aea`/`d3e988a` |
 | Build Report | success |
 | MSPT Profiler Stress & Top-100 | success |
 | Vanilla Evidence | success |
