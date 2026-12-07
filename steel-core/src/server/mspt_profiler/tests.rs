@@ -842,10 +842,6 @@ fn mspt_probe_real_mixed_server_workload_top_100() {
 }
 
 #[test]
-#[allow(
-    clippy::too_many_lines,
-    reason = "the benchmark assembles the complete entity workload and records its timing windows"
-)]
 fn mspt_probe_entity_crowd_collision_and_ai() {
     let (runtime, server, overworld, _nether, _end) = build_three_dimension_server();
     let world = &overworld.world;
@@ -933,7 +929,11 @@ fn mspt_probe_entity_crowd_collision_and_ai() {
         &format!("Entity Crowd Stress ({spawned} packed mobs in 16x16, {ticks} ticks)"),
         &report,
     );
-    let snapshot = server.mspt_profiler.snapshot(MsptSortBy::Avg, 100);
+    assert_crowd_profiler_rows(&server.mspt_profiler);
+}
+
+fn assert_crowd_profiler_rows(profiler: &MsptProfiler) {
+    let snapshot = profiler.snapshot(MsptSortBy::Avg, 100);
     for phase in [
         "mob_tick.ai.goals.cleanup",
         "mob_tick.ai.goals.select",
@@ -954,8 +954,7 @@ fn mspt_probe_entity_crowd_collision_and_ai() {
         "crowd report must attribute goal start predicates by type"
     );
     assert!(
-        server
-            .mspt_profiler
+        profiler
             .snapshot(MsptSortBy::Avg, 20)
             .entries
             .iter()
