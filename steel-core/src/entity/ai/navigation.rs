@@ -667,11 +667,12 @@ impl PathNavigation {
             let is_close_enough_to_current_node = x_distance < max_distance_to_waypoint
                 && z_distance < max_distance_to_waypoint
                 && y_distance < 1.0;
-            let should_cut_corner = path
-                .next_node()
-                .is_some_and(|node| can_cut_corner(node.path_type))
-                && should_target_next_node_in_direction(path, context.ground_mob_position);
-            if is_close_enough_to_current_node || should_cut_corner {
+            if is_close_enough_to_current_node
+                || (path
+                    .next_node()
+                    .is_some_and(|node| can_cut_corner(node.path_type))
+                    && should_target_next_node_in_direction(path, context.ground_mob_position))
+            {
                 path.advance();
             }
 
