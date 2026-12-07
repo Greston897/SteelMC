@@ -33,20 +33,8 @@ jobs:
           import sys
           path = Path(sys.argv[1])
           text = path.read_text()
-          old = """        let mut goal = Self::with_selector(
-              max_dist,
-              walk_speed_modifier,
-              sprint_speed_modifier,
-              |_, _| true,
-          );
-          goal.type_filter = Some(type_filter);
-          goal"""
-          new = """        Self::with_selector(
-              max_dist,
-              walk_speed_modifier,
-              sprint_speed_modifier,
-              move |entity, _| type_filter(entity.entity_type()),
-          )"""
+          old = '        let mut goal = Self::with_selector(\n            max_dist,\n            walk_speed_modifier,\n            sprint_speed_modifier,\n            |_, _| true,\n        );\n        goal.type_filter = Some(type_filter);\n        goal'
+          new = '        Self::with_selector(\n            max_dist,\n            walk_speed_modifier,\n            sprint_speed_modifier,\n            move |entity, _| type_filter(entity.entity_type()),\n        )'
           if text.count(old) != 1:
               raise SystemExit('baseline transformation no longer matches source')
           path.write_text(text.replace(old, new))
