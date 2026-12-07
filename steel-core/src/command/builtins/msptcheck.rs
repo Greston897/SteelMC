@@ -20,9 +20,10 @@ use super::super::{
     },
     registration::CommandRegistration,
 };
+use crate::command::sender::CommandSender;
 use crate::server::mspt_profiler::{
-    ENTRIES_PER_PAGE, MAX_TOP_ENTRIES, MsptProcessStats, MsptReportSnapshot, MsptSortBy,
-    format_report_text,
+    ENTRIES_PER_PAGE, MAX_CLIPBOARD_REPORT_BYTES, MAX_TOP_ENTRIES, MsptProcessStats,
+    MsptReportSnapshot, MsptServerContext, MsptSortBy, format_report_text,
 };
 
 const MAX_PAGES: i32 = (MAX_TOP_ENTRIES / ENTRIES_PER_PAGE) as i32;
@@ -116,18 +117,30 @@ fn dump_report(context: &SteelCommandContext<CommandSource>) -> Result<i32, Comm
         .mspt_profiler
         .snapshot(MsptSortBy::Avg, MAX_TOP_ENTRIES);
     let server_ctx = server.mspt_server_context();
-    let clipboard_report = server
-        .mspt_profiler
-        .format_clipboard_report(MsptSortBy::Avg, Some(&server_ctx));
-    let full_text = format_report_text(&snapshot, Some(&server_ctx), Some(12_000));
-
-    let message = TextComponent::plain("")
-        .add_child(TextComponent::plain(full_text).color(Color::Gray))
-        .add_child(TextComponent::plain("\n"))
-        .add_child(copy_report_button(clipboard_report, snapshot.entries.len()));
-
+    let console = matches!(context.source().sender(), CommandSender::Console);
+    let message = build_dump_component(&snapshot, &server_ctx, console);
     context.source().send_system_message(&message);
     Ok(snapshot.entries.len() as i32)
+}
+
+fn build_dump_component(
+    snapshot: &MsptReportSnapshot,
+    server_ctx: &MsptServerContext,
+    console: bool,
+) -> TextComponent {
+    if console {
+        return TextComponent::plain(format_report_text(snapshot, Some(server_ctx), None));
+    }
+    let clipboard_report = format_report_text(
+        snapshot,
+        Some(server_ctx),
+        Some(MAX_CLIPBOARD_REPORT_BYTES),
+    );
+    let text = format_report_text(snapshot, Some(server_ctx), Some(12_000));
+    TextComponent::plain("")
+        .add_child(TextComponent::plain(text).color(Color::Gray))
+        .add_child(TextComponent::plain("\n"))
+        .add_child(copy_report_button(clipboard_report, snapshot.entries.len()))
 }
 
 #[expect(
@@ -385,8 +398,9 @@ fn copy_report_button(clipboard_report: String, entry_count: usize) -> TextCompo
 #[cfg(test)]
 mod tests {
     use super::super::create_dispatcher;
-    use super::build_page_component;
-    use crate::server::mspt_profiler::{MsptProfiler, MsptSortBy};
+    use super::{build_dump_component, build_page_component};
+    use crate::server::mspt_profiler::{MsptCategory, MsptProfiler, MsptServerContext, MsptSortBy};
+    use std::time::Duration;
     use text_components::{TextComponent, content::Content};
 
     fn flatten(component: &TextComponent, out: &mut String) {
@@ -408,6 +422,30 @@ mod tests {
         assert!(text.contains("recent ticks: avg"));
         assert!(text.contains("since reset: avg"));
         assert!(text.contains("Background spans can overlap ticks."));
+    }
+
+    #[test]
+    fn console_dump_contains_all_ranked_rows_without_clipboard_button() {
+        let profiler = MsptProfiler::new();
+        profiler.record_tick_total(Duration::from_millis(10));
+        for index in 0..100 {
+            profiler.record_dynamic_span(
+                MsptCategory::Entity,
+                "minecraft:overworld",
+                &format!("synthetic_process_{index:03}"),
+                Duration::from_micros(100 - index),
+                1,
+                "test location with enough characters to exercise the chat size limit",
+                "test hint",
+            );
+        }
+        let snapshot = profiler.snapshot(MsptSortBy::Avg, 100);
+        let page = build_dump_component(&snapshot, &MsptServerContext::default(), true);
+        let mut text = String::new();
+        flatten(&page, &mut text);
+        assert!(text.len() > 12_000);
+        assert!(text.contains("synthetic_process_099"));
+        assert!(!text.contains("[Copy Full Report]"));
     }
 
     #[test]
