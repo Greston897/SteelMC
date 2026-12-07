@@ -28,6 +28,8 @@ use crate::world::{LevelReader, World, is_redstone_conductor};
 use crate::worldgen::generators::vanilla::fuzzed_biome_at_block;
 
 /// Ticks between two natural-spawn passes (vanilla `SPAWN_INTERVAL`).
+///
+/// `[server.performance] mob_spawn_interval_ticks` defaults to this value.
 pub const SPAWN_INTERVAL: usize = 400;
 
 /// Vanilla `NaturalSpawner.SPAWN_DISTANCE_CHUNK`: the spawn ring around a player.
@@ -88,7 +90,11 @@ pub fn count_category(world: &World, category: MobCategory) -> usize {
 /// Returns the number of mobs spawned.
 pub fn tick_natural_spawning(world: &Arc<World>, tick_count: usize) -> usize {
     let performance = world.performance_config();
-    let spawn_interval = performance.mob_spawn_interval_ticks.max(1) as usize;
+    let spawn_interval = if performance.mob_spawn_interval_ticks == 0 {
+        SPAWN_INTERVAL
+    } else {
+        performance.mob_spawn_interval_ticks as usize
+    };
     if !tick_count.is_multiple_of(spawn_interval) {
         return 0;
     }
