@@ -824,8 +824,12 @@ impl World {
         type_filter: Option<fn(EntityTypeRef) -> bool>,
         predicate: impl FnMut(&dyn Entity) -> bool,
     ) -> Option<SharedEntity> {
-        self.entity_manager
-            .nearest_entity_in_aabb_matching_type(aabb, origin, type_filter, predicate)
+        self.entity_manager.nearest_entity_in_aabb_matching_type(
+            aabb,
+            origin,
+            type_filter,
+            predicate,
+        )
     }
 
     /// Gets the nearest player to `position` within `max_distance`.
