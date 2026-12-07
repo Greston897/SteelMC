@@ -18,7 +18,7 @@
 | 0010 | `0010-Predict-Halloween.patch` | Ожидает анализа. |
 | 0011 | `0011-Move-random-tick-random.patch` | Ожидает анализа. |
 | 0012 | `0012-Optimize-random-calls-in-chunk-ticking.patch` | Ожидает анализа. |
-| 0013 | `0013-Check-targeting-range-before-getting-visibility.patch` | Ожидает анализа. |
+| 0013 | `0013-Check-targeting-range-before-getting-visibility.patch` | Частично исследован: Leaf сначала проверяет расстояние по верхней границе видимости 10; в Steel `get_visibility_percent` — переопределяемый метод трейта, общий контракт верхней границы не гарантирован. Ранний отказ отложен до проверки всех реализаций и контракта. |
 | 0014 | `0014-Make-EntityCollisionContext-a-live-representation.patch` | Ожидает анализа. |
 | 0015 | `0015-Remove-lambda-from-ticking-guard.patch` | Ожидает анализа. |
 | 0016 | `0016-SIMD-support.patch` | Ожидает анализа. |
@@ -47,19 +47,19 @@
 | 0039 | `0039-Make-logging-login-locations-configurable.patch` | Ожидает анализа. |
 | 0040 | `0040-Reduce-array-allocations.patch` | Ожидает анализа. |
 | 0041 | `0041-Optimize-sun-burn-tick.patch` | Частично: Steel вычисляет `eye_pos` один раз на вызов и имеет ранние проверки; межтиковый кеш требует проверки изменения высоты глаз и позы. |
-| 0042 | `0042-Reduce-lambda-and-Optional-allocation-in-EntityBased.patch` | Ожидает анализа. |
-| 0043 | `0043-Replace-throttle-tracker-map-with-optimized-collecti.patch` | Ожидает анализа. |
-| 0044 | `0044-Cache-ShapePairKey-hash.patch` | Ожидает анализа. |
-| 0045 | `0045-Replace-division-by-multiplication-in-CubePointRange.patch` | Ожидает анализа. |
+| 0042 | `0042-Reduce-lambda-and-Optional-allocation-in-EntityBased.patch` | Исследован diff: Leaf избегает Java `Optional.map` и повторной упаковки при взрыве; Rust `Option<f32>` хранится как значение, Java-аллокация не переносится напрямую. Проверка остальных путей взрыва и измерение ещё нужны. |
+| 0043 | `0043-Replace-throttle-tracker-map-with-optimized-collecti.patch` | Исследован diff: замена Java map адресов на primitive-long map для connection throttle; Rust не использует Java boxing. Наличие и реализация соответствующего throttling требуют отдельной проверки. |
+| 0044 | `0044-Cache-ShapePairKey-hash.patch` | Исследован diff: Leaf кэширует identity hash пары форм; необходимо отдельно проверить устройство кэша форм Steel и профиль, прямого переноса Java key нет. |
+| 0045 | `0045-Replace-division-by-multiplication-in-CubePointRange.patch` | Исследован diff: предварительно вычисленный обратный делитель для координат формы. Умножение может отличаться от деления округлением; отложено до проверки представления форм и точной эквивалентности. |
 | 0046 | `0046-Replace-parts-by-size-in-CubePointRange.patch` | Ожидает анализа. |
 | 0047 | `0047-Check-frozen-ticks-before-landing-block.patch` | Уже есть ранняя проверка `ticks_frozen` до чтения блока; `living_entity.rs::try_add_frost`. |
 | 0048 | `0048-Update-boss-bar-within-tick.patch` | Ожидает анализа. |
 | 0049 | `0049-Cache-world-generator-sea-level.patch` | Похожая стоимость отсутствует: `WorldGenContext::sea_level` возвращает сохранённое поле; сверить остальные генераторы отдельно. |
-| 0050 | `0050-Skip-secondary-POI-sensor-if-absent.patch` | Ожидает анализа. |
+| 0050 | `0050-Skip-secondary-POI-sensor-if-absent.patch` | Исследован diff: пустой secondary POI у профессии пропускает поиск сенсора. Наличие и реализацию этого сенсора в Steel ещё нужно проверить. |
 | 0051 | `0051-Skip-entity-move-if-movement-is-zero.patch` | Частичный аналог: нулевая дельта обрабатывается в `physics/entity_move.rs`; полный быстрый путь Entity имеет свои проверки состояния. |
 | 0052 | `0052-Store-mob-counts-in-an-array.patch` | Ожидает анализа. |
-| 0053 | `0053-Use-linked-map-for-entity-trackers.patch` | Ожидает анализа. |
-| 0054 | `0054-Optimize-sheep-offspring-color.patch` | Ожидает анализа. |
+| 0053 | `0053-Use-linked-map-for-entity-trackers.patch` | Исследован diff: Java linked primitive map ускоряет обход trackers; в Rust другая структура и сложность итерации, нужна проверка конкретного менеджера и замеры. |
+| 0054 | `0054-Optimize-sheep-offspring-color.patch` | Исследован diff: таблица смешивания шерсти и fallback к рецептам. Steel ищет рецепт через реестр (`sheep/mod.rs`), включая изменяемые рецепты; подмена таблицей без проверки приоритета datapack изменит результат, отложено. |
 | 0055 | `0055-Hide-flames-on-entities-with-fire-resistance.patch` | Ожидает анализа. |
 | 0056 | `0056-Skip-cloning-advancement-criteria.patch` | Ожидает анализа. |
 | 0057 | `0057-Reduce-block-destruction-packet-allocations.patch` | Ожидает анализа. |
