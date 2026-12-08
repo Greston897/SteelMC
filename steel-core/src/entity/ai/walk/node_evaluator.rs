@@ -102,8 +102,8 @@ impl WalkNodeEvaluator {
         self.jps_jump_cache.clear();
         // Periodically clean up stale entries to prevent unbounded growth.
         if self.generation % 32 == 0 {
-            self.mob_path_type_cache.retain(|_, (_, gen)| *gen == self.generation);
-            self.floor_level_cache.retain(|_, (_, gen)| *gen == self.generation);
+            self.mob_path_type_cache.retain(|_, (_, cached_gen)| *cached_gen == self.generation);
+            self.floor_level_cache.retain(|_, (_, cached_gen)| *cached_gen == self.generation);
         }
     }
 
@@ -553,12 +553,12 @@ impl WalkNodeEvaluator {
         let key = PackedBlockPos::from(pos).as_raw();
         match self.floor_level_cache.entry(key) {
             std::collections::hash_map::Entry::Occupied(mut entry) => {
-                let (value, gen) = entry.get_mut();
-                if *gen == self.generation {
+                let (value, cached_gen) = entry.get_mut();
+                if *cached_gen == self.generation {
                     *value
                 } else {
                     *value = self.get_floor_level(context, pos);
-                    *gen = self.generation;
+                    *cached_gen = self.generation;
                     *value
                 }
             }
@@ -580,12 +580,12 @@ impl WalkNodeEvaluator {
         let key = PackedBlockPos::from(BlockPos::new(x, y, z)).as_raw();
         match self.mob_path_type_cache.entry(key) {
             std::collections::hash_map::Entry::Occupied(mut entry) => {
-                let (value, gen) = entry.get_mut();
-                if *gen == self.generation {
+                let (value, cached_gen) = entry.get_mut();
+                if *cached_gen == self.generation {
                     *value
                 } else {
                     *value = self.get_path_type_of_mob(context, x, y, z);
-                    *gen = self.generation;
+                    *cached_gen = self.generation;
                     *value
                 }
             }
@@ -596,6 +596,15 @@ impl WalkNodeEvaluator {
             }
         }
     }
+
+    fn get_path_type_of_mob_uncached(
+        &mut self,
+        context: &mut PathfindingContext<'_>,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> PathType {
+        let key = PackedBlockPos::from(BlockPos::new(x, y, z)).as_raw();
         let computed = self.get_path_type_of_mob(context, x, y, z);
         self.mob_path_type_cache.insert(key, computed);
         computed
@@ -1081,4 +1090,5 @@ impl WalkNodeEvaluator {
 
 const fn clockwise_direction_index(index: usize) -> usize {
     (index + 1) % VANILLA_HORIZONTAL_DIRECTIONS.len()
+}
 }
