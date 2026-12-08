@@ -3,9 +3,11 @@
 use rustc_hash::FxHashMap;
 
 /// Vanilla `Sensing` line-of-sight cache.
+/// Uses a generation counter to avoid clearing the entire map each tick.
 #[derive(Debug, Default)]
 pub(crate) struct Sensing {
-    visibility: FxHashMap<i32, bool>,
+    visibility: FxHashMap<i32, (bool, u32)>,
+    generation: u32,
 }
 
 impl Sensing {
@@ -15,18 +17,39 @@ impl Sensing {
         Self::default()
     }
 
-    /// Clears per-tick sensing results.
+    /// Advances the generation counter for the new tick.
+    /// Entries with stale generation are treated as absent.
     pub(crate) fn tick(&mut self) {
-        self.visibility.clear();
+        self.generation = self.generation.wrapping_add(1);
+        // Periodically shrink the map to prevent unbounded growth from dead entities
+        if self.generation % 64 == 0 && self.visibility.len() > 256 {
+            self.visibility.retain(|_, (_, gen)| *gen == self.generation);
+        }
     }
 
-    /// Returns cached line-of-sight for `target_id`, computing it on first use.
+    /// Returns cached line-of-sight for `target_id`, computing it on first use this tick.
     pub(crate) fn has_line_of_sight(
         &mut self,
         target_id: i32,
         test: impl FnOnce() -> bool,
     ) -> bool {
-        *self.visibility.entry(target_id).or_insert_with(test)
+        match self.visibility.entry(target_id) {
+            rustc_hash::FxHashMap::Entry::Occupied(mut entry) => {
+                let (value, gen) = entry.get_mut();
+                if *gen == self.generation {
+                    *value
+                } else {
+                    *value = test();
+                    *gen = self.generation;
+                    *value
+                }
+            }
+            rustc_hash::FxHashMap::Entry::Vacant(entry) => {
+                let value = test();
+                entry.insert((value, self.generation));
+                value
+            }
+        }
     }
 }
 

@@ -1792,6 +1792,8 @@ impl World {
                         s.overload_tick_count.load(Ordering::Relaxed),
                     )
                 });
+        // Advance pathfinding generation counter for cache invalidation without clearing.
+        self.pathfinding_scratch.lock().evaluator.as_mut().map(|e| e.new_tick());
         // Lightest + critical first: border/weather/time are tiny and affect
         // player position/time sync, so they always run.
         let env_start = profiler.as_ref().map(|_| Instant::now());

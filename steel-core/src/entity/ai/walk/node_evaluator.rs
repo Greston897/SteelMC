@@ -4,8 +4,9 @@ use super::*;
 pub struct WalkNodeEvaluator {
     settings: MobPathSettings,
     nodes: NodeStore,
-    mob_path_type_cache: FxHashMap<i64, PathType>,
-    floor_level_cache: FxHashMap<i64, f64>,
+    mob_path_type_cache: FxHashMap<i64, (PathType, u32)>,
+    floor_level_cache: FxHashMap<i64, (f64, u32)>,
+    generation: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -73,6 +74,7 @@ impl WalkNodeEvaluator {
             nodes: NodeStore::new(),
             mob_path_type_cache: FxHashMap::default(),
             floor_level_cache: FxHashMap::default(),
+            generation: 0,
         }
     }
 
@@ -81,8 +83,19 @@ impl WalkNodeEvaluator {
     pub fn reset_for_settings(&mut self, settings: MobPathSettings) {
         self.settings = settings;
         self.nodes.clear();
-        self.mob_path_type_cache.clear();
-        self.floor_level_cache.clear();
+        // Caches are kept across searches within the same tick via generation counter.
+        // new_tick() should be called once per game tick from World::tick_game.
+    }
+
+    /// Call at the start of each game tick to invalidate caches without clearing.
+    /// This preserves the allocated map capacity across ticks.
+    pub fn new_tick(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        // Periodically clean up stale entries to prevent unbounded growth.
+        if self.generation % 32 == 0 {
+            self.mob_path_type_cache.retain(|_, (_, gen)| *gen == self.generation);
+            self.floor_level_cache.retain(|_, (_, gen)| *gen == self.generation);
+        }
     }
 
     #[must_use]
@@ -92,8 +105,8 @@ impl WalkNodeEvaluator {
 
     pub fn clear_nodes(&mut self) {
         self.nodes.clear();
-        self.mob_path_type_cache.clear();
-        self.floor_level_cache.clear();
+        // Don't clear caches - they persist across searches within the tick
+        // via the generation counter in new_tick()
     }
 
     #[must_use]
@@ -269,12 +282,23 @@ impl WalkNodeEvaluator {
 
     fn get_cached_floor_level(&mut self, context: &PathfindingContext<'_>, pos: BlockPos) -> f64 {
         let key = PackedBlockPos::from(pos).as_raw();
-        if let Some(&cached) = self.floor_level_cache.get(&key) {
-            return cached;
+        match self.floor_level_cache.entry(key) {
+            std::collections::hash_map::Entry::Occupied(mut entry) => {
+                let (value, gen) = entry.get_mut();
+                if *gen == self.generation {
+                    *value
+                } else {
+                    *value = self.get_floor_level(context, pos);
+                    *gen = self.generation;
+                    *value
+                }
+            }
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let value = self.get_floor_level(context, pos);
+                entry.insert((value, self.generation));
+                value
+            }
         }
-        let computed = self.get_floor_level(context, pos);
-        self.floor_level_cache.insert(key, computed);
-        computed
     }
 
     fn get_cached_path_type_of_mob(
@@ -285,9 +309,24 @@ impl WalkNodeEvaluator {
         z: i32,
     ) -> PathType {
         let key = PackedBlockPos::from(BlockPos::new(x, y, z)).as_raw();
-        if let Some(&cached) = self.mob_path_type_cache.get(&key) {
-            return cached;
+        match self.mob_path_type_cache.entry(key) {
+            std::collections::hash_map::Entry::Occupied(mut entry) => {
+                let (value, gen) = entry.get_mut();
+                if *gen == self.generation {
+                    *value
+                } else {
+                    *value = self.get_path_type_of_mob(context, x, y, z);
+                    *gen = self.generation;
+                    *value
+                }
+            }
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let value = self.get_path_type_of_mob(context, x, y, z);
+                entry.insert((value, self.generation));
+                value
+            }
         }
+    }
         let computed = self.get_path_type_of_mob(context, x, y, z);
         self.mob_path_type_cache.insert(key, computed);
         computed
