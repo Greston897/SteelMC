@@ -23,7 +23,7 @@ impl Sensing {
         self.generation = self.generation.wrapping_add(1);
         // Periodically shrink the map to prevent unbounded growth from dead entities
         if self.generation % 64 == 0 && self.visibility.len() > 256 {
-            self.visibility.retain(|_, (_, gen)| *gen == self.generation);
+            self.visibility.retain(|_, (_, cached_gen)| *cached_gen == self.generation);
         }
     }
 
@@ -35,12 +35,12 @@ impl Sensing {
     ) -> bool {
         match self.visibility.entry(target_id) {
             rustc_hash::FxHashMap::Entry::Occupied(mut entry) => {
-                let (value, gen) = entry.get_mut();
-                if *gen == self.generation {
+                let (value, cached_gen) = entry.get_mut();
+                if *cached_gen == self.generation {
                     *value
                 } else {
                     *value = test();
-                    *gen = self.generation;
+                    *cached_gen = self.generation;
                     *value
                 }
             }
