@@ -53,13 +53,22 @@ impl ChunkMap {
     /// Updates the player's status in the chunk map.
     pub fn update_player_status(&self, player: &Player) {
         let current_chunk_pos = ChunkPos::from_entity_pos(player.position());
+        let last_chunk_pos = *player.last_chunk_pos.lock();
+
+        // Fast path: player hasn't moved chunks and skip status hasn't changed
+        let skip_player = self.skip_player(player);
+        if current_chunk_pos == last_chunk_pos
+            && player.skip_player.load(Relaxed) == skip_player
+        {
+            return;
+        }
+
         *player.last_chunk_pos.lock() = current_chunk_pos;
         let view_distance = player.view_distance();
 
         let new_view = PlayerChunkView::new(current_chunk_pos, view_distance);
         let world = self.world_gen_context.world();
         let player_id = player.gameprofile.id();
-        let skip_player = self.skip_player(player);
         let mut last_view_guard = player.last_tracking_view.lock();
 
         let mut retired_center = None;

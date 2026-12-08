@@ -4396,28 +4396,76 @@ fn try_fast_stationary_ground_move<E: Entity + ?Sized>(
 }
 
 /// Whitelist of ordinary full-cube terrain blocks with default landing/standing behavior.
+/// Expanded to cover common building/terrain blocks to maximize fast-path hits.
 #[inline]
 fn is_simple_solid_floor_block(state: BlockStateId) -> bool {
     let block = state.get_block();
-    block == &vanilla_blocks::GRASS_BLOCK
-        || block == &vanilla_blocks::DIRT
-        || block == &vanilla_blocks::STONE
-        || block == &vanilla_blocks::DEEPSLATE
-        || block == &vanilla_blocks::COBBLESTONE
-        || block == &vanilla_blocks::SAND
-        || block == &vanilla_blocks::RED_SAND
-        || block == &vanilla_blocks::GRAVEL
-        || block == &vanilla_blocks::BEDROCK
-        || block == &vanilla_blocks::COARSE_DIRT
-        || block == &vanilla_blocks::PODZOL
-        || block == &vanilla_blocks::MYCELIUM
-        || block == &vanilla_blocks::NETHERRACK
-        || block == &vanilla_blocks::END_STONE
-        || block == &vanilla_blocks::SANDSTONE
-        || block == &vanilla_blocks::OAK_PLANKS
-        || block == &vanilla_blocks::SPRUCE_PLANKS
-        || block == &vanilla_blocks::BIRCH_PLANKS
-        || block == &vanilla_blocks::STONE_BRICKS
+    matches!(
+        block,
+        &vanilla_blocks::GRASS_BLOCK
+            | &vanilla_blocks::DIRT
+            | &vanilla_blocks::STONE
+            | &vanilla_blocks::DEEPSLATE
+            | &vanilla_blocks::COBBLESTONE
+            | &vanilla_blocks::SAND
+            | &vanilla_blocks::RED_SAND
+            | &vanilla_blocks::GRAVEL
+            | &vanilla_blocks::BEDROCK
+            | &vanilla_blocks::COARSE_DIRT
+            | &vanilla_blocks::PODZOL
+            | &vanilla_blocks::MYCELIUM
+            | &vanilla_blocks::NETHERRACK
+            | &vanilla_blocks::END_STONE
+            | &vanilla_blocks::SANDSTONE
+            | &vanilla_blocks::OAK_PLANKS
+            | &vanilla_blocks::SPRUCE_PLANKS
+            | &vanilla_blocks::BIRCH_PLANKS
+            | &vanilla_blocks::STONE_BRICKS
+            // Additional common floor blocks
+            | &vanilla_blocks::JUNGLE_PLANKS
+            | &vanilla_blocks::ACACIA_PLANKS
+            | &vanilla_blocks::DARK_OAK_PLANKS
+            | &vanilla_blocks::MANGROVE_PLANKS
+            | &vanilla_blocks::BAMBOO_PLANKS
+            | &vanilla_blocks::CHERRY_PLANKS
+            | &vanilla_blocks::SMOOTH_STONE
+            | &vanilla_blocks::SMOOTH_SANDSTONE
+            | &vanilla_blocks::SMOOTH_QUARTZ
+            | &vanilla_blocks::SMOOTH_RED_SANDSTONE
+            | &vanilla_blocks::POLISHED_ANDESITE
+            | &vanilla_blocks::POLISHED_DIORITE
+            | &vanilla_blocks::POLISHED_GRANITE
+            | &vanilla_blocks::POLISHED_DEEPSLATE
+            | &vanilla_blocks::ANDESITE
+            | &vanilla_blocks::DIORITE
+            | &vanilla_blocks::GRANITE
+            | &vanilla_blocks::TUFF
+            | &vanilla_blocks::CALCITE
+            | &vanilla_blocks::BLACKSTONE
+            | &vanilla_blocks::POLISHED_BLACKSTONE
+            | &vanilla_blocks::BASALT
+            | &vanilla_blocks::POLISHED_BASALT
+            | &vanilla_blocks::QUARTZ_BLOCK
+            | &vanilla_blocks::BRICKS
+            | &vanilla_blocks::NETHER_BRICKS
+            | &vanilla_blocks::RED_NETHER_BRICKS
+            | &vanilla_blocks::PRISMARINE
+            | &vanilla_blocks::PRISMARINE_BRICKS
+            | &vanilla_blocks::DARK_PRISMARINE
+            | &vanilla_blocks::SEA_LANTERN
+            | &vanilla_blocks::OBSIDIAN
+            | &vanilla_blocks::COPPER_BLOCK
+            | &vanilla_blocks::EXPOSED_COPPER
+            | &vanilla_blocks::WEATHERED_COPPER
+            | &vanilla_blocks::OXIDIZED_COPPER
+            | &vanilla_blocks::WAXED_COPPER_BLOCK
+            | &vanilla_blocks::WAXED_EXPOSED_COPPER
+            | &vanilla_blocks::WAXED_WEATHERED_COPPER
+            | &vanilla_blocks::WAXED_OXIDIZED_COPPER
+            | &vanilla_blocks::MUD
+            | &vanilla_blocks::PACKED_MUD
+            | &vanilla_blocks::MUD_BRICKS
+    )
 }
 
 /// Repositions a direct passenger from the vehicle's attachment point.

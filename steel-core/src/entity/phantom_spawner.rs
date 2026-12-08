@@ -134,10 +134,19 @@ fn phantom_candidate(player: &Player, world: &Arc<World>) -> bool {
 }
 
 /// Vanilla `LevelReader.canSeeSky`: nothing but air above the position.
+/// Optimized: uses heightmap to find top non-air block instead of linear scan.
 fn has_clear_sky(world: &Arc<World>, position: DVec3) -> bool {
     let x = position.x.floor() as i32;
     let z = position.z.floor() as i32;
     let y = position.y.floor() as i32;
+
+    // Use WORLD_SURFACE heightmap to find the highest non-air block
+    if let Some(highest_non_air) = world.height_at(HeightmapType::WorldSurface, x, z) {
+        // If highest non-air block is at or below player's feet, sky is clear
+        return highest_non_air <= y;
+    }
+
+    // Fallback: linear scan if heightmap unavailable
     let top = World::height(world) - 1;
     (y..=top).all(|column_y| {
         world
