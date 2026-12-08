@@ -1087,8 +1087,8 @@ impl WalkNodeEvaluator {
         node.cost_malus = path_type.default_malus();
         node.hash()
     }
+}
 
 const fn clockwise_direction_index(index: usize) -> usize {
     (index + 1) % VANILLA_HORIZONTAL_DIRECTIONS.len()
-}
 }
