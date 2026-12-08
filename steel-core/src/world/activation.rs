@@ -266,21 +266,21 @@ impl PlayerAnchor {
 
 /// Effective activation thresholds after optional high-player-count auto-scaling.
 #[derive(Clone, Copy, Debug)]
-struct EffectiveParams {
-    animals_sq: f64,
-    monsters_sq: f64,
-    raiders_sq: f64,
-    misc_sq: f64,
-    inactive_interval: u64,
-    dab_start_sq: f64,
-    dab_max_freq: u64,
-    corridor_radius_sq: f64,
-    sleeping_chunk_skip_sq: f64,
-    sleeping_chunk_corridor_sq: f64,
-    active_chunk_radius_blocks_sq: f64,
-    active_chunk_corridor_radius_sq: f64,
-    distant_chunk_interval: u64,
-    max_influence_radius: f64,
+pub(crate) struct EffectiveParams {
+    pub(crate) animals_sq: f64,
+    pub(crate) monsters_sq: f64,
+    pub(crate) raiders_sq: f64,
+    pub(crate) misc_sq: f64,
+    pub(crate) inactive_interval: u64,
+    pub(crate) dab_start_sq: f64,
+    pub(crate) dab_max_freq: u64,
+    pub(crate) corridor_radius_sq: f64,
+    pub(crate) sleeping_chunk_skip_sq: f64,
+    pub(crate) sleeping_chunk_corridor_sq: f64,
+    pub(crate) active_chunk_radius_blocks_sq: f64,
+    pub(crate) active_chunk_corridor_radius_sq: f64,
+    pub(crate) distant_chunk_interval: u64,
+    pub(crate) max_influence_radius: f64,
 }
 
 impl EffectiveParams {
@@ -478,6 +478,13 @@ impl WorldActivationSnapshot {
         self.enabled && !self.anchors.is_empty()
     }
 
+    /// Returns the effective activation parameters for this snapshot.
+    #[inline]
+    #[must_use]
+    pub(crate) const fn params(&self) -> EffectiveParams {
+        self.params
+    }
+
     /// Returns the number of player anchors captured in this snapshot.
     #[inline]
     #[must_use]
@@ -594,7 +601,7 @@ impl WorldActivationSnapshot {
 
     /// Queries `(min_direct_dist_sq, min_moving_segment_dist_sq)` for point `(x, z)` in O(1).
     #[inline]
-    fn query_distances(&self, x: f64, z: f64) -> (f64, f64) {
+    pub(crate) fn query_distances(&self, x: f64, z: f64) -> (f64, f64) {
         let mut best_direct = f64::INFINITY;
         let mut best_moving_seg = f64::INFINITY;
 
@@ -728,11 +735,21 @@ impl WorldActivationSnapshot {
             vel_sq > MOVING_ENTITY_IMMUNITY_VEL_SQ
         };
 
+        // Optimization: Allow passive flying mobs (bees, parrots, bats) to sleep when far from players.
+        // These mobs don't need complex AI - they can just hover/glide in place.
+        // Check if entity is a passive flying mob that can safely sleep.
+        let is_passive_flyer = mob.is_some_and(|m| {
+            let cat = m.entity_type().mob_category;
+            matches!(cat, MobCategory::Creature | MobCategory::Ambient | MobCategory::WaterCreature | MobCategory::WaterAmbient | MobCategory::Axolotls)
+                && !on_ground
+                && !in_water
+        });
+
         // Dynamic gameplay immunities so player combat, falling, water, vehicles,
         // strong knockback impulses, and freshly spawned entities never appear frozen.
         // Ambient daylight fire and distant hurt ticks do not bypass DAB outside
         // `dab_start_distance`, while player-inflicted damage stays full 20 TPS.
-        if !on_ground
+        if (!on_ground && !is_passive_flyer)
             || in_water
             || vel_immune
             || entity.has_passengers()
@@ -790,7 +807,7 @@ impl WorldActivationSnapshot {
     }
 
     #[inline]
-    fn activation_range_sq(&self, entity_type: EntityTypeRef) -> f64 {
+    pub(crate) fn activation_range_sq(&self, entity_type: EntityTypeRef) -> f64 {
         if RAIDER_ENTITY_TYPES.contains(&(ptr::from_ref(entity_type) as usize)) {
             return self.params.raiders_sq;
         }

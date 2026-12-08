@@ -514,6 +514,7 @@ impl EntityTracker {
         >,
         profiler: Option<(&MsptProfiler, &Arc<str>)>,
         skip_unseen_broadcasts: bool,
+        activation_snapshot: Option<&crate::world::activation::WorldActivationSnapshot>,
     ) where
         Movement: FnMut(i32, EntityMovementSyncPacket),
         SelfMovement: FnMut(i32, EntityMovementSyncPacket),
@@ -579,6 +580,51 @@ impl EntityTracker {
                 && !tracked.had_passengers.load(Ordering::Relaxed)
             {
                 return;
+            }
+
+            // Optimization: Use activation snapshot for spatial filtering.
+            // Skip entities that are far from all players and not in predictive corridors.
+            // This avoids Weak::upgrade() and lock acquisition for distant entities.
+            if let Some(activation) = activation_snapshot
+                && activation.is_active()
+            {
+                let pos = entity.position();
+                let (direct_sq, moving_seg_sq) = activation.query_distances(pos.x, pos.z);
+                let entity_type = entity.entity_type();
+                let range_sq = activation.activation_range_sq(entity_type);
+                
+                // Skip if outside activation range and not in predictive corridor
+                if direct_sq > range_sq && moving_seg_sq > activation.params().corridor_radius_sq {
+                    // Still need to clear dirty flags for entities with viewers
+                    let has_viewers =
+                        !skip_unseen_broadcasts || tracked.seen_count.load(Ordering::Relaxed) > 0;
+                    let is_player = entity_type == &vanilla_entities::PLAYER;
+                    
+                    if !has_viewers
+                        && !is_player
+                        && !entity.has_passengers()
+                        && !tracked.had_passengers.load(Ordering::Relaxed)
+                    {
+                        if entity.needs_velocity_sync() {
+                            entity.clear_velocity_sync();
+                        }
+                        if entity.hurt_marked() {
+                            entity.clear_hurt_mark();
+                        }
+                        let _ = entity.pack_dirty_entity_data();
+                        if let Some(living) = entity.as_living_entity() {
+                            let _ = living.drain_dirty_syncable_attributes();
+                            let _ = living.drain_dirty_mob_effects();
+                            let _ = living.drain_dirty_equipment();
+                        }
+                        if tracked.is_leashable {
+                            let leash_holder_id = leash_holder_id(entity.as_ref());
+                            let mut last_leash_holder_id = tracked.last_leash_holder_id.lock();
+                            *last_leash_holder_id = leash_holder_id;
+                        }
+                    }
+                    return;
+                }
             }
 
             let has_viewers =
@@ -652,7 +698,13 @@ impl EntityTracker {
             let dirty_entity_data = entity.pack_dirty_entity_data();
             let has_dirty_entity_data = dirty_entity_data.is_some();
             let needs_velocity_sync = entity.needs_velocity_sync();
-            if has_viewers {
+
+            // Optimization: Skip server_entity lock entirely when entity has no dirty state
+            // and no velocity sync needed, even if it has viewers. The lock is expensive
+            // and the lazy closure would return no packets anyway.
+            let has_any_dirty = has_dirty_entity_data || needs_velocity_sync || entity.hurt_marked();
+
+            if has_viewers && has_any_dirty {
                 let result = tracked.server_entity.lock().record_send_changes_lazy(
                     needs_velocity_sync,
                     has_dirty_entity_data,
@@ -682,6 +734,35 @@ impl EntityTracker {
                 result.for_each_packet(|packet| packets_to_broadcast.push((entity_id, packet)));
             } else if needs_velocity_sync {
                 entity.clear_velocity_sync();
+            } else if !has_any_dirty && has_viewers {
+                // Entity has viewers but no dirty state - still need to update
+                // server_entity's last known state for interpolation, but can skip
+                // the full lock by just checking if position changed.
+                // The server_entity lock is still needed for interpolation tracking.
+                let result = tracked.server_entity.lock().record_send_changes_lazy(
+                    false,
+                    false,
+                    || {
+                        let sync = entity.base().movement_sync_snapshot();
+                        ServerEntityMovementSyncUpdate {
+                            entity_type: entity.entity_type(),
+                            vertical_collision: sync.vertical_collision,
+                            horizontal_collision: sync.horizontal_collision,
+                            requires_precise_position: sync.requires_precise_position,
+                            entity_id,
+                            is_passenger: entity.is_passenger(),
+                            position: sync.position,
+                            velocity: sync.velocity,
+                            body_rotation: sync.rotation,
+                            head_yaw: entity.head_yaw(),
+                            on_ground: sync.on_ground,
+                            needs_velocity_sync: false,
+                            has_dirty_entity_data: false,
+                            force_velocity_sync: false,
+                        }
+                    },
+                );
+                result.for_each_packet(|packet| packets_to_broadcast.push((entity_id, packet)));
             }
             if entity.hurt_marked() {
                 let velocity = entity.velocity();

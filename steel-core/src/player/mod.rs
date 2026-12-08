@@ -3845,11 +3845,22 @@ impl LivingEntity for Player {
 
     fn ai_step(&self, entity: &SharedEntity) -> Option<MoveResult> {
         self.tick_regeneration();
-        if InventoryTickContext::tick_player_inventory(&self.get_world(), self) {
+        
+        // Optimization: Skip inventory tick when inventory hasn't changed
+        let mut tick_state = self.tick_state.lock();
+        let last_version = tick_state.last_inventory_version();
+        if let Some(new_version) = InventoryTickContext::tick_player_inventory(
+            &self.get_world(),
+            self,
+            last_version,
+        ) {
+            tick_state.set_last_inventory_version(new_version);
             // Vanilla `ServerPlayerEntity.playerTick` sends map updates for every
             // carried map, independently of the per-item color update.
             filled_map::send_map_packets(self);
         }
+        drop(tick_state);
+        
         if self.is_flying() && !self.is_passenger() {
             self.reset_fall_distance();
         }

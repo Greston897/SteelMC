@@ -60,11 +60,23 @@ impl ChunkMap {
                 .map(|_| FxHashMap::with_capacity_and_hasher(16, FxBuildHasher));
             let batch = BlockTickBatchGuard::new(world, ready_block_ticks);
             let block_behaviors = &*BLOCK_BEHAVIORS;
-            let mut chunk_cache = LocalFullChunkHolderCache::new();
+            
+            // Optimization: Only create chunk cache if there are multiple ticks
+            // that might benefit from it (same chunk). For single ticks or ticks
+            // in different chunks, the cache adds overhead.
+            let mut chunk_cache = if batch.ticks().len() > 1 {
+                Some(LocalFullChunkHolderCache::new())
+            } else {
+                None
+            };
+            
             for (index, tick) in batch.ticks().iter().enumerate() {
                 batch.start(index);
-                let state =
-                    world.get_block_state_with_local_holder_cache(tick.pos, &mut chunk_cache);
+                let state = if let Some(cache) = chunk_cache.as_mut() {
+                    world.get_block_state_with_local_holder_cache(tick.pos, cache)
+                } else {
+                    world.get_block_state(tick.pos)
+                };
                 if state.get_block() != tick.tick_type {
                     continue;
                 }
@@ -102,11 +114,23 @@ impl ChunkMap {
                 .map(|_| FxHashMap::with_capacity_and_hasher(4, FxBuildHasher));
             let batch = FluidTickBatchGuard::new(world, ready_fluid_ticks);
             let fluid_behaviors = &*FLUID_BEHAVIORS;
-            let mut chunk_cache = LocalFullChunkHolderCache::new();
+            
+            // Optimization: Only create chunk cache if there are multiple ticks
+            // that might benefit from it (same chunk). For single ticks or ticks
+            // in different chunks, the cache adds overhead.
+            let mut chunk_cache = if batch.ticks().len() > 1 {
+                Some(LocalFullChunkHolderCache::new())
+            } else {
+                None
+            };
+            
             for (index, tick) in batch.ticks().iter().enumerate() {
                 batch.start(index);
-                let state =
-                    world.get_block_state_with_local_holder_cache(tick.pos, &mut chunk_cache);
+                let state = if let Some(cache) = chunk_cache.as_mut() {
+                    world.get_block_state_with_local_holder_cache(tick.pos, cache)
+                } else {
+                    world.get_block_state(tick.pos)
+                };
                 let fluid_state = state.get_fluid_state();
 
                 // Only execute if the fluid at this location still matches the scheduled tick

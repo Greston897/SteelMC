@@ -189,6 +189,24 @@ impl Player {
     pub fn update_pose(&self) {
         let desired_pose = self.get_desired_pose();
         let is_spectator = self.game_mode() == GameType::Spectator;
+
+        // Fast path: if desired pose is Standing and player is already Standing
+        // with no passengers/spectator, skip collision checks entirely.
+        {
+            let state = self.base.state.lock();
+            let current_pose = state.pose;
+            drop(state);
+
+            if desired_pose == EntityPose::Standing
+                && current_pose == EntityPose::Standing
+                && !is_spectator
+                && !self.is_passenger()
+            {
+                // Already in correct pose - no collision check needed.
+                return;
+            }
+        }
+
         let actual_pose = if desired_pose == EntityPose::Standing
             && !is_spectator
             && !self.is_passenger()

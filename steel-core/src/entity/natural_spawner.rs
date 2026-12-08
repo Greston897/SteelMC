@@ -306,17 +306,37 @@ fn is_within_configured_spawn_range(world: &Arc<World>, chunk: ChunkPos) -> bool
     if configured == 0 {
         return true;
     }
+    
+    // Optimization: Cache player chunk positions to avoid recomputing
+    // for each spawn attempt. Use a static thread-local cache that's
+    // invalidated once per tick.
+    thread_local! {
+        static PLAYER_CHUNKS_CACHE: std::cell::RefCell<Option<(u64, Vec<ChunkPos>)>> = const { std::cell::RefCell::new(None) };
+    }
+    
+    let tick = world.game_time();
+    let player_chunks = PLAYER_CHUNKS_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.as_ref().is_some_and(|(t, _)| *t == tick) {
+            return cache.as_ref().unwrap().1.clone();
+        }
+        let mut chunks = Vec::with_capacity(world.players.len());
+        world.players.iter_players(|_uuid, player| {
+            chunks.push(ChunkPos::from_entity_pos(player.position()));
+            true
+        });
+        *cache = Some((tick, chunks.clone()));
+        chunks
+    });
+    
     let range = i32::from(configured);
     let range_squared = i64::from(range) * i64::from(range);
-    let mut within = false;
-    world.players.iter_players(|_uuid, player| {
-        let player_chunk = ChunkPos::from_entity_pos(player.position());
+    
+    player_chunks.iter().any(|player_chunk| {
         let dx = i64::from(chunk.x() - player_chunk.x());
         let dz = i64::from(chunk.z() - player_chunk.z());
-        within = dx * dx + dz * dz <= range_squared;
-        !within
-    });
-    within
+        dx * dx + dz * dz <= range_squared
+    })
 }
 
 /// Vanilla `NaturalSpawner.isRightDistanceToPlayerAndSpawnPoint`.

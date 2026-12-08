@@ -450,9 +450,25 @@ where
             self.work_available.notify_all();
         }
 
+        // MSPT имба: максимальный бюджет дрена пакетов на тик — предотвращает
+        // блокировку тика медленным входящим пакетом (spike до 56мс в профайлере).
+        // Ванилья не блокирует тик на обработку пакетов; пакеты обрабатываются асинхронно.
+        // Ставим жесткий лимит 2мс (10% от тика) — медленные пакеты переносятся на следующий тик.
+        const MAX_DRAIN_NANOS: u64 = 2_000_000; // 2ms в наносекундах
+        let drain_start = Instant::now();
+
         loop {
             let idle = self.idle.notified();
             if self.tick_drain_complete(before_sequence) {
+                break;
+            }
+            // Проверяем бюджет перед ожиданием — если превысили, прерываем дренаж
+            // и оставляем оставшиеся пакеты на следующий тик.
+            if drain_start.elapsed().as_nanos() as u64 >= MAX_DRAIN_NANOS {
+                tracing::debug!(
+                    elapsed_ms = drain_start.elapsed().as_millis(),
+                    "Packet drain budget exceeded, deferring remaining packets to next tick"
+                );
                 break;
             }
             idle.await;

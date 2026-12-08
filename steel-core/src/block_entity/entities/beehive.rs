@@ -280,6 +280,23 @@ impl BeehiveBlockEntity {
     fn tick_occupants(&self, world: &Arc<World>, pos: BlockPos) {
         let state = self.base.block_state();
         let front = state.get_value(FACING);
+
+        // Fast path: if bees can't be released (night/rain), just tick internal timers
+        // without acquiring the lock for the full release logic.
+        let can_release = world.is_day() && !world.is_raining();
+        if !can_release {
+            // Still need to tick occupant timers so they become ready when day returns.
+            let mut guard = self.state.lock();
+            if guard.stored.is_empty() {
+                return;
+            }
+            for mut occupant in take(&mut guard.stored) {
+                occupant.tick_and_ready(); // Just advance internal timer
+                guard.stored.push(occupant);
+            }
+            return;
+        }
+
         let exit_blocked = {
             let exit_pos = pos.relative(front);
             let exit_state = world.get_block_state(exit_pos);
@@ -293,8 +310,6 @@ impl BeehiveBlockEntity {
                 )
                 .is_empty()
         };
-
-        let can_release = world.is_day() && !world.is_raining();
 
         let honey_level = state.get_value(LEVEL_HONEY);
         let mut released_any = false;

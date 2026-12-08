@@ -185,9 +185,22 @@ impl BlockEntity for ChestBlockEntity {
     /// only work here is driving the lid controller and emitting event 1 on the
     /// transition.
     fn tick(&self, world: &Arc<World>) {
+        let openers = self.openers_counter.openers();
+
+        // Optimization: Fast path for chests with no openers and already closed lid.
+        // Avoids lock acquisition for the vast majority of chests (closed, no players).
+        if openers == 0 {
+            let lid = self.lid.lock();
+            if !lid.open {
+                return; // Already closed, no openers - nothing to do.
+            }
+            // Lid is open but no openers - need to animate closing.
+            drop(lid);
+        }
+
         let mut lid = self.lid.lock();
         let was_open = lid.open;
-        lid.tick_lid(self.openers_counter.openers());
+        lid.tick_lid(openers);
         // Vanilla broadcasts the event whenever `shouldBeOpen` or `open`
         // changes, which for a closed chest is exactly once per open.
         if lid.open != was_open {

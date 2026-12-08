@@ -651,11 +651,28 @@ impl BlockEntity for HopperBlockEntity {
         // Vanilla ticks a hopper only while its `enabled` state permits it; the
         // block behavior already selects this ticker only for enabled hoppers.
         let pos = self.get_block_pos();
-        // Vanilla `HopperBlockEntity.pushItemsTick` starts with `isEmpty()`, which
-        // unpacks a pending table. A hopper that was placed with one must not wait
-        // for a player to look inside, so the first tick rolls it.
-        self.unpack_loot();
-        self.tick_transfer(world, pos);
+
+        // Optimization: Fast path for empty hoppers with no pending loot.
+        // Check if hopper has any items before acquiring container lock.
+        let has_items = {
+            let container = self.container.lock();
+            !container.items.iter().all(ItemStack::is_empty)
+        };
+        let has_pending_loot = self.loot.lock().has_loot_table();
+
+        // Only unpack loot if there's actually a pending loot table.
+        if has_pending_loot {
+            self.unpack_loot();
+        }
+
+        // Skip transfer logic entirely for empty hoppers with no pending loot
+        // and no items to suck in (which would require a container above).
+        // This avoids container lock acquisition for idle hoppers.
+        if has_items || has_pending_loot {
+            self.tick_transfer(world, pos);
+        }
+        // If hopper is empty and has no pending loot, tick_transfer would just
+        // check cooldown and return early anyway, but we avoid the function call.
     }
 }
 

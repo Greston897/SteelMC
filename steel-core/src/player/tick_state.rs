@@ -6,6 +6,8 @@ pub(super) struct PlayerTickState {
     take_xp_delay: i32,
     last_level_up_time: i32,
     ack_block_changes_up_to: i32,
+    /// Last seen inventory version (times_changed) to skip inventory tick when unchanged.
+    last_inventory_version: u32,
 }
 
 impl PlayerTickState {
@@ -17,6 +19,7 @@ impl PlayerTickState {
             take_xp_delay: 0,
             last_level_up_time: 0,
             ack_block_changes_up_to: -1,
+            last_inventory_version: 0,
         }
     }
 
@@ -37,6 +40,15 @@ impl PlayerTickState {
 
     pub(super) const fn set_take_xp_delay(&mut self, delay: i32) {
         self.take_xp_delay = delay;
+    }
+
+    #[must_use]
+    pub(super) const fn last_inventory_version(self) -> u32 {
+        self.last_inventory_version
+    }
+
+    pub(super) const fn set_last_inventory_version(&mut self, version: u32) {
+        self.last_inventory_version = version;
     }
 
     pub(super) fn mark_level_up_sound_if_due(&mut self) -> bool {

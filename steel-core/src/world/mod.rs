@@ -2248,6 +2248,7 @@ impl World {
                 },
                 profiler_arg,
                 true,
+                Some(activation.as_ref()),
             );
             if let (Some(prof), Some(start)) = (profiler.as_deref(), tracker_start) {
                 prof.record_world_span(

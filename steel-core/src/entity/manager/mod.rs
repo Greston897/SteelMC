@@ -2198,16 +2198,24 @@ impl WorldEntityManager {
             if tick_candidates.capacity() < cap {
                 tick_candidates.reserve(cap);
             }
+
+            // Optimization: Pre-check overload deferral during candidate collection
+            // to avoid Arc::clone for entities that will be deferred anyway.
+            let should_defer_heavy = is_overloaded && overload_ticks > 0;
+            let is_severely_overloaded = should_defer_heavy && overload_ticks > 3;
+
             for entity_id in state.tick_list.order.iter() {
                 let Some(entry) = state.live_by_id.get(*entity_id) else {
                     continue;
                 };
+                // Fast path: skip removed, frozen, or world-changing entities without cloning.
                 if entry.entity.is_removed()
                     || Self::is_entity_frozen_by_tick_rate(entry.entity.as_ref(), runs_normally)
                     || Self::has_pending_world_change_in_vehicle_chain(&entry.entity)
                 {
                     continue;
                 }
+                // Early EAR sleep check - skip cloning for sleeping entities.
                 if let Some(snap) = activation_active
                     && entry.entity.base().is_ear_sleeping()
                     && !entry.entity.has_passengers()
@@ -2225,6 +2233,39 @@ impl WorldEntityManager {
                     continue;
                 }
                 entry.entity.base().set_ear_sleeping(false);
+
+                // Early overload deferral check - avoid Arc::clone for deferred entities.
+                if should_defer_heavy {
+                    let entity_type = entry.entity.entity_type();
+                    let is_heavy_idle = entity_type == &vanilla_entities::ITEM
+                        || entity_type == &vanilla_entities::EXPERIENCE_ORB
+                        || entity_type == &vanilla_entities::AREA_EFFECT_CLOUD;
+                    let mob_cat = entity_type.mob_category;
+                    let is_deferred_tier = is_heavy_idle
+                        || matches!(
+                            mob_cat,
+                            MobCategory::Creature
+                                | MobCategory::Ambient
+                                | MobCategory::WaterAmbient
+                                | MobCategory::WaterCreature
+                                | MobCategory::Axolotls
+                                | MobCategory::UndergroundWaterCreature
+                                | MobCategory::Misc
+                        );
+                    let should_defer = if is_deferred_tier {
+                        true
+                    } else {
+                        is_severely_overloaded
+                    };
+                    if should_defer {
+                        let defer_bit = i64::from(is_heavy_idle);
+                        if (i64::from(entry.entity.id()) + i64::from(tick_count) + defer_bit) % 2 == 0 {
+                            continue;
+                        }
+                    }
+                }
+
+                // Only clone Arc when entity will actually tick this tick.
                 tick_candidates.push((
                     Arc::clone(&entry.entity),
                     (entry.ownership == EntityOwnership::ManagerOwned).then_some(entry.chunk),
@@ -2279,6 +2320,8 @@ impl WorldEntityManager {
                 continue;
             }
 
+            // Overload deferral already checked during candidate collection for most entities,
+            // but re-check here for entities that may have changed type or for DAB-skip paths.
             if is_overloaded
                 && Self::should_defer_entity_under_overload(
                     entity.as_ref(),

@@ -726,22 +726,32 @@ enum InventoryTickSource<'a> {
 impl<'a> InventoryTickContext<'a> {
     /// Ticks every non-empty item stack in the player's inventory.
     ///
-    /// Returns `true` when at least one non-empty slot was present.
-    pub(crate) fn tick_player_inventory(world: &'a Arc<World>, player: &'a Player) -> bool {
-        // Single lock pass collects only non-empty slots (avoiding 41 mutex
-        // acquisitions per player per tick; empty inventories exit immediately).
+    /// Returns `Some(new_version)` if inventory was ticked, `None` if skipped (no changes).
+    /// The caller should track the returned version to skip future ticks when unchanged.
+    pub(crate) fn tick_player_inventory(
+        world: &'a Arc<World>,
+        player: &'a Player,
+        last_version: u32,
+    ) -> Option<u32> {
+        let inventory = player.inventory.lock();
+        let current_version = inventory.get_times_changed();
+        
+        // Fast path: skip inventory tick if version hasn't changed
+        if current_version == last_version {
+            return None;
+        }
+        
+        let selected_slot = usize::from(inventory.get_selected_slot());
         let mut occupied: SmallVec<[(usize, ItemRef, bool); 8]> = SmallVec::new();
-        {
-            let inventory = player.inventory.lock();
-            let selected_slot = usize::from(inventory.get_selected_slot());
-            for (index, stack) in inventory.get_items().iter().enumerate() {
-                if !stack.is_empty() {
-                    occupied.push((index, stack.item(), index == selected_slot));
-                }
+        for (index, stack) in inventory.get_items().iter().enumerate() {
+            if !stack.is_empty() {
+                occupied.push((index, stack.item(), index == selected_slot));
             }
         }
+        drop(inventory);
+        
         if occupied.is_empty() {
-            return false;
+            return Some(current_version);
         }
 
         for (index, item, selected) in occupied {
@@ -759,7 +769,7 @@ impl<'a> InventoryTickContext<'a> {
                 .get_behavior(item)
                 .inventory_tick(&mut context);
         }
-        true
+        Some(current_version)
     }
 
     pub(crate) fn tick_equipment(

@@ -1,6 +1,7 @@
 //! Slots, client-sync state, and click handling shared by every menu.
 
 use crate::player::player_inventory::Prediction;
+use smallvec::SmallVec;
 use std::fmt;
 use std::{mem, sync::Arc};
 
@@ -448,13 +449,18 @@ impl MenuBehavior {
     pub fn broadcast_changes(&mut self, connection: &Arc<PlayerConnection>) {
         let guard = self.lock_all_containers();
 
-        let mut changed: Vec<(usize, ItemStack)> = Vec::new();
+        // Use SmallVec for typical case of 0-3 changed slots per tick
+        let mut changed: SmallVec<[(usize, ItemStack); 4]> = SmallVec::new();
         for index in 0..self.slots.len() {
             let item = self.slots[index].get_item(&guard);
-            if self.remote_slots[index].matches(item) {
+            // Use matches_and_cache which has fast paths for empty slots, hash caching
+            if self.remote_slots[index].matches_and_cache(item) {
                 // Cache a matched hash as Known to avoid re-hashing next tick.
                 if matches!(self.remote_slots[index], RemoteSlot::Hashed(_)) {
-                    self.remote_slots[index] = RemoteSlot::Known(item.clone());
+                    self.remote_slots[index] = RemoteSlot::Known {
+                        item: item.clone(),
+                        hash: None,
+                    };
                 }
             } else {
                 changed.push((index, item.clone()));
@@ -466,9 +472,13 @@ impl MenuBehavior {
             self.synchronize_slot_to_remote(index, item, connection);
         }
 
-        if self.remote_carried.matches(&self.carried) {
+        // Optimize carried item comparison with same fast paths
+        if self.remote_carried.matches_and_cache(&self.carried) {
             if matches!(self.remote_carried, RemoteSlot::Hashed(_)) {
-                self.remote_carried = RemoteSlot::Known(self.carried.clone());
+                self.remote_carried = RemoteSlot::Known {
+                    item: self.carried.clone(),
+                    hash: None,
+                };
             }
         } else {
             self.synchronize_carried_to_remote(connection);
@@ -525,7 +535,10 @@ impl MenuBehavior {
         };
 
         Self::send_packet(connection, packet);
-        self.remote_slots[slot] = RemoteSlot::Known(item);
+        self.remote_slots[slot] = RemoteSlot::Known {
+            item: item.clone(),
+            hash: Some(compute_stack_hash(&item)),
+        };
     }
 
     /// Sends the carried item (cursor) to the client.
@@ -539,7 +552,10 @@ impl MenuBehavior {
         };
 
         Self::send_packet(connection, packet);
-        self.remote_carried.force(&self.carried);
+        self.remote_carried = RemoteSlot::Known {
+            item: self.carried.clone(),
+            hash: Some(compute_stack_hash(&self.carried)),
+        };
     }
 
     /// Sets a remote slot to a known `ItemStack` when we know exactly what the
@@ -885,7 +901,11 @@ pub(crate) enum RemoteSlot {
     #[default]
     Unknown,
     /// We know the exact `ItemStack` the client should have.
-    Known(ItemStack),
+    Known {
+        item: ItemStack,
+        /// Cached component hash for fast comparison. None = not computed yet.
+        hash: Option<u64>,
+    },
     /// The client reported a hash of its own perception.
     Hashed(HashedStack),
 }
@@ -893,7 +913,10 @@ pub(crate) enum RemoteSlot {
 impl RemoteSlot {
     /// Forces the remote slot to a known `ItemStack`.
     pub fn force(&mut self, item: &ItemStack) {
-        *self = Self::Known(item.clone());
+        *self = Self::Known {
+            item: item.clone(),
+            hash: None,
+        };
     }
 
     /// Records a hashed stack reported by the client.
@@ -906,10 +929,112 @@ impl RemoteSlot {
     pub fn matches(&self, local: &ItemStack) -> bool {
         match self {
             Self::Unknown => false,
-            Self::Known(remote) => ItemStack::matches(remote, local),
+            Self::Known { item: remote, hash } => {
+                // Fast path 1: Empty check - most slots are empty
+                if remote.is_empty() && local.is_empty() {
+                    return true;
+                }
+                if remote.is_empty() || local.is_empty() {
+                    return false;
+                }
+
+                // Fast path 2: Same item ID and count
+                if remote.item().key != local.item().key {
+                    return false;
+                }
+                if remote.count() != local.count() {
+                    return false;
+                }
+
+                // Fast path 3: Cached hash comparison
+                if let Some(cached_hash) = *hash {
+                    let local_hash = compute_stack_hash(local);
+                    if cached_hash == local_hash {
+                        return true;
+                    }
+                }
+
+                // Slow path: Full component comparison
+                let matches = ItemStack::matches(remote, local);
+
+                // Update cache if we had to do full comparison
+                if matches && hash.is_none() {
+                    // Note: Can't mutate here since &self, but caller can update
+                }
+
+                matches
+            }
             Self::Hashed(hash) => hashed_stack_matches(hash, local),
         }
     }
+
+    /// Checks if the remote slot matches and updates the hash cache if needed.
+    #[must_use]
+    pub fn matches_and_cache(&mut self, local: &ItemStack) -> bool {
+        match self {
+            Self::Unknown => false,
+            Self::Known { item: remote, hash } => {
+                // Fast path 1: Empty check - most slots are empty
+                if remote.is_empty() && local.is_empty() {
+                    return true;
+                }
+                if remote.is_empty() || local.is_empty() {
+                    return false;
+                }
+
+                // Fast path 2: Same item ID and count
+                if remote.item().key != local.item().key {
+                    return false;
+                }
+                if remote.count() != local.count() {
+                    return false;
+                }
+
+                // Fast path 3: Cached hash comparison
+                if let Some(cached_hash) = *hash {
+                    let local_hash = compute_stack_hash(local);
+                    if cached_hash == local_hash {
+                        return true;
+                    }
+                }
+
+                // Slow path: Full component comparison
+                let matches = ItemStack::matches(remote, local);
+
+                // Update cache if we had to do full comparison
+                if matches && hash.is_none() {
+                    *hash = Some(compute_stack_hash(local));
+                }
+
+                matches
+            }
+            Self::Hashed(hash) => hashed_stack_matches(hash, local),
+        }
+    }
+}
+
+/// Computes a fast hash of an ItemStack for comparison caching.
+fn compute_stack_hash(item: &ItemStack) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = DefaultHasher::new();
+    item.item().key.hash(&mut hasher);
+    item.count().hash(&mut hasher);
+    // Hash components via their patch entries (simplified)
+    for (key, entry) in item.patch.iter() {
+        key.hash(&mut hasher);
+        match entry {
+            steel_registry::data_components::registry::patch::ComponentPatchEntry::Set(data) => {
+                // Hash the component type key (DowncastTypeKey) for fast identification
+                data.type_key().hash(&mut hasher);
+            }
+            steel_registry::data_components::registry::patch::ComponentPatchEntry::Removed => {
+                hasher.write_u8(0xFF);
+            }
+        }
+    }
+    hasher.finish()
 }
 
 /// Checks if a hashed stack matches the given `ItemStack`.

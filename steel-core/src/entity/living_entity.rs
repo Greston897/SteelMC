@@ -3267,8 +3267,11 @@ pub trait LivingEntity: Entity {
     /// Handles movement, gravity, and air friction while the entity is airborne.
     fn travel_in_air(&self, entity: &SharedEntity, input: DVec3) -> Option<MoveResult> {
         let world = self.level()?;
-        let pos_below = self.block_pos_below_that_affects_movement()?;
+        
+        // Optimization: Only do block state lookup when on ground (affects friction)
+        // Most airborne entities don't need this lookup.
         let block_friction = if self.on_ground() {
+            let pos_below = self.block_pos_below_that_affects_movement()?;
             world.get_block_state(pos_below).get_block().config.friction
         } else {
             1.0
@@ -3441,11 +3444,11 @@ pub trait LivingEntity: Entity {
     }
 
     /// Dispatches fluid movement handling to the water or lava variant based on the current fluid.
-    fn travel_in_fluid(&self, entity: &SharedEntity, input: DVec3) -> Option<MoveResult> {
+    fn travel_in_fluid(&self, entity: &SharedEntity, input: DVec3, fluid_state: FluidState) -> Option<MoveResult> {
         let is_falling = self.velocity().y <= 0.0;
         let old_y = self.position().y;
         let base_gravity = self.get_effective_gravity();
-        if self.is_in_water() {
+        if fluid_state.is_water() {
             let result = self.travel_in_water(entity, input, base_gravity, is_falling, old_y);
             self.float_in_water_while_ridden();
             return result;
@@ -3566,9 +3569,10 @@ pub trait LivingEntity: Entity {
     /// based on current state.
     fn default_travel(&self, entity: &SharedEntity, input: DVec3) -> Option<MoveResult> {
         let world = self.level()?;
-        let fluid_state = get_fluid_state(&world, self.block_position());
+        let pos = self.block_position();
+        let fluid_state = get_fluid_state(&world, pos);
         if self.should_travel_in_fluid(fluid_state) {
-            return self.travel_in_fluid(entity, input);
+            return self.travel_in_fluid(entity, input, fluid_state);
         }
         if self.is_fall_flying() {
             return self.travel_fall_flying(entity, input);

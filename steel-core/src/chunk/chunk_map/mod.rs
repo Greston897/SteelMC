@@ -800,19 +800,36 @@ impl ChunkMap {
             return;
         }
 
+        // Optimization: Pre-filter holders that actually have publishable changes
+        // before parallel encoding to avoid work on clean chunks.
+        let holders_with_changes: Vec<_> = holders
+            .into_iter()
+            .filter(|holder| {
+                let light_changes = holder.changed_light_sections.lock();
+                let block_changes = holder.changed_blocks.lock();
+                let has_light = !light_changes.block.is_empty() || (world.dimension_type.has_skylight && !light_changes.sky.is_empty());
+                let has_blocks = !block_changes.is_empty();
+                has_light || has_blocks
+            })
+            .collect();
+
+        if holders_with_changes.is_empty() {
+            return;
+        }
+
         // Encode independent per-chunk light and block delta packets in parallel
         // across `chunk_encoding_pool` when a burst dirties multiple chunks (e.g.
         // TNT chains, flowing water waves, or piston/redstone contraptions).
         let broadcasts: Vec<HolderBroadcast> =
-            if holders.len() >= 4 && self.chunk_encoding_pool.current_num_threads() > 1 {
+            if holders_with_changes.len() >= 4 && self.chunk_encoding_pool.current_num_threads() > 1 {
                 self.chunk_encoding_pool.install(|| {
-                    holders
+                    holders_with_changes
                         .par_iter()
                         .filter_map(|holder| Self::encode_holder_broadcast(holder, &world))
                         .collect()
                 })
             } else {
-                holders
+                holders_with_changes
                     .iter()
                     .filter_map(|holder| Self::encode_holder_broadcast(holder, &world))
                     .collect()
@@ -1812,6 +1829,9 @@ impl ChunkMap {
     }
 
     fn finish_block_entity_unloads(&self) {
+        // Short-circuit: avoid lock acquisition when no finalized unloads are pending.
+        // Uses acquire/release ordering to synchronize with the producer in
+        // ChunkMap::process_unloads which sets the flag under the same lock.
         if !self
             .has_finalized_block_entity_unloads
             .load(Ordering::Acquire)
@@ -1820,6 +1840,12 @@ impl ChunkMap {
         }
         let finalized = {
             let mut guard = self.finalized_block_entity_unloads.lock();
+            // Double-check after acquiring lock to avoid spurious wakeups.
+            if guard.is_empty() {
+                self.has_finalized_block_entity_unloads
+                    .store(false, Ordering::Release);
+                return;
+            }
             self.has_finalized_block_entity_unloads
                 .store(false, Ordering::Release);
             mem::take(&mut *guard)

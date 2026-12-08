@@ -7,6 +7,7 @@ use std::{
 };
 
 use rustc_hash::FxHashSet;
+use smallvec::SmallVec;
 use steel_protocol::packets::game::{
     BlockEntityInfo, ChunkPacketData, HeightmapType as ProtocolHeightmapType, Heightmaps,
     LightUpdatePacketData,
@@ -220,22 +221,24 @@ impl FullChunkRef<'_> {
             next_section_index = section_index + 1;
             let section = &self.chunk.sections.sections[section_index];
             let section_base_y = self.min_y() + (section_index as i32 * 16);
-            // Keep the guard across no-op samples. Extreme random tick speeds may
-            // delay concurrent writers, but avoid lock churn in normal ticking.
-            let mut section_guard = None;
 
+            // Optimization: Collect all random positions for this section first,
+            // then process them under a single lock acquisition to minimize contention.
+            let mut positions_in_section = SmallVec::<[(u8, u8, u8); 16]>::new();
             for _ in 0..random_tick_speed {
                 let (local_x, local_y, local_z) = random_positions.next_local();
-                let state = section_guard
-                    .get_or_insert_with(|| section.read())
-                    .states()
-                    .get(local_x, local_y, local_z);
+                positions_in_section.push((local_x, local_y, local_z));
+            }
+
+            // Process all positions for this section under one read lock
+            let section_read = section.read();
+            let states = section_read.states();
+
+            for (local_x, local_y, local_z) in positions_in_section {
+                let state = states.get(local_x, local_y, local_z);
                 let Some((tick_block, tick_fluid)) = random_tick_kinds(state) else {
                     continue;
                 };
-                // Either callback may write this section. Reacquire lazily so
-                // the next sample observes all changes made by this tick.
-                drop(section_guard.take());
                 let pos = BlockPos::new(
                     chunk_base_x + local_x as i32,
                     section_base_y + local_y as i32,
