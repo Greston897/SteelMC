@@ -3111,13 +3111,6 @@ impl WorldEntityManager {
             state.by_chunk.remove(&chunk);
         }
     }
-}
-
-impl Default for WorldEntityManager {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 
 mod entries;
 mod spatial_query;

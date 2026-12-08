@@ -267,7 +267,6 @@ impl FullChunkRef<'_> {
             // then process them under a single lock acquisition to minimize contention.
             let mut positions_in_section = SmallVec::<[(u8, u8, u8); 16]>::new();
             for _ in 0..random_tick_speed {
-            for _ in 0..random_tick_speed {
                 // Pick a random tickable position from cache
                 let idx = random_positions.next_local().0 % tickable_positions.len();
                 let packed = tickable_positions[idx];
