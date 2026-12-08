@@ -5,6 +5,7 @@
 //! embed this struct and expose it via `LivingEntity::living_base()`, just like
 //! `EntityBase` is used for core `Entity` fields.
 
+use smallvec::SmallVec;
 use std::{
     array, mem,
     sync::{
@@ -944,10 +945,16 @@ impl LivingEntityBase {
         }
     }
 
+    /// Returns true if there are any dirty equipment changes.
+    #[inline]
+    pub fn has_any_dirty_living_equipment(&self) -> bool {
+        self.has_pending_equipment_changes.load(Ordering::Relaxed)
+    }
+
     /// Drains equipment changes detected by the living tick.
-    pub fn drain_equipment_changes(&self) -> Vec<(EquipmentSlot, ItemStack)> {
+    pub fn drain_equipment_changes(&self) -> SmallVec<[(EquipmentSlot, ItemStack); 4]> {
         if !self.has_pending_equipment_changes.load(Ordering::Acquire) {
-            return Vec::new();
+            return SmallVec::new();
         }
         let mut pending = self.pending_equipment_changes.lock();
         self.has_pending_equipment_changes
@@ -1229,6 +1236,13 @@ impl LivingEntityBase {
         }
     }
 
+    /// Returns whether this living entity has any active vanilla mob effects.
+    #[inline]
+    #[must_use]
+    pub fn has_active_mob_effects(&self) -> bool {
+        self.has_active_mob_effects.load(Ordering::Acquire)
+    }
+
     /// Returns whether this living entity has an active vanilla mob effect.
     #[inline]
     #[must_use]
@@ -1382,9 +1396,9 @@ impl LivingEntityBase {
     }
 
     /// Drains pending mob-effect packet changes.
-    pub fn drain_dirty_mob_effects(&self) -> Vec<MobEffectSyncChange> {
+    pub fn drain_dirty_mob_effects(&self) -> SmallVec<[MobEffectSyncChange; 4]> {
         if !self.has_dirty_mob_effects.load(Ordering::Acquire) {
-            return Vec::new();
+            return SmallVec::new();
         }
         let mut dirty = self.dirty_mob_effects.lock();
         self.has_dirty_mob_effects.store(false, Ordering::Relaxed);

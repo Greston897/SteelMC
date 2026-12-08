@@ -7,6 +7,7 @@ use super::{
     PendingChunkLightUpdates, PooledPackedLightQueues, SectionPos,
     propagate_block_light_changes_in_cache, propagate_sky_light_changes_in_cache,
 };
+use smallvec::SmallVec;
 
 impl ChunkMap {
     /// Records a block change at the given position.
@@ -129,9 +130,9 @@ impl ChunkMap {
         // non-overlapping 5x5 light windows run in parallel without O(N^2) overlap scans.
         let planned_waves =
             partition_non_overlapping_waves(remaining, LightWorkWindowGate::CONFLICT_RADIUS);
-        let mut blocked_tasks = Vec::new();
+        let mut blocked_tasks = SmallVec::<[(BlockPos, LightUpdate); 8]>::new();
         for planned_wave in planned_waves {
-            let mut wave = Vec::with_capacity(planned_wave.len());
+            let mut wave = SmallVec::<[(BlockPos, LightUpdate, LightWorkWindowGate::Reservation); 8]>::new();
             for (center, task) in planned_wave {
                 if let Some(reservation) = self.light_work_window_gate.try_reserve_centered(center)
                 {

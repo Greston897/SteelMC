@@ -286,18 +286,41 @@ impl TickOverloadGuard {
         self.overload_ticks > 0
     }
 
-    /// Budget multiplier for tick work: 1.0 = normal, 0.5 = light overload, 0.25 = severe.
-    /// Subsystems use this to decide how many cheapest+important items to run this tick.
-    #[allow(clippy::allow_attributes, reason = "budget intentionally allowed dead")]
-    #[allow(dead_code, reason = "budget for future subsystems")]
-    pub(super) const fn budget_factor(&self) -> f32 {
-        match self.overload_ticks {
-            0 => 1.0,
-            1..=3 => 0.6,
-            4..=6 => 0.35,
-            _ => 0.25,
-        }
+/// Budget multiplier for tick work: 1.0 = normal, 0.5 = light overload, 0.25 = severe.
+/// Subsystems use this to decide how many cheapest+important items to run this tick.
+#[allow(clippy::allow_attributes, reason = "budget intentionally allowed dead")]
+#[allow(dead_code, reason = "budget for future subsystems")]
+pub(super) const fn budget_factor(&self) -> f32 {
+    match self.overload_ticks {
+        0 => 1.0,
+        1..=3 => 0.6,
+        4..=6 => 0.35,
+        _ => 0.25,
     }
+}
+
+/// Adaptive MSPT-based budget factor for activation systems.
+/// Returns a multiplier for activation ranges (1.0 = normal, <1.0 = reduced under load).
+#[allow(dead_code, reason = "for activation system integration")]
+pub(super) fn adaptive_activation_scale(&self) -> f32 {
+    // More aggressive scaling for activation ranges under load
+    match self.overload_ticks {
+        0 => 1.0,
+        1..=2 => 0.85,   // Mild reduction
+        3..=4 => 0.7,    // Moderate reduction
+        5..=7 => 0.55,   // Strong reduction
+        8..=12 => 0.4,   // Severe reduction
+        _ => 0.3,        // Maximum reduction
+    }
+}
+
+/// Returns the effective MSPT target based on current load.
+/// Used by subsystems to dynamically adjust their work budgets.
+#[allow(dead_code, reason = "for subsystem integration")]
+pub(super) fn effective_mspt_target(&self) -> f32 {
+    // Baseline 50ms target, scaled by budget factor
+    50.0 * self.budget_factor()
+}
 
     /// Returns how many consecutive ticks have been overloaded.
     pub(super) const fn overload_tick_count(&self) -> u32 {

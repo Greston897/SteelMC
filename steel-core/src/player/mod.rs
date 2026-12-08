@@ -3301,13 +3301,26 @@ impl LivingEntity for Player {
         // through the living tick; the player has its own tick count, so the
         // shared hook is fed here.
         self.tick_combat_status(self.tick_count());
-        self.tick_riptide();
-        self.tick_item_cooldowns();
+        
+        // OPTIMIZATION: Fast paths for common no-op ticks
+        let has_riptide = self.riptide.lock().is_some();
+        let has_item_cooldowns = self.item_cooldowns.lock().has_any();
+        let is_sleeping = self.is_sleeping();
+        
+        if has_riptide {
+            self.tick_riptide();
+        }
+        if has_item_cooldowns {
+            self.tick_item_cooldowns();
+        }
+        // tick_attack_strength has its own fast path (returns early if main hand unchanged)
         self.tick_attack_strength();
         self.tick_throttlers();
         self.check_idle_timeout();
         self.tick_client_load_timeout();
-        self.tick_sleep_counter();
+        if is_sleeping {
+            self.tick_sleep_counter();
+        }
         if let (Some(prof), Some(start)) = (prof.as_deref(), phase_start) {
             prof.record_span(
                 MsptCategory::Packet,
@@ -3336,16 +3349,28 @@ impl LivingEntity for Player {
         }
 
         let phase_start = prof.as_ref().map(|_| Instant::now());
-        self.set_no_physics(self.is_spectator());
-        if self.is_spectator() || self.is_passenger() {
+        let is_spectator = self.is_spectator();
+        let is_passenger = self.is_passenger();
+        
+        self.set_no_physics(is_spectator);
+        
+        // OPTIMIZATION: Skip movement setup for spectators/passengers
+        // who don't need full movement processing
+        if is_spectator || is_passenger {
             self.set_on_ground(false);
+            
+            // Spectators still need position tracking for chunk loading
+            let tick_position = self.position();
+            self.set_old_position_to_current();
+            if is_passenger {
+                self.reset_vehicle_movement_for_tick();
+            }
+        } else {
+            let tick_position = self.position();
+            self.movement.lock().reset_for_tick(tick_position);
+            self.set_old_position_to_current();
+            self.reset_vehicle_movement_for_tick();
         }
-
-        let tick_position = self.position();
-
-        self.movement.lock().reset_for_tick(tick_position);
-        self.set_old_position_to_current();
-        self.reset_vehicle_movement_for_tick();
         if let (Some(prof), Some(start)) = (prof.as_deref(), phase_start) {
             prof.record_span(
                 MsptCategory::Packet,
@@ -3430,9 +3455,21 @@ impl LivingEntity for Player {
 
         let phase_start = prof.as_ref().map(|_| Instant::now());
         self.living_base.decrement_invulnerable_time();
-        self.tick_mob_effects();
-        self.refresh_dirty_attributes();
-        self.tick_active_item_use(entity);
+        
+        // OPTIMIZATION: Fast paths for effects/attributes/stats
+        let has_mob_effects = self.living_base().has_active_mob_effects();
+        let has_dirty_attributes = self.attributes().lock().has_any_dirty();
+        let has_active_item_use = self.is_using_item();
+        
+        if has_mob_effects {
+            self.tick_mob_effects();
+        }
+        if has_dirty_attributes {
+            self.refresh_dirty_attributes();
+        }
+        if has_active_item_use {
+            self.tick_active_item_use(entity);
+        }
         // Vanilla `ServerPlayer.tick` ticks the warden spawn tracker every tick:
         // the warning level decays after twelve thousand quiet ticks.
         self.tick_warden_spawn_tracker();

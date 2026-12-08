@@ -26,6 +26,12 @@ impl ItemCooldowns {
             .is_some_and(|cooldown| cooldown.end_time > self.tick_count)
     }
 
+    /// Fast path check: returns true if there are any active cooldowns.
+    #[must_use]
+    pub(super) fn has_any(&self) -> bool {
+        !self.cooldowns.is_empty()
+    }
+
     pub(super) fn tick(&mut self) -> Vec<Identifier> {
         self.tick_count = self.tick_count.wrapping_add(1);
         let mut ended = Vec::new();

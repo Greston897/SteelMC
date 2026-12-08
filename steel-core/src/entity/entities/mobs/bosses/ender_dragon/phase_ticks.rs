@@ -19,6 +19,8 @@
 //! That is vanilla's "each phase mutates its own fields" model, expressed with the
 //! lock discipline Steel needs.
 
+use smallvec::SmallVec;
+
 use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::Weak;
@@ -353,7 +355,7 @@ pub fn tick_phase(
     manager: &mut DragonPhaseManager,
     ctx: &PhaseContext<'_>,
     phase: DragonPhase,
-    actions: &mut Vec<PhaseAction>,
+    actions: &mut SmallVec<[PhaseAction; 4]>,
 ) {
     match phase {
         DragonPhase::HoldingPattern => tick_holding_pattern(manager, ctx),

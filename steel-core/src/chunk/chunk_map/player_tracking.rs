@@ -1,5 +1,6 @@
 use super::{CSetChunkCenter, ChunkMap, ChunkPos, Entity, Player, PlayerChunkView};
 use crate::chunk::chunk_scheduler::PlayerTicketOperation;
+use smallvec::SmallVec;
 use std::sync::atomic::Ordering::Relaxed;
 use steel_registry::vanilla_game_rules;
 use steel_utils::types::GameType;
@@ -39,7 +40,7 @@ impl ChunkMap {
 
         // Skipped: never add, and retire a ticket left over from before the
         // player became a spectator. Vanilla `ChunkMap.move` removes it here.
-        let mut cleanup = Vec::new();
+        let mut cleanup = SmallVec::<[PlayerTicketOperation; 8]>::new();
         for operation in operations {
             if let PlayerTicketOperation::Remove { pos, player_id } = operation {
                 cleanup.push(PlayerTicketOperation::Remove { pos, player_id });
@@ -107,8 +108,8 @@ impl ChunkMap {
                 }
 
                 // Track chunks for PlayerAreaMap update
-                let mut added_chunks = Vec::new();
-                let mut removed_chunks = Vec::new();
+                let mut added_chunks = SmallVec::<[ChunkPos; 8]>::new();
+                let mut removed_chunks = SmallVec::<[ChunkPos; 8]>::new();
 
                 // We lock here to ensure we have unique access for the duration of the diff
                 let mut chunk_sender = player.chunk_sender().lock();
@@ -116,11 +117,11 @@ impl ChunkMap {
                 PlayerChunkView::difference(
                     last_view,
                     &new_view,
-                    |pos, ctx: &mut (&mut _, &mut Vec<_>, &mut Vec<_>)| {
+                    |pos, ctx: &mut (&mut _, &mut SmallVec<[ChunkPos; 8]>, &mut SmallVec<[ChunkPos; 8]>)| {
                         ctx.0.mark_chunk_pending_to_send(pos);
                         ctx.1.push(pos);
                     },
-                    |pos, ctx: &mut (&mut _, &mut Vec<_>, &mut Vec<_>)| {
+                    |pos, ctx: &mut (&mut _, &mut SmallVec<[ChunkPos; 8]>, &mut SmallVec<[ChunkPos; 8]>)| {
                         ctx.0.drop_chunk(connection, pos);
                         ctx.2.push(pos);
                     },

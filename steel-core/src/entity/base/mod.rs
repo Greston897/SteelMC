@@ -3,6 +3,8 @@
 //! `EntityBase` contains the core fields and methods that every entity needs.
 //! Entities embed this struct and delegate common `Entity` trait methods to it.
 
+use smallvec::SmallVec;
+
 mod fire_freeze;
 mod movement;
 mod persistence;
@@ -975,6 +977,15 @@ impl EntityBase {
         self.has_passengers.load(Ordering::Acquire)
     }
 
+    /// Returns true if this entity has any dirty state that requires processing this tick.
+    /// Checks velocity sync, hurt mark, and passenger state.
+    #[inline]
+    pub fn has_any_dirty_data(&self) -> bool {
+        self.needs_velocity_sync.load(Ordering::Relaxed)
+            || self.hurt_marked.load(Ordering::Relaxed)
+            || self.has_passengers.load(Ordering::Relaxed)
+    }
+
     /// Captures all `EntityBaseState` fields needed by `EntityTracker` in a single lock.
     #[inline]
     pub(crate) fn movement_sync_snapshot(&self) -> EntityMovementSyncSnapshot {
@@ -1104,9 +1115,9 @@ impl EntityBase {
     }
 
     /// Gets this entity's direct passengers, pruning stale weak references.
-    pub fn passengers(&self) -> Vec<SharedEntity> {
+    pub fn passengers(&self) -> SmallVec<[SharedEntity; 4]> {
         if !self.has_passengers.load(Ordering::Acquire) {
-            return Vec::new();
+            return SmallVec::new();
         }
         let mut relationships = self.relationships.lock();
         let passengers = relationships.passengers();

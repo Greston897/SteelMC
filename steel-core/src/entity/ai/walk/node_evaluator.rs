@@ -1,4 +1,5 @@
 use super::*;
+use smallvec::SmallVec;
 
 #[derive(Debug, Clone)]
 pub struct WalkNodeEvaluator {
@@ -7,6 +8,10 @@ pub struct WalkNodeEvaluator {
     mob_path_type_cache: FxHashMap<i64, (PathType, u32)>,
     floor_level_cache: FxHashMap<i64, (f64, u32)>,
     generation: u32,
+    /// JPS jump cache: (start_hash, direction) -> (end_hash, jump_distance)
+    jps_jump_cache: FxHashMap<(i32, Direction), (i32, i32)>,
+    /// JPS enabled for this evaluator
+    jps_enabled: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -75,6 +80,8 @@ impl WalkNodeEvaluator {
             mob_path_type_cache: FxHashMap::default(),
             floor_level_cache: FxHashMap::default(),
             generation: 0,
+            jps_jump_cache: FxHashMap::default(),
+            jps_enabled: settings.can_walk() && !settings.can_fly() && !settings.can_swim(),
         }
     }
 
@@ -83,6 +90,7 @@ impl WalkNodeEvaluator {
     pub fn reset_for_settings(&mut self, settings: MobPathSettings) {
         self.settings = settings;
         self.nodes.clear();
+        self.jps_enabled = settings.can_walk() && !settings.can_fly() && !settings.can_swim();
         // Caches are kept across searches within the same tick via generation counter.
         // new_tick() should be called once per game tick from World::tick_game.
     }
@@ -91,6 +99,7 @@ impl WalkNodeEvaluator {
     /// This preserves the allocated map capacity across ticks.
     pub fn new_tick(&mut self) {
         self.generation = self.generation.wrapping_add(1);
+        self.jps_jump_cache.clear();
         // Periodically clean up stale entries to prevent unbounded growth.
         if self.generation % 32 == 0 {
             self.mob_path_type_cache.retain(|_, (_, gen)| *gen == self.generation);
@@ -210,6 +219,11 @@ impl WalkNodeEvaluator {
         };
         let pos_height = self.get_cached_floor_level(context, pos_block);
 
+        // JPS optimization: for walkable mobs on open terrain, use jump points
+        if self.jps_enabled && current_path_type == PathType::Walkable {
+            return self.get_neighbors_jps(context, collision, pos_hash, pos_x, pos_y, pos_z, current_path_type, pos_cost_malus);
+        }
+
         let mut neighbors = WalkNeighbors::new();
         let mut reusable_neighbors = [None; 4];
         for (index, direction) in VANILLA_HORIZONTAL_DIRECTIONS.iter().copied().enumerate() {
@@ -269,6 +283,261 @@ impl WalkNodeEvaluator {
         }
 
         neighbors
+    }
+
+    /// JPS-optimized neighbor finding - returns jump points instead of immediate neighbors
+    fn get_neighbors_jps(
+        &mut self,
+        context: &mut PathfindingContext<'_>,
+        collision: &mut impl WalkNodeCollision,
+        pos_hash: i32,
+        pos_x: i32,
+        pos_y: i32,
+        pos_z: i32,
+        current_path_type: PathType,
+        pos_cost_malus: f32,
+    ) -> WalkNeighbors {
+        let mut neighbors = WalkNeighbors::new();
+        
+        for direction in VANILLA_HORIZONTAL_DIRECTIONS {
+            if let Some((jump_hash, _jump_dist)) = self.jps_jump(context, collision, pos_hash, direction, current_path_type) {
+                if self.is_neighbor_valid(Some(jump_hash), pos_cost_malus) {
+                    neighbors.push(jump_hash);
+                }
+            } else {
+                // Fallback to immediate neighbor if no jump possible
+                let (step_x, _, step_z) = direction.offset();
+                let node = self.find_accepted_node(
+                    context,
+                    collision,
+                    AcceptedNodeRequest {
+                        pos: BlockPos::new(pos_x + step_x, pos_y, pos_z + step_z),
+                        jump_size: 0,
+                        node_height: f64::from(pos_y),
+                        travel_direction: direction,
+                        current_path_type,
+                    },
+                );
+                if self.is_neighbor_valid(node, pos_cost_malus) {
+                    if let Some(node) = node {
+                        neighbors.push(node);
+                    }
+                }
+            }
+        }
+        
+        // Diagonal neighbors (JPS handles these via forced neighbors)
+        // For simplicity, we still check immediate diagonals
+        for (index, direction) in VANILLA_HORIZONTAL_DIRECTIONS.iter().copied().enumerate() {
+            let second_index = clockwise_direction_index(index);
+            let second_direction = VANILLA_HORIZONTAL_DIRECTIONS[second_index];
+            
+            let (step_x, _, step_z) = direction.offset();
+            let (second_step_x, _, second_step_z) = second_direction.offset();
+            
+            // Check if diagonal is valid via corner cutting rules
+            if self.is_diagonal_corner_valid(
+                pos_y,
+                self.find_accepted_node(context, collision, AcceptedNodeRequest {
+                    pos: BlockPos::new(pos_x + step_x, pos_y, pos_z + step_z),
+                    jump_size: 0,
+                    node_height: f64::from(pos_y),
+                    travel_direction: direction,
+                    current_path_type,
+                }),
+                self.find_accepted_node(context, collision, AcceptedNodeRequest {
+                    pos: BlockPos::new(pos_x + second_step_x, pos_y, pos_z + second_step_z),
+                    jump_size: 0,
+                    node_height: f64::from(pos_y),
+                    travel_direction: second_direction,
+                    current_path_type,
+                }),
+            ) {
+                let node = self.find_accepted_node(
+                    context,
+                    collision,
+                    AcceptedNodeRequest {
+                        pos: BlockPos::new(
+                            pos_x + step_x + second_step_x,
+                            pos_y,
+                            pos_z + step_z + second_step_z,
+                        ),
+                        jump_size: 0,
+                        node_height: f64::from(pos_y),
+                        travel_direction: direction,
+                        current_path_type,
+                    },
+                );
+                if self.is_diagonal_node_valid(node)
+                    && let Some(node) = node
+                {
+                    neighbors.push(node);
+                }
+            }
+        }
+
+        neighbors
+    }
+
+    /// JPS (Jump Point Search) - finds the next "jump point" in a given direction.
+    /// Returns (end_node_hash, jump_distance) or None if blocked.
+    /// JPS skips over uniform-cost nodes in straight lines, only stopping at:
+    /// - Obstacles
+    /// - Forced neighbors (nodes that wouldn't be reachable if we continued straight)
+    /// - Turn points
+    fn jps_jump(
+        &mut self,
+        context: &mut PathfindingContext<'_>,
+        collision: &mut impl WalkNodeCollision,
+        start_hash: i32,
+        direction: Direction,
+        current_path_type: PathType,
+    ) -> Option<(i32, i32)> {
+        if !self.jps_enabled {
+            return None;
+        }
+
+        let cache_key = (start_hash, direction);
+        if let Some(&cached) = self.jps_jump_cache.get(&cache_key) {
+            return Some(cached);
+        }
+
+        let Some(start_node) = self.node(start_hash) else {
+            return None;
+        };
+        let (step_x, _, step_z) = direction.offset();
+        let mut current_x = start_node.x;
+        let mut current_y = start_node.y;
+        let mut current_z = start_node.z;
+        let mut jump_distance = 0;
+        let mut last_valid_hash = start_hash;
+
+        loop {
+            jump_distance += 1;
+            if jump_distance > 64 { // Max jump distance to prevent infinite loops
+                break;
+            }
+
+            current_x += step_x;
+            current_z += step_z;
+
+            let next_pos = BlockPos::new(current_x, current_y, current_z);
+            let next_path_type = self.get_cached_path_type_of_mob(context, current_x, current_y, current_z);
+            
+            // Check if blocked (non-walkable)
+            if !self.is_path_type_walkable(next_path_type) {
+                break;
+            }
+
+            // JPS: Only continue jumping over SAME path type (uniform cost)
+            if !self.is_same_path_type(next_path_type, current_path_type) {
+                // Different path type - stop here, this is a jump point
+                let next_hash = self.get_or_create_node(context, collision, next_pos, next_path_type)?;
+                self.jps_jump_cache.insert(cache_key, (next_hash, jump_distance));
+                return Some((next_hash, jump_distance));
+            }
+
+            // Check for forced neighbors (JPS core logic) - only on same path type
+            if self.has_forced_neighbor(context, collision, current_x, current_y, current_z, direction, next_path_type) {
+                let next_hash = self.get_or_create_node(context, collision, next_pos, next_path_type)?;
+                self.jps_jump_cache.insert(cache_key, (next_hash, jump_distance));
+                return Some((next_hash, jump_distance));
+            }
+
+            // Check if we can continue straight
+            let next_hash = self.get_or_create_node(context, collision, next_pos, next_path_type)?;
+            last_valid_hash = next_hash;
+
+            // Check if target reached (simplified - actual target check in pathfinder)
+        }
+
+        // No forced neighbor found, return last valid position
+        if jump_distance > 0 && last_valid_hash != start_hash {
+            self.jps_jump_cache.insert(cache_key, (last_valid_hash, jump_distance));
+            Some((last_valid_hash, jump_distance))
+        } else {
+            None
+        }
+    }
+
+    /// Check if there's a forced neighbor in the given direction.
+    /// A forced neighbor is a node that would not be reachable if we continued straight.
+    fn has_forced_neighbor(
+        &mut self,
+        context: &mut PathfindingContext<'_>,
+        collision: &mut impl WalkNodeCollision,
+        x: i32,
+        y: i32,
+        z: i32,
+        direction: Direction,
+        current_path_type: PathType,
+    ) -> bool {
+        // For horizontal directions, check the two perpendicular directions
+        let (step_x, _, step_z) = direction.offset();
+        
+        // Check left and right perpendicular directions for obstacles
+        let perp_dirs = match direction {
+            Direction::North | Direction::South => [Direction::East, Direction::West],
+            Direction::East | Direction::West => [Direction::North, Direction::South],
+            _ => return false,
+        };
+
+        for perp_dir in perp_dirs {
+            let (px, _, pz) = perp_dir.offset();
+            
+            // Position one step perpendicular
+            let perp_x = x + px;
+            let perp_z = z + pz;
+            let perp_path_type = self.get_cached_path_type_of_mob(context, perp_x, y, perp_z);
+            
+            // Position one step perpendicular + one step forward (the "forced" position)
+            let forced_x = perp_x + step_x;
+            let forced_z = perp_z + step_z;
+            let forced_path_type = self.get_cached_path_type_of_mob(context, forced_x, y, forced_z);
+            
+            // Forced neighbor exists if:
+            // 1. Perpendicular position is blocked
+            // 2. But forced position (perpendicular + forward) is walkable
+            if !self.is_path_type_walkable(perp_path_type) && self.is_path_type_walkable(forced_path_type) {
+                return true;
+            }
+        }
+
+        false
+    }
+
+    fn is_path_type_walkable(&self, path_type: PathType) -> bool {
+        matches!(
+            path_type,
+            PathType::Walkable
+                | PathType::Open
+                | PathType::Water
+                | PathType::Lava
+                | PathType::Fence
+                | PathType::PowderSnow
+        )
+    }
+
+    /// Check if path type is the same as current for JPS uniform-cost jumping
+    fn is_same_path_type(&self, path_type: PathType, current: PathType) -> bool {
+        path_type == current
+    }
+
+    fn get_or_create_node(
+        &mut self,
+        context: &mut PathfindingContext<'_>,
+        collision: &mut impl WalkNodeCollision,
+        pos: BlockPos,
+        path_type: PathType,
+    ) -> Option<i32> {
+        let request = AcceptedNodeRequest {
+            pos,
+            jump_size: 0,
+            node_height: self.get_cached_floor_level(context, pos),
+            travel_direction: Direction::North, // placeholder
+            current_path_type: path_type,
+        };
+        self.find_accepted_node(context, collision, request)
     }
 
     #[must_use]
@@ -809,7 +1078,6 @@ impl WalkNodeEvaluator {
         node.cost_malus = path_type.default_malus();
         node.hash()
     }
-}
 
 const fn clockwise_direction_index(index: usize) -> usize {
     (index + 1) % VANILLA_HORIZONTAL_DIRECTIONS.len()

@@ -9,6 +9,8 @@ use super::{
     light_occlusion_shape,
 };
 
+use crate::utils::light_pool::{get_light_updated_sections, get_light_changed_chunks};
+
 /// Error returned when a block-light propagation context is built from mismatched caches.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BlockLightPropagationContextError {
@@ -126,9 +128,9 @@ pub(crate) fn propagate_block_light_changes_in_cache(
             context.perform_light_decrease();
         }
 
-        let mut updated_sections = Vec::new();
+        let mut updated_sections = get_light_updated_sections();
         light_edit.commit(None, |section_pos| updated_sections.push(section_pos));
-        Ok(BlockLightUpdateResult { updated_sections })
+        Ok(BlockLightUpdateResult { updated_sections: updated_sections.into_inner() })
     })
 }
 
@@ -137,7 +139,7 @@ fn apply_block_empty_section_changes(
     light: &mut LightLayerEdit<'_>,
     empty_sections: &[LightSectionEmptinessChange],
 ) -> usize {
-    let mut changed_chunks = Vec::new();
+    let mut changed_chunks = get_light_changed_chunks();
     for change in empty_sections {
         light.set_section_empty(change.section_pos, change.empty);
         let chunk_pos = ChunkPos::new(change.section_pos.x(), change.section_pos.z());
@@ -147,7 +149,7 @@ fn apply_block_empty_section_changes(
     }
 
     let mut initialized = 0;
-    for chunk_pos in changed_chunks {
+    for chunk_pos in changed_chunks.drain(..) {
         initialized += sync_block_empty_light_sections(sections, light, chunk_pos);
     }
     initialized
@@ -205,9 +207,9 @@ pub fn propagate_block_light_chunk(
                     }
                 }
 
-                let mut updated_sections = Vec::new();
+                let mut updated_sections = get_light_updated_sections();
                 light_edit.commit(None, |section_pos| updated_sections.push(section_pos));
-                Ok(BlockLightUpdateResult { updated_sections })
+                Ok(BlockLightUpdateResult { updated_sections: updated_sections.into_inner() })
             })
         })
     })
@@ -232,9 +234,9 @@ pub fn force_load_block_light_chunk(
                     layout.center_chunk(),
                 );
 
-                let mut updated_sections = Vec::new();
+                let mut updated_sections = get_light_updated_sections();
                 light_edit.commit(None, |section_pos| updated_sections.push(section_pos));
-                Ok(BlockLightUpdateResult { updated_sections })
+                Ok(BlockLightUpdateResult { updated_sections: updated_sections.into_inner() })
             })
         })
     })
@@ -264,9 +266,9 @@ pub fn check_block_light_chunk_edges(
                     context.check_chunk_edges(layout.center_chunk());
                 }
 
-                let mut updated_sections = Vec::new();
+                let mut updated_sections = get_light_updated_sections();
                 light_edit.commit(None, |section_pos| updated_sections.push(section_pos));
-                Ok(BlockLightUpdateResult { updated_sections })
+                Ok(BlockLightUpdateResult { updated_sections: updated_sections.into_inner() })
             })
         })
     })

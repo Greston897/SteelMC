@@ -1,4 +1,5 @@
 //! `ChunkHolder` manages chunk state and asynchronous generation tasks.
+use smallvec::SmallVec;
 use futures::Future;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::fmt::Debug;
@@ -482,14 +483,14 @@ impl ChunkHolder {
             return Vec::new();
         }
 
-        let mut result = Vec::new();
+        let mut result = SmallVec::<[(usize, FxHashSet<PackedSectionBlockPos>); 4]>::new();
         for (section_index, section_changes) in self.changed_blocks_per_section.iter().enumerate() {
             let mut guard = section_changes.lock();
             if !guard.is_empty() {
                 result.push((section_index, mem::take(&mut *guard)));
             }
         }
-        result
+        result.into()
     }
 
     /// Takes all pending light-section changes.

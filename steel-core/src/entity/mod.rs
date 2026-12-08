@@ -1,5 +1,6 @@
 //! This module contains entity-related traits and types.
 
+use smallvec::SmallVec;
 use std::sync::Weak;
 use std::{
     any::try_as_dyn,
@@ -294,8 +295,8 @@ const fn fall_flying_free_fall_interval(fall_flying_ticks: i32) -> Option<i32> {
 }
 
 pub(crate) fn equipment_items_to_packet_items(
-    items: Vec<(EquipmentSlot, ItemStack)>,
-) -> Vec<EquipmentSlotItem> {
+    items: SmallVec<[(EquipmentSlot, ItemStack); 4]>,
+) -> SmallVec<[EquipmentSlotItem; 4]> {
     items
         .into_iter()
         .map(|(slot, item_stack)| EquipmentSlotItem { slot, item_stack })

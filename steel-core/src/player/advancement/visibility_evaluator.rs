@@ -1,3 +1,4 @@
+use smallvec::SmallVec;
 use crate::player::advancement::PlayerAdvancement;
 use steel_registry::REGISTRY;
 use steel_registry::advancement::registry::{AdvancementNodeRef, AdvancementRef};
@@ -79,7 +80,7 @@ pub(crate) fn evaluate_visibility(
     output: &mut impl FnMut(&mut PlayerAdvancement, AdvancementNodeRef, bool),
 ) -> bool {
     let root = REGISTRY.advancements.root(node);
-    let mut visibility_stack: Vec<VisibilityRule> = Vec::new();
+    let mut visibility_stack = SmallVec::<[VisibilityRule; 8]>::new();
     evaluate_visibility_with_rules(
         root,
         player_advancement,

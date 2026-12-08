@@ -1,5 +1,6 @@
 //! Chat message signature tracking for secure chat validation.
 
+use smallvec::SmallVec;
 use std::collections::VecDeque;
 
 use steel_protocol::packets::game::PreviousMessage as PreviousMessageEntry;
@@ -96,7 +97,7 @@ impl MessageCache {
         }
 
         // Collect acknowledged signatures from the cache
-        let mut signatures = Vec::new();
+        let mut signatures = SmallVec::<[Box<[u8]>; 16]>::new();
 
         // Iterate through the bits to find acknowledged messages
         // The cache is ordered with most recent messages first (index 0)
@@ -235,7 +236,7 @@ impl MessageCache {
         &self,
         sender_last_seen: &LastSeen,
     ) -> Box<[PreviousMessageEntry]> {
-        let mut indexed = Vec::new();
+        let mut indexed = SmallVec::<[PreviousMessageEntry; 16]>::new();
 
         log::debug!(
             "index_previous_messages: sender has {} lastSeen signatures, recipient cache size: {}",

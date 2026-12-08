@@ -1,5 +1,6 @@
 //! Path navigation state shell.
 
+use smallvec::SmallVec;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -850,8 +851,8 @@ mod tests {
         fn new(default_state: BlockStateId) -> Self {
             Self {
                 default_state,
-                states: Vec::new(),
-                sky_positions: Vec::new(),
+                states: SmallVec::<[(BlockPos, BlockStateId); 8]>::new(),
+                sky_positions: SmallVec::<[BlockPos; 8]>::new(),
             }
         }
 

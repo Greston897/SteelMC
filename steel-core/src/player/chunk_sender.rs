@@ -321,6 +321,15 @@ pub struct ChunkSender {
     /// movement updates avoid cloning hundreds of `ChunkPos` entries per tick.
     cached_sent_snapshot: Option<Arc<FxHashSet<ChunkPos>>>,
     pacing: ChunkBatchPacing,
+    /// Reusable candidate buffer for collect_candidates to avoid per-tick allocation.
+    candidate_scratch: Option<Vec<ChunkPos>>,
+}
+
+/// Thread-local scratch buffers for chunk sending hot path
+thread_local! {
+    static CHUNK_CANDIDATES: RefCell<Vec<ChunkPos>> = RefCell::new(Vec::with_capacity(256));
+    static PREPARED_CHUNKS: RefCell<Vec<PreparedChunk>> = RefCell::new(Vec::with_capacity(128));
+    static CHUNK_DISTANCE_KEYS: RefCell<Vec<(u64, ChunkPos)>> = RefCell::new(Vec::with_capacity(256));
 }
 
 impl ChunkSender {
@@ -336,6 +345,7 @@ impl ChunkSender {
         self.pending_chunks.clear();
         self.sent_chunks.clear();
         self.cached_sent_snapshot = None;
+        self.candidate_scratch = None;
     }
 
     /// Marks a chunk as pending to be sent to the client.
@@ -762,18 +772,31 @@ impl ChunkSender {
         predictive_lead_chunks: (f64, f64),
         max_batch_size: usize,
     ) -> Vec<PreparedChunk> {
-        let mut candidates: Vec<ChunkPos> = self.pending_chunks.iter().copied().collect();
-
+        // OPTIMIZATION: Use thread-local scratch buffer to avoid allocation
+        let mut candidates = CHUNK_CANDIDATES.with(|cell| {
+            let mut buf = cell.borrow_mut();
+            buf.clear();
+            buf.extend(self.pending_chunks.iter().copied());
+            std::mem::take(&mut *buf)
+        });
+        let candidates_len = candidates.len();
+        
         let lead_len_sq = predictive_lead_chunks.0 * predictive_lead_chunks.0
             + predictive_lead_chunks.1 * predictive_lead_chunks.1;
         let use_predictive = lead_len_sq > 0.04;
 
-        let mut chunks_to_send = Vec::with_capacity(max_batch_size);
-        let probe_limit = max_batch_size.saturating_mul(4);
+        // Use thread-local buffer for output
+        let mut chunks_to_send = PREPARED_CHUNKS.with(|cell| {
+            let mut buf = cell.borrow_mut();
+            buf.clear();
+            std::mem::take(&mut *buf)
+        });
+        
+        let probe_limit = max_batch_size.saturating_mul(4).min(candidates_len);
 
         // When many chunks are pending (e.g. login, teleport, fast flight), partition
         // the closest `probe_limit` candidates in O(N) instead of sorting the entire set.
-        if probe_limit > 0 && candidates.len() > probe_limit {
+        if probe_limit > 0 && candidates_len > probe_limit {
             if use_predictive {
                 candidates.select_nth_unstable_by_key(probe_limit - 1, |pos| {
                     Self::predictive_chunk_sort_key(*pos, player_chunk_pos, predictive_lead_chunks)
@@ -795,6 +818,9 @@ impl ChunkSender {
                 &mut chunks_to_send,
             );
             if chunks_to_send.len() >= max_batch_size {
+                // Return buffers to thread-local
+                CHUNK_CANDIDATES.with(|cell| *cell.borrow_mut() = candidates);
+                PREPARED_CHUNKS.with(|cell| *cell.borrow_mut() = chunks_to_send);
                 return chunks_to_send;
             }
             if use_predictive {
@@ -811,6 +837,8 @@ impl ChunkSender {
                 max_batch_size,
                 &mut chunks_to_send,
             );
+            CHUNK_CANDIDATES.with(|cell| *cell.borrow_mut() = candidates);
+            PREPARED_CHUNKS.with(|cell| *cell.borrow_mut() = chunks_to_send);
             return chunks_to_send;
         }
 
@@ -823,6 +851,8 @@ impl ChunkSender {
         }
 
         Self::push_ready_candidates(world, &candidates, max_batch_size, &mut chunks_to_send);
+        CHUNK_CANDIDATES.with(|cell| *cell.borrow_mut() = candidates);
+        PREPARED_CHUNKS.with(|cell| *cell.borrow_mut() = chunks_to_send);
         chunks_to_send
     }
 

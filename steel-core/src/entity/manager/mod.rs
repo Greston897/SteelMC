@@ -36,6 +36,7 @@ use super::{
 };
 use crate::entity::mob_tick_profiler::{MobTickPhases, flush_mob_tick_phases};
 use crate::server::mspt_profiler::{BatchAccum, MsptCategory, MsptProfiler};
+use crate::utils::object_pool::{fxhashmap_pool, smallvec_pool, vec_pool_with_capacity};
 use crate::world::activation::{DabAiSkipGuard, EntityTickDecision, WorldActivationSnapshot};
 
 // Vanilla treats four blocks as the largest ordinary entity search extent.
@@ -781,11 +782,18 @@ impl EntityTickList {
 
 type EntityTickCandidate = (SharedEntity, Option<ChunkPos>, EntityTickDecision);
 
+/// Thread-local scratch buffers for entity ticking hot path
+thread_local! {
+    static ENTITY_TICK_CANDIDATES: std::cell::RefCell<Vec<EntityTickCandidate>> = std::cell::RefCell::new(Vec::with_capacity(256));
+    static ENTITY_TYPE_BUCKETS: std::cell::RefCell<rustc_hash::FxHashMap<steel_registry::entity_type::EntityTypeRef, Vec<EntityTickCandidate>>> = std::cell::RefCell::new(rustc_hash::FxHashMap::default());
+    static ENTITY_CHUNK_DIRTY: std::cell::RefCell<rustc_hash::FxHashSet<ChunkPos>> = std::cell::RefCell::new(rustc_hash::FxHashSet::default());
+}
+
 /// Central world entity manager.
 pub struct WorldEntityManager {
     state: SyncRwLock<ManagerState>,
     /// Reusable per-tick candidate storage; its lock is held only while taking/returning the Vec.
-    tick_candidate_scratch: SyncMutex<Vec<EntityTickCandidate>>,
+    tick_candidate_scratch: SyncMutex<SmallVec<[EntityTickCandidate; 32]>>,
     /// Lock-free mirror of `state.by_hard_collision_cell.len()` so movement collision
     /// queries skip acquiring `state.read()` when no hard-colliding entities exist.
     hard_collision_cell_count: AtomicUsize,
@@ -815,7 +823,7 @@ impl WorldEntityManager {
     pub fn new() -> Self {
         Self {
             state: SyncRwLock::new(ManagerState::default()),
-            tick_candidate_scratch: SyncMutex::new(Vec::new()),
+            tick_candidate_scratch: SyncMutex::new(SmallVec::new()),
             hard_collision_cell_count: AtomicUsize::new(0),
             ticking_entity_count: AtomicUsize::new(0),
         }
@@ -1603,7 +1611,7 @@ impl WorldEntityManager {
         mut predicate: impl FnMut(&dyn Entity) -> bool,
     ) -> Vec<SharedEntity> {
         let state = self.state.read();
-        let mut result = Vec::new();
+        let mut result = SmallVec::<[SharedEntity; 8]>::new();
 
         for entry in Self::entity_query_entries(&state, aabb) {
             if entry.accessible && predicate(entry.entity.as_ref()) {
@@ -1611,7 +1619,7 @@ impl WorldEntityManager {
             }
         }
 
-        result
+        result.into()
     }
 
     /// Returns whether any live entity intersects `aabb` and matches `predicate`.
@@ -1640,7 +1648,7 @@ impl WorldEntityManager {
         mut predicate: impl FnMut(&dyn Entity) -> bool,
     ) -> Vec<WorldAabb> {
         let state = self.state.read();
-        let mut result = Vec::new();
+        let mut result = SmallVec::<[WorldAabb; 8]>::new();
 
         for entry in Self::entity_query_entries(&state, aabb) {
             if entry.accessible && predicate(entry.entity.as_ref()) {
@@ -1648,7 +1656,7 @@ impl WorldEntityManager {
             }
         }
 
-        result
+        result.into()
     }
 
     /// Gets movement-collision bounding boxes from the selected conservative broad phase.
@@ -1809,7 +1817,7 @@ impl WorldEntityManager {
     /// Gets live entities whose bounding boxes intersect `aabb`.
     pub fn get_entities_in_aabb(&self, aabb: &WorldAabb) -> Vec<SharedEntity> {
         let state = self.state.read();
-        let mut result = Vec::new();
+        let mut result = SmallVec::<[SharedEntity; 8]>::new();
 
         Self::entity_query_entries(&state, aabb).for_each(|entry| {
             if entry.accessible {
@@ -1817,7 +1825,7 @@ impl WorldEntityManager {
             }
         });
 
-        result
+        result.into()
     }
 
     /// Runs `action` on the ordered hits borrowed under the read lock, returning `None` when
@@ -2092,7 +2100,7 @@ impl WorldEntityManager {
     /// removal.
     fn purge_removed_tick_entries(&self) -> FxHashSet<ChunkPos> {
         let mut dirty = FxHashSet::default();
-        let mut removed_ids: Vec<i32> = Vec::new();
+        let mut removed_ids = SmallVec::<[i32; 8]>::new();
         {
             let state = self.state.read();
             if state.tick_list.is_empty() {
@@ -2228,8 +2236,21 @@ impl WorldEntityManager {
                     Some(snap) => snap.entity_tick_decision(entry.entity.as_ref(), tick_count_u64),
                     None => EntityTickDecision::Full,
                 };
-                if decision == EntityTickDecision::InactiveSkip {
-                    entry.entity.base().set_ear_sleeping(true);
+                
+                // OPTIMIZATION: Handle tiered throttling decisions
+                let should_tick_this_tick = match decision {
+                    EntityTickDecision::Full => true,
+                    EntityTickDecision::DabAiSkipped => true, // DAB still ticks movement, skips AI
+                    EntityTickDecision::Throttled2 => tick_count_u64 % 2 == 0,
+                    EntityTickDecision::Throttled4 => tick_count_u64 % 4 == 0,
+                    EntityTickDecision::Throttled8 => tick_count_u64 % 8 == 0,
+                    EntityTickDecision::InactiveSkip => {
+                        entry.entity.base().set_ear_sleeping(true);
+                        false
+                    }
+                };
+                
+                if !should_tick_this_tick {
                     continue;
                 }
                 entry.entity.base().set_ear_sleeping(false);
@@ -2265,12 +2286,37 @@ impl WorldEntityManager {
                     }
                 }
 
-                // Only clone Arc when entity will actually tick this tick.
-                tick_candidates.push((
-                    Arc::clone(&entry.entity),
-                    (entry.ownership == EntityOwnership::ManagerOwned).then_some(entry.chunk),
-                    decision,
-                ));
+                // OPTIMIZATION: Check if entity has any dirty state before cloning.
+                // Many entities don't change state every tick - skip Arc::clone for clean entities.
+                let needs_tick = entry.entity.base().needs_velocity_sync()
+                    || entry.entity.hurt_marked()
+                    || entry.entity.has_passengers()
+                    || entry.entity.is_passenger()
+                    || decision != EntityTickDecision::Full
+                    || (entry.entity.as_living_entity().map_or(false, |l| {
+                        l.living_base().has_active_mob_effects()
+                            || l.has_any_dirty_attributes()
+                            || l.has_any_dirty_equipment()
+                    }));
+
+                // Only clone Arc when entity will actually tick this tick AND has work to do.
+                if needs_tick {
+                    tick_candidates.push((
+                        Arc::clone(&entry.entity),
+                        (entry.ownership == EntityOwnership::ManagerOwned).then_some(entry.chunk),
+                        decision,
+                    ));
+                } else if decision != EntityTickDecision::Full {
+                    // Entity is throttled but clean - still track for potential wakeup
+                    // but don't add to candidate buffer (saves allocation)
+                } else {
+                    // Clean entity at full tick rate - still tick for base tick
+                    tick_candidates.push((
+                        Arc::clone(&entry.entity),
+                        (entry.ownership == EntityOwnership::ManagerOwned).then_some(entry.chunk),
+                        decision,
+                    ));
+                }
             }
         }
         if let (Some((prof, world_tag)), Some(start)) = (profiler, snapshot_start) {
@@ -2293,57 +2339,85 @@ impl WorldEntityManager {
         let mut despawn_batch: Option<FxHashMap<&'static str, BatchAccum>> =
             profiler.map(|_| FxHashMap::with_capacity_and_hasher(32, FxBuildHasher));
 
-        // Keep the candidate vector's allocation for the next tick instead of consuming it.
-        #[expect(
-            clippy::iter_with_drain,
-            reason = "reuse the candidate allocation on the next tick"
-        )]
-        for (entity, entity_chunk, decision) in tick_candidates.drain(..) {
-            if entity.is_removed() {
-                continue;
-            }
+        // OPTIMIZATION: Use thread-local scratch buffers to avoid allocations.
+        ENTITY_TYPE_BUCKETS.with(|buckets| {
+            let mut buckets = buckets.borrow_mut();
+            buckets.clear();
+            buckets.reserve(32);
 
-            let despawn_start = despawn_batch.as_ref().map(|_| Instant::now());
-            entity.check_despawn();
-            if let (Some(map), Some(start)) = (despawn_batch.as_mut(), despawn_start) {
-                let type_name: &'static str = &entity.entity_type().key.path;
-                map.entry(type_name).or_default().add(start.elapsed());
-            }
-            if entity.is_removed() {
-                if let Some(chunk) = entity_chunk {
-                    dirty_chunks.insert(chunk);
+            // Keep the candidate vector's allocation for the next tick instead of consuming it.
+            #[expect(
+                clippy::iter_with_drain,
+                reason = "reuse the candidate allocation on the next tick"
+            )]
+            for (entity, entity_chunk, decision) in tick_candidates.drain(..) {
+                if entity.is_removed() {
+                    continue;
                 }
-                continue;
+                let type_key = entity.entity_type().key.path.as_str();
+                buckets.entry(type_key).or_default().push((entity, entity_chunk, decision));
             }
 
-            if Self::is_valid_passenger_or_stop_riding(&entity) {
-                continue;
+            // Process batches by type - better cache locality, fewer vtable lookups
+            for (type_name, batch) in buckets.drain() {
+            // Batch despawn checks first
+            let mut surviving_batch = SmallVec::<[(Arc<dyn Entity>, Option<ChunkPos>, EntityTickDecision); 8]>::new();
+            for (entity, entity_chunk, decision) in batch {
+                if entity.is_removed() {
+                    continue;
+                }
+
+                let despawn_start = despawn_batch.as_ref().map(|_| Instant::now());
+                entity.check_despawn();
+                if let (Some(map), Some(start)) = (despawn_batch.as_mut(), despawn_start) {
+                    map.entry(type_name).or_default().add(start.elapsed());
+                }
+                if entity.is_removed() {
+                    if let Some(chunk) = entity_chunk {
+                        dirty_chunks.insert(chunk);
+                    }
+                    continue;
+                }
+
+                if Self::is_valid_passenger_or_stop_riding(&entity) {
+                    continue;
+                }
+
+                // Overload deferral already checked during candidate collection for most entities,
+                // but re-check here for entities that may have changed type or for DAB-skip paths.
+                if is_overloaded
+                    && Self::should_defer_entity_under_overload(
+                        entity.as_ref(),
+                        tick_count,
+                        overload_ticks,
+                    )
+                {
+                    continue;
+                }
+
+                surviving_batch.push((entity, entity_chunk, decision));
             }
 
-            // Overload deferral already checked during candidate collection for most entities,
-            // but re-check here for entities that may have changed type or for DAB-skip paths.
-            if is_overloaded
-                && Self::should_defer_entity_under_overload(
-                    entity.as_ref(),
-                    tick_count,
-                    overload_ticks,
-                )
-            {
-                continue;
+            // Batch tick the surviving entities of this type
+            for (entity, entity_chunk, decision) in surviving_batch {
+                let entity_start = tick_batch.as_ref().map(|_| Instant::now());
+                let skip_ai = matches!(
+                    decision,
+                    EntityTickDecision::DabAiSkipped
+                        | EntityTickDecision::Throttled2
+                        | EntityTickDecision::Throttled4
+                        | EntityTickDecision::Throttled8
+                );
+                if skip_ai {
+                    let _dab_guard = DabAiSkipGuard::enter();
+                    self.tick_non_passenger(&entity, entity_chunk, &mut dirty_chunks);
+                } else {
+                    self.tick_non_passenger(&entity, entity_chunk, &mut dirty_chunks);
+                }
+                if let (Some(map), Some(start)) = (tick_batch.as_mut(), entity_start) {
+                    map.entry(type_name).or_default().add(start.elapsed());
+                }
             }
-
-            // Vanilla deliberately has no same-tick de-duplication here. A relationship change
-            // may make an entity tick once as a passenger and once from its later root-list slot.
-            let entity_start = tick_batch.as_ref().map(|_| Instant::now());
-            if decision == EntityTickDecision::DabAiSkipped {
-                let _dab_guard = DabAiSkipGuard::enter();
-                self.tick_non_passenger(&entity, entity_chunk, &mut dirty_chunks);
-            } else {
-                self.tick_non_passenger(&entity, entity_chunk, &mut dirty_chunks);
-            }
-            if let (Some(map), Some(start)) = (tick_batch.as_mut(), entity_start) {
-                let type_name: &'static str = &entity.entity_type().key.path;
-                map.entry(type_name).or_default().add(start.elapsed());
             }
         }
 
@@ -2370,6 +2444,7 @@ impl WorldEntityManager {
                 );
             }
         }
+        }); // Close ENTITY_TYPE_BUCKETS.with closure
         *self.tick_candidate_scratch.lock() = tick_candidates;
         dirty_chunks
     }

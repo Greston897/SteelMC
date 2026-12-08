@@ -3,6 +3,8 @@ use steel_utils::{ChunkPos, SectionPos, codec::BitSet};
 
 use super::{ChunkLightData, ChunkLightLayerStorage, LightSectionData};
 
+use crate::utils::light_pool::{get_light_sky_updates, get_light_block_updates};
+
 /// Builds protocol light-update data from chunk-owned light sections.
 #[must_use]
 pub fn build_chunk_light_update_packet(
@@ -14,8 +16,8 @@ pub fn build_chunk_light_update_packet(
     let mut block_y_mask = range.empty_bit_set();
     let mut empty_sky_y_mask = range.empty_bit_set();
     let mut empty_block_y_mask = range.empty_bit_set();
-    let mut sky_updates = Vec::new();
-    let mut block_updates = Vec::new();
+    let mut sky_updates = get_light_sky_updates();
+    let mut block_updates = get_light_block_updates();
 
     for section_index in 0..range.section_count() {
         if has_skylight {
@@ -41,8 +43,8 @@ pub fn build_chunk_light_update_packet(
         block_y_mask,
         empty_sky_y_mask,
         empty_block_y_mask,
-        sky_updates,
-        block_updates,
+        sky_updates: sky_updates.into_inner(),
+        block_updates: block_updates.into_inner(),
     }
 }
 
@@ -63,8 +65,8 @@ pub fn build_chunk_light_update_packet_for_sections(
     let mut block_y_mask = range.empty_bit_set();
     let mut empty_sky_y_mask = range.empty_bit_set();
     let mut empty_block_y_mask = range.empty_bit_set();
-    let mut sky_updates = Vec::new();
-    let mut block_updates = Vec::new();
+    let mut sky_updates = get_light_sky_updates();
+    let mut block_updates = get_light_block_updates();
 
     for section_index in 0..range.section_count() {
         let Some(section_y) = range.section_y(section_index) else {
@@ -98,8 +100,8 @@ pub fn build_chunk_light_update_packet_for_sections(
         block_y_mask,
         empty_sky_y_mask,
         empty_block_y_mask,
-        sky_updates,
-        block_updates,
+        sky_updates: sky_updates.into_inner(),
+        block_updates: block_updates.into_inner(),
     }
 }
 

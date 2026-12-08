@@ -11,6 +11,7 @@ use std::{
 };
 
 use crate::chunk::chunk_ticket_storage::ChunkTicketStorage;
+use crate::utils::object_pool::{fxhashmap_pool, smallvec_pool, vec_pool_with_capacity};
 use crate::chunk::full_chunk::{FullChunkBlockSetResult, FullChunkRef};
 use crate::chunk::gameplay_chunk_lookup_cache::GameplayChunkLookupCacheScope;
 use crate::chunk::light::{
@@ -78,6 +79,15 @@ use rustc_hash::FxHashSet;
 use simdnbt::owned::NbtCompound;
 use steel_registry::biome::{BiomeRef, TemperatureModifier};
 use steel_registry::blocks::block_state_ext::BlockStateExt;
+
+/// Thread-local scratch buffers for world tick hot paths
+thread_local! {
+    static WORLD_CHUNK_CANDIDATES: std::cell::RefCell<Vec<steel_utils::ChunkPos>> = std::cell::RefCell::new(Vec::with_capacity(256));
+    static WORLD_ENTITY_CANDIDATES: std::cell::RefCell<Vec<std::sync::Arc<dyn crate::entity::Entity>>> = std::cell::RefCell::new(Vec::with_capacity(256));
+    static WORLD_DIRTY_CHUNKS: std::cell::RefCell<rustc_hash::FxHashSet<steel_utils::ChunkPos>> = std::cell::RefCell::new(rustc_hash::FxHashSet::default());
+    static WORLD_LIGHT_UPDATES: std::cell::RefCell<Vec<(steel_utils::ChunkPos, u8)>> = std::cell::RefCell::new(Vec::with_capacity(128));
+    static WORLD_BLOCK_EVENTS: std::cell::RefCell<Vec<crate::world::BlockEvent>> = std::cell::RefCell::new(Vec::with_capacity(64));
+}
 use steel_registry::blocks::properties::{Axis, BlockStateProperties, Direction};
 use steel_registry::blocks::shapes::{
     BooleanOp, OffsetVoxelShape, SupportType, VoxelShape, is_offset_face_full, is_shape_full_block,
@@ -1819,10 +1829,18 @@ impl World {
         let activation_start = profiler.as_ref().map(|_| Instant::now());
         let activation = {
             let perf = **self.performance_config.load();
+            // Get adaptive scale from server's tick overload guard for load-aware activation
+            let adaptive_scale = self
+                .server
+                .get()
+                .and_then(Weak::upgrade)
+                .map(|s| s.adaptive_activation_scale())
+                .unwrap_or(1.0);
             let snapshot = Arc::new(self.motion_tracker.lock().build_snapshot(
                 &self.players,
                 perf,
                 tick_count,
+                adaptive_scale,
             ));
             self.activation_snapshot.store(Arc::clone(&snapshot));
             snapshot

@@ -23,6 +23,7 @@ pub mod inventory;
 pub(crate) mod java_block_pos_set;
 pub mod level_data;
 pub mod loot;
+pub mod utils;
 #[cfg(test)]
 mod mega_30k_ultra_coverage;
 pub mod permission;

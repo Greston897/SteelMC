@@ -1060,6 +1060,16 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
     /// This intentionally stays separate from `tick()` because several vanilla
     /// subclasses override tick without calling `super.tick()`.
     fn base_tick(&self) {
+        // OPTIMIZATION: Fast path for entities with no dirty state
+        if !self.base().needs_velocity_sync()
+            && !self.hurt_marked()
+            && !self.base().has_any_dirty_data()
+            && !self.has_passengers()
+        {
+            // Still need to process portal cooldown for all entities
+            self.base().process_portal_cooldown();
+            return;
+        }
         self.entity_base_tick();
     }
 

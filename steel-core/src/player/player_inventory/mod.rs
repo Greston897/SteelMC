@@ -1,5 +1,6 @@
 //! Player inventory management.
 
+use smallvec::SmallVec;
 use std::sync::Arc;
 
 use text_components::TextComponent;
@@ -109,14 +110,14 @@ impl PlayerInventorySyncState {
 struct OpenMenuDispatch {
     container_id: u8,
     overrides_player_slots: bool,
-    actions: Vec<DeferredMenuAction>,
+    actions: SmallVec<[DeferredMenuAction; 4]>,
 }
 
 struct TerminalMenuRemoval {
     disposition: MenuItemDisposition,
     main_cleanup_complete: bool,
     pending_cleanup_in_progress: bool,
-    pending_menus: Vec<Menu>,
+    pending_menus: SmallVec<[Menu; 2]>,
 }
 
 enum DeferredMenuAction {

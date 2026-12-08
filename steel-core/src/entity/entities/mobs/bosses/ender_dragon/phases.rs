@@ -18,6 +18,8 @@
 //! * [`DragonPhaseState`] — the per-phase fields, `begin` and
 //!   `navigateToNextPathNode`.
 //! * [`DragonPhaseManager`] — the current phase, the arena waypoints and the
+
+use smallvec::SmallVec;
 //!   [`find_path`] A* search.
 //! * The dragon-only movement state vanilla keeps on the entity: the flap phase,
 //!   the smoothed yaw velocity, the wall flag, the flight history and the crystal
@@ -351,7 +353,7 @@ pub struct DragonPhaseManager {
     pub nearest_crystal: Option<WeakEntity>,
     /// Entities a phase's `end()` discarded, drained by the dragon after the
     /// phase tick so the removal happens outside the manager lock.
-    pending_discards: Vec<WeakEntity>,
+    pending_discards: SmallVec<[WeakEntity; 4]>,
 }
 
 /// Vanilla `EnderDragon`'s 24 arena waypoints.
@@ -388,7 +390,7 @@ impl DragonPhaseManager {
             death_time: 0,
             flight_history: DragonFlightHistory::new(),
             nearest_crystal: None,
-            pending_discards: Vec::new(),
+            pending_discards: SmallVec::new(),
         };
         // Vanilla's constructor calls `setPhase(HOVERING)`, which runs `begin()`.
         manager.states[DragonPhase::Hovering.index()].begin(DragonPhase::Hovering);
@@ -683,7 +685,7 @@ impl Default for ArenaOpenSet {
         // Vanilla's `Node.heapIdx` starts at `-1` ("not in the set"), which is why
         // a derived `Default` (all zeroes) would be wrong here.
         Self {
-            heap: Vec::new(),
+            heap: SmallVec::<[usize; 25]>::new(),
             heap_idx: [-1; SEARCH_SLOTS],
         }
     }

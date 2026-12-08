@@ -1,3 +1,4 @@
+use smallvec::SmallVec;
 use steel_registry::vanilla_game_rules::{FORGIVE_DEAD_PLAYERS, UNIVERSAL_ANGER};
 use steel_utils::{DowncastTypeKey, WorldAabb};
 
@@ -13,9 +14,9 @@ pub(crate) struct HurtByTargetGoal {
     target_goal: TargetGoalBase,
     targeting: TargetingConditions,
     timestamp: i32,
-    ignore_damage_types: Vec<DowncastTypeKey>,
+    ignore_damage_types: SmallVec<[DowncastTypeKey; 2]>,
     alert_same_type: bool,
-    ignore_alert_types: Vec<DowncastTypeKey>,
+    ignore_alert_types: SmallVec<[DowncastTypeKey; 2]>,
 }
 
 impl HurtByTargetGoal {
@@ -27,9 +28,9 @@ impl HurtByTargetGoal {
                 .ignore_line_of_sight()
                 .ignore_invisibility_testing(),
             timestamp: 0,
-            ignore_damage_types: Vec::new(),
+            ignore_damage_types: SmallVec::new(),
             alert_same_type: false,
-            ignore_alert_types: Vec::new(),
+            ignore_alert_types: SmallVec::new(),
         }
     }
 

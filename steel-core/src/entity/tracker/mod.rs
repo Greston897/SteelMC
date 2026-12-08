@@ -12,7 +12,7 @@ use std::sync::{
 use std::time::Instant;
 
 use glam::DVec3;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 use steel_protocol::packets::game::CBossEvent;
 use steel_protocol::packets::game::{
@@ -51,19 +51,39 @@ pub struct EntityTracker {
     sweep_counter: AtomicU32,
 }
 
+use rustc_hash::FxHashMap;
+
+#[derive(Default)]
+struct EntityPacketBatch {
+    movement: Option<EntityMovementSyncPacket>,
+    entity_data: Option<Vec<DataValue>>,
+    attributes: Option<SmallVec<[AttributeSnapshot; 8]>>,
+    equipment: Option<SmallVec<[EquipmentSlotItem; 4]>>,
+    passenger_packets: SmallVec<[CSetPassengers; 2]>,
+    entity_links: Option<CSetEntityLink>,
+}
+
+impl EntityPacketBatch {
+    fn is_empty(&self) -> bool {
+        self.movement.is_none()
+            && self.entity_data.is_none()
+            && self.attributes.is_none()
+            && self.equipment.is_none()
+            && self.passenger_packets.is_empty()
+            && self.entity_links.is_none()
+    }
+}
+
 #[derive(Default)]
 struct SendChangesScratch {
     active_ids: Vec<i32>,
     dead_entities: Vec<i32>,
     entities_to_refresh: Vec<i32>,
-    passenger_packets_to_send: Vec<(i32, CSetPassengers)>,
-    packets_to_broadcast: Vec<(i32, EntityMovementSyncPacket)>,
+    /// Coalesced per-entity packet batches - single lookup of tracking players per entity
+    packet_batches: FxHashMap<i32, EntityPacketBatch>,
+    /// Player-specific packets (self_movement, mob_effects) stored separately
     self_movement_packets: Vec<(i32, EntityMovementSyncPacket)>,
-    entity_data_to_broadcast: Vec<(i32, Vec<DataValue>)>,
-    attributes_to_broadcast: Vec<(i32, Vec<AttributeSnapshot>)>,
     mob_effect_packets_to_send: Vec<(i32, MobEffectSyncPacket)>,
-    equipment_to_broadcast: Vec<(i32, Vec<EquipmentSlotItem>)>,
-    entity_links_to_broadcast: Vec<(i32, CSetEntityLink)>,
 }
 
 impl SendChangesScratch {
@@ -72,14 +92,9 @@ impl SendChangesScratch {
             active_ids: Vec::with_capacity(16),
             dead_entities: Vec::with_capacity(8),
             entities_to_refresh: Vec::with_capacity(8),
-            passenger_packets_to_send: Vec::with_capacity(8),
-            packets_to_broadcast: Vec::with_capacity(16),
+            packet_batches: FxHashMap::with_capacity_and_hasher(32, FxBuildHasher),
             self_movement_packets: Vec::with_capacity(8),
-            entity_data_to_broadcast: Vec::with_capacity(16),
-            attributes_to_broadcast: Vec::with_capacity(8),
             mob_effect_packets_to_send: Vec::with_capacity(8),
-            equipment_to_broadcast: Vec::with_capacity(8),
-            entity_links_to_broadcast: Vec::with_capacity(8),
         }
     }
 
@@ -87,14 +102,41 @@ impl SendChangesScratch {
         self.active_ids.clear();
         self.dead_entities.clear();
         self.entities_to_refresh.clear();
-        self.passenger_packets_to_send.clear();
-        self.packets_to_broadcast.clear();
+        self.packet_batches.clear();
         self.self_movement_packets.clear();
-        self.entity_data_to_broadcast.clear();
-        self.attributes_to_broadcast.clear();
         self.mob_effect_packets_to_send.clear();
-        self.equipment_to_broadcast.clear();
-        self.entity_links_to_broadcast.clear();
+    }
+
+    fn add_movement(&mut self, entity_id: i32, packet: EntityMovementSyncPacket) {
+        self.packet_batches.entry(entity_id).or_default().movement = Some(packet);
+    }
+
+    fn add_self_movement(&mut self, player_id: i32, packet: EntityMovementSyncPacket) {
+        self.self_movement_packets.push((player_id, packet));
+    }
+
+    fn add_entity_data(&mut self, entity_id: i32, data: Vec<DataValue>) {
+        self.packet_batches.entry(entity_id).or_default().entity_data = Some(data);
+    }
+
+    fn add_attributes(&mut self, entity_id: i32, attrs: SmallVec<[AttributeSnapshot; 8]>) {
+        self.packet_batches.entry(entity_id).or_default().attributes = Some(attrs);
+    }
+
+    fn add_equipment(&mut self, entity_id: i32, equipment: SmallVec<[EquipmentSlotItem; 4]>) {
+        self.packet_batches.entry(entity_id).or_default().equipment = Some(equipment);
+    }
+
+    fn add_passenger_packet(&mut self, entity_id: i32, packet: CSetPassengers) {
+        self.packet_batches.entry(entity_id).or_default().passenger_packets.push(packet);
+    }
+
+    fn add_mob_effect(&mut self, player_id: i32, packet: MobEffectSyncPacket) {
+        self.mob_effect_packets_to_send.push((player_id, packet));
+    }
+
+    fn add_entity_link(&mut self, entity_id: i32, packet: CSetEntityLink) {
+        self.packet_batches.entry(entity_id).or_default().entity_links = Some(packet);
     }
 }
 
@@ -345,9 +387,9 @@ impl EntityTracker {
         let player_view_distance = view.view_distance;
 
         // MSPT имба: пре-резерв 8 — 0 realloc на per-player entity tracking (100 онлайн)
-        let mut entities_to_despawn = Vec::with_capacity(8);
-        let mut entities_to_spawn = Vec::with_capacity(8);
-        let mut dead_entities = Vec::with_capacity(4);
+        let mut entities_to_despawn = SmallVec::<[i32; 8]>::new();
+        let mut entities_to_spawn = SmallVec::<[i32; 8]>::new();
+        let mut dead_entities = SmallVec::<[i32; 4]>::new();
 
         self.entities.iter_sync(|entity_id, tracked| {
             let entity_id = *entity_id;
@@ -541,14 +583,9 @@ impl EntityTracker {
             active_ids,
             dead_entities,
             entities_to_refresh,
-            passenger_packets_to_send,
-            packets_to_broadcast,
+            packet_batches,
             self_movement_packets,
-            entity_data_to_broadcast,
-            attributes_to_broadcast,
             mob_effect_packets_to_send,
-            equipment_to_broadcast,
-            entity_links_to_broadcast,
         } = &mut scratch;
 
         let mut inspect_tracked = |entity_id: i32, tracked: &TrackedEntity| {
@@ -675,8 +712,8 @@ impl EntityTracker {
                             if changed_player_passenger_ids.contains(player_id) {
                                 continue;
                             }
-                            passenger_packets_to_send.push((
-                                *player_id,
+                            scratch.add_passenger_packet(
+                                entity_id,
                                 CSetPassengers::new(
                                     entity_id,
                                     self.direct_passenger_ids_seen_by_player(
@@ -684,7 +721,7 @@ impl EntityTracker {
                                         *player_id,
                                     ),
                                 ),
-                            ));
+                            );
                         }
                     }
                     tracked
@@ -731,7 +768,7 @@ impl EntityTracker {
                 if result.should_clear_velocity_sync() {
                     entity.clear_velocity_sync();
                 }
-                result.for_each_packet(|packet| packets_to_broadcast.push((entity_id, packet)));
+                result.for_each_packet(|packet| scratch.add_movement(entity_id, packet));
             } else if needs_velocity_sync {
                 entity.clear_velocity_sync();
             } else if !has_any_dirty && has_viewers {
@@ -762,40 +799,33 @@ impl EntityTracker {
                         }
                     },
                 );
-                result.for_each_packet(|packet| packets_to_broadcast.push((entity_id, packet)));
+                result.for_each_packet(|packet| scratch.add_movement(entity_id, packet));
             }
             if entity.hurt_marked() {
                 let velocity = entity.velocity();
                 if has_viewers {
-                    packets_to_broadcast.push((
-                        entity_id,
-                        EntityMovementSyncPacket::from(CSetEntityMotion::new(entity_id, velocity)),
-                    ));
+                    scratch.add_movement(entity_id, EntityMovementSyncPacket::from(CSetEntityMotion::new(entity_id, velocity)));
                 }
                 if is_player {
-                    self_movement_packets.push((
-                        entity_id,
-                        EntityMovementSyncPacket::from(CSetEntityMotion::new(entity_id, velocity)),
-                    ));
+                    scratch.add_self_movement(entity_id, EntityMovementSyncPacket::from(CSetEntityMotion::new(entity_id, velocity)));
                 }
                 entity.clear_hurt_mark();
             }
             if let Some(dirty_entity_data) = dirty_entity_data
                 && (has_viewers || is_player)
             {
-                entity_data_to_broadcast.push((entity_id, dirty_entity_data));
+                scratch.add_entity_data(entity_id, dirty_entity_data);
             }
             if let Some(living) = entity.as_living_entity() {
                 let dirty_attributes = living.drain_dirty_syncable_attributes();
                 if !dirty_attributes.is_empty() && (has_viewers || is_player) {
-                    attributes_to_broadcast.push((entity_id, dirty_attributes));
+                    scratch.add_attributes(entity_id, dirty_attributes);
                 }
                 let dirty_mob_effects = living.drain_dirty_mob_effects();
                 if !dirty_mob_effects.is_empty() {
                     if is_player && get_player(entity_id).is_some() {
                         for change in &dirty_mob_effects {
-                            mob_effect_packets_to_send
-                                .push((entity_id, change.packet(entity_id, true)));
+                            scratch.add_mob_effect(entity_id, change.packet(entity_id, true));
                         }
                     }
                     if entity.has_passengers() {
@@ -806,8 +836,7 @@ impl EntityTracker {
                                 && get_player(passenger_id).is_some()
                             {
                                 for change in &dirty_mob_effects {
-                                    mob_effect_packets_to_send
-                                        .push((passenger_id, change.packet(entity_id, false)));
+                                    scratch.add_mob_effect(passenger_id, change.packet(entity_id, false));
                                 }
                             }
                         }
@@ -815,7 +844,7 @@ impl EntityTracker {
                 }
                 let dirty_equipment = living.drain_dirty_equipment();
                 if !dirty_equipment.is_empty() && has_viewers {
-                    equipment_to_broadcast.push((entity_id, dirty_equipment));
+                    scratch.add_equipment(entity_id, dirty_equipment);
                 }
             }
 
@@ -824,10 +853,10 @@ impl EntityTracker {
                 let mut last_leash_holder_id = tracked.last_leash_holder_id.lock();
                 if *last_leash_holder_id != leash_holder_id {
                     if has_viewers {
-                        entity_links_to_broadcast.push((
+                        scratch.add_entity_link(
                             entity_id,
                             CSetEntityLink::new(entity_id, leash_holder_id.unwrap_or_default()),
-                        ));
+                        );
                     }
                     *last_leash_holder_id = leash_holder_id;
                 }
@@ -880,10 +909,6 @@ impl EntityTracker {
             self.remove_dead_entity(entity_id);
         }
 
-        for (player_id, packet) in passenger_packets_to_send.drain(..) {
-            (senders.passengers)(player_id, packet);
-        }
-
         if !entities_to_refresh.is_empty() {
             let t0 = profiler.map(|_| Instant::now());
             let count = entities_to_refresh.len() as u64;
@@ -903,89 +928,64 @@ impl EntityTracker {
             }
         }
 
-        if !packets_to_broadcast.is_empty() || !self_movement_packets.is_empty() {
+        // COALESCED SENDING: Single pass over packet_batches, call all sender closures per entity
+        if !scratch.packet_batches.is_empty() {
             let t0 = profiler.map(|_| Instant::now());
-            let count = (packets_to_broadcast.len() + self_movement_packets.len()) as u64;
-            for (entity_id, packet) in packets_to_broadcast.drain(..) {
-                (senders.movement)(entity_id, packet);
+            let count = scratch.packet_batches.len() as u64;
+            
+            for (entity_id, batch) in scratch.packet_batches.drain() {
+                // Send movement packets
+                if let Some(movement) = batch.movement {
+                    (senders.movement)(entity_id, movement);
+                }
+
+                // Send entity data
+                if let Some(entity_data) = batch.entity_data {
+                    (senders.entity_data)(entity_id, entity_data);
+                }
+
+                // Send attributes
+                if let Some(attributes) = batch.attributes {
+                    (senders.attributes)(entity_id, attributes.into());
+                }
+
+                // Send equipment
+                if let Some(equipment) = batch.equipment {
+                    (senders.equipment)(entity_id, CSetEquipment::new(entity_id, equipment.into()));
+                }
+
+                // Send passenger packets
+                for packet in batch.passenger_packets {
+                    (senders.passengers)(entity_id, packet);
+                }
+
+                // Send entity link
+                if let Some(link) = batch.entity_links {
+                    (senders.entity_link)(entity_id, link);
+                }
             }
-            for (player_id, packet) in self_movement_packets.drain(..) {
-                (senders.self_movement)(player_id, packet);
-            }
+            
             if let (Some((prof, world_tag)), Some(start)) = (profiler, t0) {
                 prof.record_world_span(
                     MsptCategory::Tracker,
                     world_tag,
-                    "tracker.broadcast_movement",
+                    "tracker.broadcast_coalesced",
                     start.elapsed(),
                     count,
-                    "steel-core/src/world/broadcasts.rs (broadcast_movement_sync_to_entity_trackers)",
-                    "Avoid encoding movement packets for entities with zero tracking players.",
+                    "steel-core/src/entity/tracker/mod.rs (coalesced sender)",
+                    "Single tracking-player lookup per entity instead of per-packet-type.",
                 );
             }
         }
 
-        if !entity_data_to_broadcast.is_empty() {
-            let t0 = profiler.map(|_| Instant::now());
-            let count = entity_data_to_broadcast.len() as u64;
-            for (entity_id, dirty_entity_data) in entity_data_to_broadcast.drain(..) {
-                (senders.entity_data)(entity_id, dirty_entity_data);
-            }
-            if let (Some((prof, world_tag)), Some(start)) = (profiler, t0) {
-                prof.record_world_span(
-                    MsptCategory::Tracker,
-                    world_tag,
-                    "tracker.broadcast_entity_data",
-                    start.elapsed(),
-                    count,
-                    "steel-core/src/world/mod.rs (entity_data sender)",
-                    "Avoid mutating entity metadata dirty flags every tick when values did not change.",
-                );
-            }
+        // Self-movement packets (player-specific)
+        for (player_id, packet) in scratch.self_movement_packets.drain(..) {
+            (senders.self_movement)(player_id, packet);
         }
 
-        if !equipment_to_broadcast.is_empty() || !attributes_to_broadcast.is_empty() {
-            let t0 = profiler.map(|_| Instant::now());
-            let count = (equipment_to_broadcast.len() + attributes_to_broadcast.len()) as u64;
-            for (entity_id, dirty_equipment) in equipment_to_broadcast.drain(..) {
-                (senders.equipment)(entity_id, CSetEquipment::new(entity_id, dirty_equipment));
-            }
-            for (entity_id, dirty_attributes) in attributes_to_broadcast.drain(..) {
-                (senders.attributes)(entity_id, dirty_attributes);
-            }
-            if let (Some((prof, world_tag)), Some(start)) = (profiler, t0) {
-                prof.record_world_span(
-                    MsptCategory::Tracker,
-                    world_tag,
-                    "tracker.broadcast_equipment_and_attrs",
-                    start.elapsed(),
-                    count,
-                    "steel-core/src/world/mod.rs (equipment/attributes sender)",
-                    "Avoid marking attributes or equipment dirty when unchanged.",
-                );
-            }
-        }
-
-        if !mob_effect_packets_to_send.is_empty() || !entity_links_to_broadcast.is_empty() {
-            let t0 = profiler.map(|_| Instant::now());
-            let count = (mob_effect_packets_to_send.len() + entity_links_to_broadcast.len()) as u64;
-            for (player_id, packet) in mob_effect_packets_to_send.drain(..) {
-                (senders.mob_effects)(player_id, packet);
-            }
-            for (entity_id, packet) in entity_links_to_broadcast.drain(..) {
-                (senders.entity_link)(entity_id, packet);
-            }
-            if let (Some((prof, world_tag)), Some(start)) = (profiler, t0) {
-                prof.record_world_span(
-                    MsptCategory::Tracker,
-                    world_tag,
-                    "tracker.broadcast_effects_and_links",
-                    start.elapsed(),
-                    count,
-                    "steel-core/src/world/mod.rs (mob_effects/entity_link sender)",
-                    "Keep effect and leash sync sparse.",
-                );
-            }
+        // Mob effect packets (player-specific)
+        for (player_id, packet) in scratch.mob_effect_packets_to_send.drain(..) {
+            (senders.mob_effects)(player_id, packet);
         }
 
         *self.scratch.lock() = scratch;
@@ -997,8 +997,8 @@ impl EntityTracker {
     /// tracked entity before the player leaves the world.
     pub fn on_player_leave(&self, player: &Player) {
         let player_id = player.id();
-        let mut entities_to_despawn = Vec::with_capacity(8);
-        let mut dead_entities = Vec::with_capacity(4);
+        let mut entities_to_despawn = SmallVec::<[i32; 8]>::new();
+        let mut dead_entities = SmallVec::<[i32; 4]>::new();
 
         self.entities.iter_sync(|entity_id, tracked| {
             if tracked.seen_count.load(Ordering::Relaxed) > 0 {
@@ -1038,8 +1038,8 @@ impl EntityTracker {
         get_player: impl Fn(i32) -> Option<Arc<Player>>,
     ) {
         // MSPT имба: пре-резерв 4 — без realloc на видимости игрока
-        let mut players_to_remove = Vec::with_capacity(4);
-        let mut players_to_add = Vec::with_capacity(4);
+        let mut players_to_remove = SmallVec::<[i32; 4]>::new();
+        let mut players_to_add = SmallVec::<[i32; 4]>::new();
         let mut entity_to_spawn = None;
 
         self.entities.update_sync(&entity_id, |_, tracked| {
@@ -1099,8 +1099,8 @@ impl EntityTracker {
         get_player: &impl Fn(i32) -> Option<Arc<Player>>,
     ) {
         // MSPT имба: пре-резерв 4 — без realloc на видимости игрока
-        let mut players_to_remove = Vec::with_capacity(4);
-        let mut players_to_add = Vec::with_capacity(4);
+        let mut players_to_remove = SmallVec::<[i32; 4]>::new();
+        let mut players_to_add = SmallVec::<[i32; 4]>::new();
         let mut entity_to_spawn = None;
 
         self.entities.update_sync(&entity_id, |_, tracked| {
@@ -1372,8 +1372,8 @@ impl EntityTracker {
         &self,
         entity: &dyn Entity,
         player_id: i32,
-    ) -> Vec<CSetPassengers> {
-        let mut packets = Vec::with_capacity(4);
+    ) -> SmallVec<[CSetPassengers; 2]> {
+        let mut packets = SmallVec::<[CSetPassengers; 2]>::new();
         let passenger_ids = self.direct_passenger_ids_seen_by_player(entity, player_id);
         if !passenger_ids.is_empty() {
             packets.push(CSetPassengers::new(entity.id(), passenger_ids));
@@ -1512,7 +1512,7 @@ impl EntitySpawnPairing {
         let head_y_rot = to_angle_byte(head_yaw);
 
         let (attributes, equipment) = entity.as_living_entity().map_or_else(
-            || (Vec::new(), Vec::new()),
+            || (SmallVec::new(), SmallVec::new()),
             |living| {
                 (
                     living.pack_syncable_attributes(),

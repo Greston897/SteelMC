@@ -11,6 +11,7 @@ mod visibility_evaluator;
 
 pub(crate) use saving::{PersistedAdvancements, PersistedAdvancementsRef};
 
+use smallvec::SmallVec;
 use crate::entity::Entity;
 use crate::player::Player;
 use crate::player::advancement::rewards::grant_reward;
@@ -41,9 +42,9 @@ pub struct PlayerAdvancement {
     /// represent the las selected advancement tab
     pub last_selected_tab: Option<AdvancementRef>,
     /// Reserved for location listeners once their predicates are supported.
-    location_listeners: Vec<(AdvancementRef, String)>,
+    location_listeners: SmallVec<[(AdvancementRef, String); 2]>,
     /// Reserved for tick listeners once their predicates are supported.
-    tick_listeners: Vec<(AdvancementRef, String)>,
+    tick_listeners: SmallVec<[(AdvancementRef, String); 2]>,
 }
 
 impl Default for PlayerAdvancement {
@@ -57,8 +58,8 @@ impl Default for PlayerAdvancement {
             last_selected_tab: Option::default(),
             // Tick and location predicates are not yet evaluated completely;
             // avoid granting irreversible progress until their contexts are ready.
-            location_listeners: Vec::new(),
-            tick_listeners: Vec::new(),
+            location_listeners: SmallVec::new(),
+            tick_listeners: SmallVec::new(),
         }
     }
 }
@@ -211,8 +212,8 @@ impl PlayerAdvancement {
     fn collect_matching_listeners(
         listeners: &[(AdvancementRef, String)],
         context: &TriggerContext,
-    ) -> Vec<(AdvancementRef, String)> {
-        let mut matching = Vec::new();
+    ) -> SmallVec<[(AdvancementRef, String); 4]> {
+        let mut matching = SmallVec::new();
         for (advancement, criterion_id) in listeners {
             if advancement
                 .get_criterion(criterion_id)
@@ -306,8 +307,8 @@ impl PlayerAdvancement {
             || !self.progress_changed.is_empty()
         {
             let mut progress: FxHashMap<Identifier, &AdvancementProgress> = FxHashMap::default();
-            let mut added: Vec<AdvancementNodeRef> = Vec::new();
-            let mut removed: Vec<Identifier> = Vec::new();
+            let mut added = SmallVec::<[AdvancementNodeRef; 4]>::new();
+            let mut removed = SmallVec::<[Identifier; 4]>::new();
             for root in self.roots_to_update.clone() {
                 self.update_tree_visibility(root, &mut added, &mut removed);
             }

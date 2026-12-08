@@ -9,6 +9,8 @@ use super::{
     light_occlusion_shape,
 };
 
+use crate::utils::light_pool::get_light_updated_sections;
+
 /// Error returned when a sky-light propagation context is built from mismatched caches.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SkyLightPropagationContextError {
@@ -104,9 +106,9 @@ pub fn propagate_sky_light_chunk(
                     }
                 }
 
-                let mut updated_sections = Vec::new();
+                let mut updated_sections = get_light_updated_sections();
                 light_edit.commit(None, |section_pos| updated_sections.push(section_pos));
-                Ok(SkyLightUpdateResult { updated_sections })
+                Ok(SkyLightUpdateResult { updated_sections: updated_sections.into_inner() })
             })
         })
     })
@@ -132,9 +134,9 @@ pub fn force_load_sky_light_chunk(
                     context.handle_loaded_empty_section_changes(layout.center_chunk());
                 }
 
-                let mut updated_sections = Vec::new();
+                let mut updated_sections = get_light_updated_sections();
                 light_edit.commit(None, |section_pos| updated_sections.push(section_pos));
-                Ok(SkyLightUpdateResult { updated_sections })
+                Ok(SkyLightUpdateResult { updated_sections: updated_sections.into_inner() })
             })
         })
     })
@@ -171,9 +173,9 @@ pub fn check_sky_light_chunk_edges(
                     );
                 }
 
-                let mut updated_sections = Vec::new();
+                let mut updated_sections = get_light_updated_sections();
                 light_edit.commit(None, |section_pos| updated_sections.push(section_pos));
-                Ok(SkyLightUpdateResult { updated_sections })
+                Ok(SkyLightUpdateResult { updated_sections: updated_sections.into_inner() })
             })
         })
     })

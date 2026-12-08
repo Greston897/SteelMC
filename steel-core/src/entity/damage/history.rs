@@ -1,3 +1,4 @@
+use smallvec::SmallVec;
 use std::collections::VecDeque;
 use std::mem;
 use std::sync::{Arc, Weak};
@@ -128,8 +129,8 @@ impl DamageHistory {
         // Entity destructors can re-enter history; release the mutex before dropping sources.
         let (expired, released) = {
             let mut records = self.records.lock();
-            let mut released = Vec::new();
-            let mut expired: Vec<DamageRecord> = Vec::new();
+            let mut released = SmallVec::<[DamageSource; 8]>::new();
+            let mut expired = SmallVec::<[DamageRecord; 8]>::new();
 
             {
                 let mut expiry = self.expiry.lock();

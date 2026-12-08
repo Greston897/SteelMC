@@ -19,7 +19,7 @@ use steel_registry::{
     vanilla_blocks,
 };
 use steel_utils::{
-    BlockPos, BlockStateId, ChunkPos, Direction, PackedChunkLocalXZ, SectionPos, types::UpdateFlags,
+    BlockPos, BlockStateId, ChunkPos, Direction, PackedChunkLocalXZ, PackedSectionBlockPos, SectionPos, types::UpdateFlags,
 };
 
 use steel_utils::locks::SyncMutex;
@@ -222,21 +222,62 @@ impl FullChunkRef<'_> {
             let section = &self.chunk.sections.sections[section_index];
             let section_base_y = self.min_y() + (section_index as i32 * 16);
 
+            // OPTIMIZATION: Use cached tickable positions for fast random ticking
+            let tickable_positions = {
+                let mut cache = section.tickable_positions.lock();
+                if cache.is_empty() || section.tickable_positions_dirty.load(Ordering::Relaxed) {
+                    // Rebuild cache by scanning the section
+                    let section_read = section.read();
+                    let section_section = section_read.section();
+                    let mut new_cache = SmallVec::<[PackedSectionBlockPos; 64]>::new();
+                    
+                    // Scan for tickable blocks
+                    for y in 0..16 {
+                        for z in 0..16 {
+                            for x in 0..16 {
+                                let state = section_section.get_block_state(x, y, z);
+                                let metadata = state.get_ticking_metadata();
+                                if metadata.randomly_ticking_block() || metadata.randomly_ticking_fluid().is_some() {
+                                    if let Some(packed) = PackedSectionBlockPos::from_local_xyz(x as u8, y as u8, z as u8) {
+                                        new_cache.push(packed);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    *cache = new_cache;
+                    section.tickable_positions_dirty.store(false, Ordering::Relaxed);
+                }
+                cache.clone()
+            };
+
+            // Skip section if no tickable positions (shouldn't happen if section is in random_tick_sections)
+            if tickable_positions.is_empty() {
+                continue;
+            }
+
+            let block_behaviors = &*BLOCK_BEHAVIORS;
+            let fluid_behaviors = &*FLUID_BEHAVIORS;
+
+            // Process random ticks using cached tickable positions
+            let section_read = section.read();
+            let states = section_read.states();
+
             // Optimization: Collect all random positions for this section first,
             // then process them under a single lock acquisition to minimize contention.
             let mut positions_in_section = SmallVec::<[(u8, u8, u8); 16]>::new();
             for _ in 0..random_tick_speed {
-                let (local_x, local_y, local_z) = random_positions.next_local();
-                positions_in_section.push((local_x, local_y, local_z));
-            }
+            for _ in 0..random_tick_speed {
+                // Pick a random tickable position from cache
+                let idx = random_positions.next_local().0 % tickable_positions.len();
+                let packed = tickable_positions[idx];
+                let local_x = packed.x() as usize;
+                let local_y = packed.y() as usize;
+                let local_z = packed.z() as usize;
 
-            // Process all positions for this section under one read lock
-            let section_read = section.read();
-            let states = section_read.states();
-
-            for (local_x, local_y, local_z) in positions_in_section {
                 let state = states.get(local_x, local_y, local_z);
                 let Some((tick_block, tick_fluid)) = random_tick_kinds(state) else {
+                    // Position no longer tickable (race condition), will be cleaned on next cache rebuild
                     continue;
                 };
                 let pos = BlockPos::new(

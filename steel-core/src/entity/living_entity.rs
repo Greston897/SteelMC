@@ -193,30 +193,42 @@ pub trait LivingEntity: Entity {
     ///
     /// Mirrors vanilla `ServerEntity.sendPairingData`, which sends all syncable
     /// living attributes after the add-entity and metadata packets.
-    fn pack_syncable_attributes(&self) -> Vec<AttributeSnapshot> {
+    fn pack_syncable_attributes(&self) -> SmallVec<[AttributeSnapshot; 8]> {
         self.attributes().lock().syncable_snapshots()
+    }
+
+    /// Returns true if there are any dirty syncable attributes.
+    #[inline]
+    fn has_any_dirty_attributes(&self) -> bool {
+        self.attributes().lock().has_any_dirty_sync()
+    }
+
+    /// Returns true if there are any dirty equipment slots.
+    #[inline]
+    fn has_any_dirty_equipment(&self) -> bool {
+        self.has_any_dirty_living_equipment()
     }
 
     /// Drains syncable dirty attributes for per-tick tracking updates.
     ///
     /// Mirrors vanilla `ServerEntity.sendDirtyEntityData`, which sends dirty
     /// living attributes after dirty entity data.
-    fn drain_dirty_syncable_attributes(&self) -> Vec<AttributeSnapshot> {
+    fn drain_dirty_syncable_attributes(&self) -> SmallVec<[AttributeSnapshot; 8]> {
         self.attributes().lock().drain_dirty_sync()
     }
 
     /// Drains dirty mob-effect packet changes for vanilla recipients.
-    fn drain_dirty_mob_effects(&self) -> Vec<MobEffectSyncChange> {
+    fn drain_dirty_mob_effects(&self) -> SmallVec<[MobEffectSyncChange; 4]> {
         self.living_base().drain_dirty_mob_effects()
     }
 
     /// Packs non-empty equipment slots for initial spawn pairing.
-    fn pack_all_equipment(&self) -> Vec<EquipmentSlotItem> {
+    fn pack_all_equipment(&self) -> SmallVec<[EquipmentSlotItem; 6]> {
         self.pack_living_equipment()
     }
 
     /// Drains equipment slots that changed since the last tracker sync.
-    fn drain_dirty_equipment(&self) -> Vec<EquipmentSlotItem> {
+    fn drain_dirty_equipment(&self) -> SmallVec<[EquipmentSlotItem; 4]> {
         self.drain_dirty_living_equipment()
     }
 
@@ -2425,12 +2437,12 @@ pub trait LivingEntity: Entity {
     }
 
     /// Packs non-empty living equipment slots for initial spawn pairing.
-    fn pack_living_equipment(&self) -> Vec<EquipmentSlotItem> {
+    fn pack_living_equipment(&self) -> SmallVec<[EquipmentSlotItem; 6]> {
         equipment_items_to_packet_items(self.living_base().equipment().lock().non_empty_items())
     }
 
     /// Drains dirty living equipment slots for tracker sync.
-    fn drain_dirty_living_equipment(&self) -> Vec<EquipmentSlotItem> {
+    fn drain_dirty_living_equipment(&self) -> SmallVec<[EquipmentSlotItem; 4]> {
         equipment_items_to_packet_items(self.living_base().drain_equipment_changes())
     }
 
@@ -2540,22 +2552,37 @@ pub trait LivingEntity: Entity {
     ///
     /// The default `Entity::tick` dispatches living entities here.
     fn tick_living_entity(&self, entity: &SharedEntity) {
+        // OPTIMIZATION: Fast path for living entities with no dirty state
+        let living_base = self.living_base();
+        let has_dirty_state = living_base.has_active_mob_effects()
+            || living_base.has_any_dirty_attributes()
+            || living_base.has_any_dirty_equipment()
+            || self.base().needs_velocity_sync()
+            || self.hurt_marked()
+            || self.has_passengers();
+
         {
             let _span = phase_span(MobTickPhase::BaseTick);
             self.default_tick();
         }
-        self.living_base().decrement_invulnerable_time();
+        living_base.decrement_invulnerable_time();
         // Vanilla `LivingEntity.tick` decrements `disabledShield` every tick.
-        self.living_base().tick_shield_disabled();
+        living_base.tick_shield_disabled();
 
         if self.is_dead_or_dying() {
             self.tick_death();
         }
 
-        {
+        // OPTIMIZATION: Skip effects/equipment tick if nothing dirty
+        if has_dirty_state || self.living_base().has_active_mob_effects() {
             let _span = phase_span(MobTickPhase::EffectsEquipment);
             self.tick_mob_effects();
             self.detect_equipment_updates();
+        } else {
+            // Still need to drain dirty flags to prevent stale state
+            let _ = self.living_base().drain_dirty_mob_effects();
+            let _ = self.living_base().drain_dirty_equipment();
+            let _ = self.living_base().drain_dirty_syncable_attributes();
         }
 
         if !self.is_removed() {

@@ -1,6 +1,7 @@
 use arc_swap::ArcSwap;
 use rayon::{ThreadPool, prelude::*};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
+use smallvec::SmallVec;
 use std::{
     io, mem,
     sync::{
@@ -290,10 +291,10 @@ pub struct ChunkMap {
 }
 
 struct HolderBroadcast {
-    light_packet: Option<(Vec<i32>, EncodedPacket)>,
-    block_tracking_players: Vec<i32>,
-    block_packets: Vec<EncodedPacket>,
-    block_entity_positions: Vec<BlockPos>,
+    light_packet: Option<(SmallVec<[i32; 8]>, EncodedPacket)>,
+    block_tracking_players: SmallVec<[i32; 8]>,
+    block_packets: SmallVec<[EncodedPacket; 4]>,
+    block_entity_positions: SmallVec<[BlockPos; 4]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -911,7 +912,9 @@ impl ChunkMap {
                     ConnectionProtocol::Play,
                 ) {
                     Ok(encoded) => {
-                        light_packet = Some((tracking_players, encoded));
+                        // Convert tracking_players to SmallVec to avoid heap allocation for typical small player counts
+                        let recipients: SmallVec<[i32; 8]> = tracking_players.into_iter().collect();
+                        light_packet = Some((recipients, encoded));
                     }
                     Err(_) => {
                         log::warn!("Failed to encode light update packet");
@@ -923,9 +926,9 @@ impl ChunkMap {
         if changes_by_section.is_empty() {
             return light_packet.map(|light_packet| HolderBroadcast {
                 light_packet: Some(light_packet),
-                block_tracking_players: Vec::new(),
-                block_packets: Vec::new(),
-                block_entity_positions: Vec::new(),
+                block_tracking_players: SmallVec::new(),
+                block_packets: SmallVec::new(),
+                block_entity_positions: SmallVec::new(),
             });
         }
 
@@ -934,9 +937,9 @@ impl ChunkMap {
         if block_tracking_players.is_empty() {
             return light_packet.map(|light_packet| HolderBroadcast {
                 light_packet: Some(light_packet),
-                block_tracking_players: Vec::new(),
-                block_packets: Vec::new(),
-                block_entity_positions: Vec::new(),
+                block_tracking_players: SmallVec::new(),
+                block_packets: SmallVec::new(),
+                block_entity_positions: SmallVec::new(),
             });
         }
 
@@ -944,8 +947,8 @@ impl ChunkMap {
         let may_have_block_entities =
             full_chunk.is_none_or(|chunk| !chunk.common().block_entities.is_empty());
 
-        let mut block_packets = Vec::with_capacity(changes_by_section.len());
-        let mut block_entity_positions = Vec::new();
+        let mut block_packets = SmallVec::<[EncodedPacket; 4]>::new();
+        let mut block_entity_positions = SmallVec::<[BlockPos; 4]>::new();
 
         for (section_index, changed_positions) in changes_by_section {
             let section_y = min_y / 16 + section_index as i32;
@@ -1267,7 +1270,18 @@ impl ChunkMap {
                                 precip_calls += 1;
                             }
                         }
-                        if !tickable_chunk.randomly_ticking_sections.is_empty() {
+                        // OPTIMIZATION: Fast path - check if chunk has any tickable positions cached
+                        // before acquiring section locks and processing random ticks.
+                        let has_tickable = tickable_chunk.holder.try_full_chunk()
+                            .map(|chunk| {
+                                chunk.sections.sections.iter().any(|s| {
+                                    s.tickable_positions_dirty.load(Ordering::Relaxed) ||
+                                    !s.tickable_positions.lock().is_empty()
+                                })
+                            })
+                            .unwrap_or(false);
+                        
+                        if has_tickable && !tickable_chunk.randomly_ticking_sections.is_empty() {
                             let r_start = profiler.as_ref().map(|_| Instant::now());
                             chunk.tick_random_blocks(
                                 world,

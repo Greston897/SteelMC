@@ -702,6 +702,34 @@ impl Server {
         }
     }
 
+    /// Returns the adaptive activation scale factor based on current MSPT load.
+    /// 1.0 = normal, <1.0 = reduced activation ranges under load.
+    /// Used by WorldActivationSnapshot to dynamically scale activation distances.
+    #[must_use]
+    pub fn adaptive_activation_scale(&self) -> f32 {
+        let overload_ticks = self.overload_tick_count.load(Relaxed);
+        match overload_ticks {
+            0 => 1.0,
+            1..=2 => 0.85,   // Mild reduction
+            3..=4 => 0.7,    // Moderate reduction
+            5..=7 => 0.55,   // Strong reduction
+            8..=12 => 0.4,   // Severe reduction
+            _ => 0.3,        // Maximum reduction
+        }
+    }
+
+    /// Returns the effective MSPT target based on current load.
+    #[must_use]
+    pub fn effective_mspt_target(&self) -> f32 {
+        let budget = match self.overload_tick_count.load(Relaxed) {
+            0 => 1.0,
+            1..=3 => 0.6,
+            4..=6 => 0.35,
+            _ => 0.25,
+        };
+        50.0 * budget
+    }
+
     /// Reloads the data-driven server state that can change at runtime.
     ///
     /// Vanilla `/reload` rebuilds its reloadable registry layer and updates

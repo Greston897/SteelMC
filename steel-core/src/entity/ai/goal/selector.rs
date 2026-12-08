@@ -1,3 +1,4 @@
+use smallvec::SmallVec;
 use std::any::type_name;
 use std::fmt;
 use std::iter;
@@ -244,7 +245,7 @@ impl GoalSelector {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            available_goals: Vec::new(),
+            available_goals: SmallVec::<[WrappedGoal; 8]>::new(),
             disabled_controls: GoalControls::EMPTY,
             control_holders: [None; GoalControl::ALL.len()],
         }
@@ -843,7 +844,7 @@ mod tests {
             }
 
             let controls = selector.available_goals[index].controls();
-            let mut displaced = Vec::new();
+            let mut displaced = SmallVec::<[usize; 4]>::new();
             for control in controls.iter() {
                 let current = selector
                     .available_goals

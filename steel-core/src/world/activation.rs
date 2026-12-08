@@ -94,6 +94,12 @@ pub(crate) enum EntityTickDecision {
     DabAiSkipped,
     /// Skip this entity on this tick (distant unattended entity sleeping under EAR).
     InactiveSkip,
+    /// Tick every 2 ticks (medium distance).
+    Throttled2,
+    /// Tick every 4 ticks (far distance).
+    Throttled4,
+    /// Tick every 8 ticks (very far distance).
+    Throttled8,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -124,6 +130,7 @@ impl PlayerMotionTracker {
         players: &PlayerMap,
         config: PerformanceConfig,
         tick_count: u64,
+        adaptive_scale: f32,
     ) -> WorldActivationSnapshot {
         if !config.smart_ticking || players.is_empty() {
             if !self.samples.is_empty() {
@@ -141,7 +148,8 @@ impl PlayerMotionTracker {
         } else {
             raw_max_pred
         };
-        let lookahead_ticks = f64::from(config.predictive_lookahead_ticks);
+        // Reduce predictive lookahead under load
+        let lookahead_ticks = f64::from(config.predictive_lookahead_ticks) * adaptive_scale as f64;
 
         players.iter_players(|_, player| {
             let entity_id = player.id();
@@ -165,7 +173,7 @@ impl PlayerMotionTracker {
         self.samples
             .retain(|_, sample| sample.seen_tick == tick_count);
 
-        WorldActivationSnapshot::from_anchors_and_players(anchors, player_handles, config)
+        WorldActivationSnapshot::from_anchors_and_players(anchors, player_handles, config, adaptive_scale)
     }
 
     fn sample_player(
@@ -281,10 +289,17 @@ pub(crate) struct EffectiveParams {
     pub(crate) active_chunk_corridor_radius_sq: f64,
     pub(crate) distant_chunk_interval: u64,
     pub(crate) max_influence_radius: f64,
+    /// Adaptive scale factor from MSPT-based overload guard (1.0 = normal, <1.0 = reduced under load)
+    pub(crate) adaptive_scale: f32,
 }
 
 impl EffectiveParams {
     fn from_config(config: PerformanceConfig, player_count: usize) -> Self {
+        Self::from_config_with_adaptive(config, player_count, 1.0)
+    }
+
+    /// Creates EffectiveParams with adaptive MSPT-based scaling.
+    fn from_config_with_adaptive(config: PerformanceConfig, player_count: usize, adaptive_scale: f32) -> Self {
         let scale = if config.auto_scale_for_player_count && player_count > 16 {
             let excess = (player_count - 16).min(64) as f64;
             1.0 - 0.45 * (excess / 64.0)
@@ -292,12 +307,15 @@ impl EffectiveParams {
             1.0
         };
 
+        // Combine player-count scaling with adaptive MSPT scaling
+        let combined_scale = (scale * adaptive_scale as f64).max(0.25); // Floor at 25% to prevent total freeze
+
         let scale_range = |base: u16, floor: f64| -> f64 {
             let base_f = f64::from(base);
             if base_f <= floor {
                 base_f
             } else {
-                (base_f * scale).max(floor)
+                (base_f * combined_scale).max(floor)
             }
         };
 
@@ -310,9 +328,12 @@ impl EffectiveParams {
         let dab_start = scale_range(config.dab_start_distance, 5.0);
         let dab_max_freq = if config.auto_scale_for_player_count && player_count > 16 {
             let bonus = ((player_count - 16) / 8) as u64;
-            (u64::from(config.dab_max_tick_freq).saturating_add(bonus)).clamp(1, 16)
+            let base_freq = u64::from(config.dab_max_tick_freq).saturating_add(bonus).clamp(1, 16);
+            // Increase DAB frequency under load (more aggressive throttling)
+            ((base_freq as f32 / adaptive_scale) as u64).clamp(1, 32)
         } else {
-            u64::from(config.dab_max_tick_freq).max(1)
+            let base_freq = u64::from(config.dab_max_tick_freq).max(1);
+            ((base_freq as f32 / adaptive_scale) as u64).clamp(1, 32)
         };
 
         let inactive_base = u64::from(config.inactive_entity_tick_interval).max(1);
@@ -321,6 +342,8 @@ impl EffectiveParams {
         } else {
             inactive_base
         };
+        // Increase inactive interval under load (less frequent wakeups)
+        let inactive_interval = ((inactive_interval as f32 / adaptive_scale) as u64).max(1).min(200);
 
         let auto_scale = config.auto_scale_for_player_count;
         let active_chunk_radius_blocks = if auto_scale && player_count >= 50 {
@@ -330,6 +353,8 @@ impl EffectiveParams {
         } else {
             (f64::from(config.active_chunk_tick_radius) * 16.0 + 4.0).max(12.0)
         };
+        // Reduce active chunk radius under load
+        let active_chunk_radius_blocks = (active_chunk_radius_blocks * adaptive_scale as f64).max(8.0);
 
         let distant_chunk_interval = if config.distant_chunk_tick_interval == 0 {
             0
@@ -338,6 +363,12 @@ impl EffectiveParams {
         } else {
             u64::from(config.distant_chunk_tick_interval)
         };
+        // Increase distant chunk interval under load
+        let distant_chunk_interval = if distant_chunk_interval > 0 {
+            ((distant_chunk_interval as f32 / adaptive_scale) as u64).max(1).min(40)
+        } else {
+            0
+        };
 
         let corridor_radius = f64::from(config.predictive_corridor_radius);
         let active_chunk_corridor_radius = if auto_scale && player_count >= 50 {
@@ -345,6 +376,9 @@ impl EffectiveParams {
         } else {
             corridor_radius.max(32.0)
         };
+        // Reduce predictive corridor under load
+        let active_chunk_corridor_radius = (active_chunk_corridor_radius * adaptive_scale as f64).max(16.0);
+
         // Half-chunk diagonal is sqrt(8^2 + 8^2) = 11.314 < 12.0 blocks, so any entity
         // inside a chunk whose center exceeds `radius + 12.0` is mathematically guaranteed
         // to be outside `radius` of every player anchor and predictive corridor.
@@ -373,6 +407,7 @@ impl EffectiveParams {
                 * active_chunk_corridor_radius,
             distant_chunk_interval,
             max_influence_radius,
+            adaptive_scale,
         }
     }
 }
@@ -425,11 +460,12 @@ impl WorldActivationSnapshot {
         anchors: Vec<PlayerAnchor>,
         players: Vec<Arc<Player>>,
         config: PerformanceConfig,
+        adaptive_scale: f32,
     ) -> Self {
         if !config.smart_ticking || anchors.is_empty() {
             return Self::bypass();
         }
-        let params = EffectiveParams::from_config(config, anchors.len());
+        let params = EffectiveParams::from_config_with_adaptive(config, anchors.len(), adaptive_scale);
         let grid = if anchors.len() > LINEAR_ANCHOR_THRESHOLD {
             Some(Self::build_grid(&anchors, params.max_influence_radius))
         } else {
@@ -795,15 +831,26 @@ impl WorldActivationSnapshot {
             };
             let freq = (1.0 + frac * ((max_freq - 1) as f64)).round() as u64;
             let freq = freq.clamp(1, max_freq);
+            
+            // OPTIMIZATION: Use tiered throttling for smoother distance scaling
             if freq > 1 && !phased_tick.is_multiple_of(freq) {
                 if vel_sq <= 0.01 {
                     return EntityTickDecision::InactiveSkip;
                 }
-                return EntityTickDecision::DabAiSkipped;
+                // Map frequency to tiered decisions for better cache behavior
+                match freq {
+                    2 => EntityTickDecision::Throttled2,
+                    3..=4 => EntityTickDecision::Throttled4,
+                    _ => EntityTickDecision::Throttled8,
+                }
+            } else if freq == 1 {
+                EntityTickDecision::Full
+            } else {
+                EntityTickDecision::DabAiSkipped
             }
+        } else {
+            EntityTickDecision::Full
         }
-
-        EntityTickDecision::Full
     }
 
     #[inline]

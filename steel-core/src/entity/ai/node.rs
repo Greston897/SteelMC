@@ -1,5 +1,6 @@
 //! Vanilla pathfinding node primitives.
 
+use smallvec::SmallVec;
 use glam::DVec3;
 use rustc_hash::FxHashMap;
 use steel_utils::BlockPos;
@@ -228,13 +229,13 @@ impl NodeStore {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeHeap {
-    heap: Vec<i32>,
+    heap: SmallVec<[i32; 128]>,
 }
 
 impl NodeHeap {
     #[must_use]
     pub const fn new() -> Self {
-        Self { heap: Vec::new() }
+        Self { heap: SmallVec::new() }
     }
 
     pub fn clear(&mut self, nodes: &mut NodeStore) {

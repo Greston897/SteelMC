@@ -1,3 +1,4 @@
+use smallvec::SmallVec;
 use std::sync::Weak;
 
 use crate::entity::{RemovalReason, SharedEntity, WeakEntity};
@@ -61,8 +62,8 @@ impl EntityRelationshipState {
         vehicle
     }
 
-    pub(super) fn passengers(&mut self) -> Vec<SharedEntity> {
-        let mut live_passengers = Vec::new();
+    pub(super) fn passengers(&mut self) -> SmallVec<[SharedEntity; 4]> {
+        let mut live_passengers = SmallVec::<[SharedEntity; 4]>::new();
         self.passengers.retain(|passenger| {
             if let Some(entity) = passenger.upgrade() {
                 live_passengers.push(entity);

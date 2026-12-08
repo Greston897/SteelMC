@@ -1,3 +1,4 @@
+use smallvec::SmallVec;
 use std::mem;
 
 use steel_registry::{
@@ -282,8 +283,8 @@ impl PlayerInventory {
         self.set_item_in_hand(hand, previous);
     }
 
-    fn repair_with_xp_candidate_slots(&self) -> Vec<EquipmentSlot> {
-        let mut slots = Vec::new();
+    fn repair_with_xp_candidate_slots(&self) -> SmallVec<[EquipmentSlot; 6]> {
+        let mut slots = SmallVec::new();
         for slot in EquipmentSlot::ALL {
             let item = EntityEquipment::get_ref(self, slot);
             if !item.is_damaged() {

@@ -73,6 +73,7 @@ use self::phase_ticks::{
     FLAME_DURATION, PhaseAction, SITTING_FLAME_RADIUS, phase_fly_target, tick_phase,
 };
 use self::phases::{DragonPhase, DragonPhaseManager, turn_speed};
+use smallvec::SmallVec;
 use crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache;
 use crate::chunk::heightmap::HeightmapType::MotionBlockingNoLeaves;
 use crate::entity::damage::DamageSource;
@@ -410,7 +411,7 @@ impl EnderDragonEntity {
         let podium = self.podium_location(&world);
         let ctx = self.build_phase_context(&world, phase, position, yaw, pitch, podium);
 
-        let mut actions = Vec::new();
+        let mut actions = SmallVec::<[PhaseAction; 4]>::new();
         {
             let mut guard = self.phases.lock();
             tick_phase(&mut guard, &ctx, phase, &mut actions);

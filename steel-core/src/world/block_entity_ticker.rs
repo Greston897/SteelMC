@@ -1,5 +1,6 @@
 //! 60/60 имба: World-owned block-entity ticker — пре-резерв 128/32, direct == без аллока, MSPT/RAM имба
 
+use smallvec::SmallVec;
 use std::{
     mem,
     sync::{
@@ -68,8 +69,8 @@ impl RebindableBlockEntityTicker {
 }
 
 struct TickerState {
-    active: Vec<Arc<RebindableBlockEntityTicker>>,
-    pending: Vec<Arc<RebindableBlockEntityTicker>>,
+    active: SmallVec<[Arc<RebindableBlockEntityTicker>; 128]>,
+    pending: SmallVec<[Arc<RebindableBlockEntityTicker>; 32]>,
     by_pos: FxHashMap<BlockPos, Arc<RebindableBlockEntityTicker>>,
     ticking: bool,
 }
@@ -78,8 +79,8 @@ impl Default for TickerState {
     fn default() -> Self {
         // RAM/MSPT имба: пре-резерв под BE счёт — 0 realloc на прогрузке чанков.
         Self {
-            active: Vec::with_capacity(128),
-            pending: Vec::with_capacity(32),
+            active: SmallVec::with_capacity(128),
+            pending: SmallVec::with_capacity(32),
             by_pos: FxHashMap::with_capacity_and_hasher(128, rustc_hash::FxBuildHasher),
             ticking: false,
         }

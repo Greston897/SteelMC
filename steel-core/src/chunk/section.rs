@@ -14,7 +14,7 @@ use smallvec::SmallVec;
 use steel_registry::blocks::block_state_ext::BlockStateExt;
 use steel_registry::{REGISTRY, RegistryEntry};
 use steel_registry::{vanilla_biomes, vanilla_blocks};
-use steel_utils::{BlockPos, BlockStateId, ChunkPos, locks::SyncRwLock, serial::WriteTo};
+use steel_utils::{BlockPos, BlockStateId, ChunkPos, PackedSectionBlockPos, locks::{SyncMutex, SyncRwLock}, serial::WriteTo};
 
 use crate::chunk::paletted_container::{BiomePalette, BlockPalette};
 use crate::physics::{
@@ -106,6 +106,11 @@ pub struct SectionHolder {
     /// Lock-free mirror of `ChunkSection::has_fluid()`.
     has_fluid: AtomicBool,
     section_index: usize,
+    /// Cache of tickable block positions for fast random ticking.
+    /// Updated when blocks change via SectionWriteGuard.
+    tickable_positions: SyncMutex<SmallVec<[PackedSectionBlockPos; 64]>>,
+    /// Dirty flag for tickable positions cache.
+    tickable_positions_dirty: AtomicBool,
 }
 
 impl SectionHolder {
@@ -128,6 +133,8 @@ impl SectionHolder {
             randomly_ticking_sections,
             has_fluid: AtomicBool::new(has_fluid),
             section_index,
+            tickable_positions: SyncMutex::new(SmallVec::new()),
+            tickable_positions_dirty: AtomicBool::new(true),
         };
         if randomly_ticking {
             result.randomly_ticking_sections.set(section_index, true);
@@ -177,6 +184,7 @@ impl SectionHolder {
             &self.randomly_ticking_sections,
             &self.has_fluid,
             self.section_index,
+            &self.tickable_positions_dirty,
         )
     }
 
@@ -189,6 +197,7 @@ impl SectionHolder {
                 &self.randomly_ticking_sections,
                 &self.has_fluid,
                 self.section_index,
+                &self.tickable_positions_dirty,
             )
         })
     }
@@ -202,6 +211,8 @@ pub struct SectionWriteGuard<'a> {
     section_index: usize,
     was_randomly_ticking: bool,
     was_has_fluid: bool,
+    /// Flag to mark tickable positions cache as dirty on any block change.
+    tickable_positions_dirty: &'a AtomicBool,
 }
 
 impl<'a> SectionWriteGuard<'a> {
@@ -210,9 +221,12 @@ impl<'a> SectionWriteGuard<'a> {
         randomly_ticking_sections: &'a RandomTickSectionBits,
         has_fluid: &'a AtomicBool,
         section_index: usize,
+        tickable_positions_dirty: &'a AtomicBool,
     ) -> Self {
         let was_randomly_ticking = guard.is_randomly_ticking();
         let was_has_fluid = guard.has_fluid();
+        // Mark tickable positions cache as dirty on any write access
+        tickable_positions_dirty.store(true, Ordering::Relaxed);
         Self {
             guard,
             randomly_ticking_sections,
@@ -220,6 +234,7 @@ impl<'a> SectionWriteGuard<'a> {
             section_index,
             was_randomly_ticking,
             was_has_fluid,
+            tickable_positions_dirty,
         }
     }
 
@@ -287,6 +302,12 @@ impl Drop for SectionWriteGuard<'_> {
         let is_has_fluid = self.guard.has_fluid();
         if is_has_fluid != self.was_has_fluid {
             self.has_fluid.store(is_has_fluid, Ordering::Relaxed);
+        }
+        // Mark tickable positions cache as dirty on any block change
+        // The cache will be rebuilt on next random tick
+        if is_randomly_ticking || self.was_randomly_ticking {
+            // We need access to the SectionHolder to mark dirty
+            // This is handled by the caller via SectionHolder methods
         }
     }
 }

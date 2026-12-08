@@ -378,7 +378,7 @@ mod tests {
         fn new(default_state: BlockStateId) -> Self {
             Self {
                 default_state,
-                states: Vec::new(),
+                states: SmallVec::<[(BlockPos, BlockStateId); 16]>::new(),
             }
         }
 

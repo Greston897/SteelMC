@@ -3,6 +3,7 @@ use super::{
     ClearedBlockEntities, FinalizedBlockEntityUnload, FxHashSet, Ordering, instrument, io, mem,
 };
 use crate::chunk_saver::PreparedChunkSave;
+use smallvec::SmallVec;
 use tokio::sync::oneshot;
 
 impl ChunkMap {
@@ -135,7 +136,7 @@ impl ChunkMap {
             return;
         }
 
-        let mut finalized = Vec::new();
+        let mut finalized = SmallVec::<[ChunkPos; 4]>::new();
         {
             let light_updates = self.light_updates.lock();
             self.unloading_chunks.retain_sync(|pos, holder| {

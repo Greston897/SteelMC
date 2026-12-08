@@ -1,3 +1,4 @@
+use smallvec::SmallVec;
 use std::sync::Weak;
 use std::{f32::consts::TAU, mem, sync::Arc};
 
@@ -84,7 +85,7 @@ impl Player {
         open_menu.dispatch = Some(OpenMenuDispatch {
             container_id,
             overrides_player_slots,
-            actions: Vec::new(),
+            actions: SmallVec::new(),
         });
         Ok(menu)
     }
@@ -154,7 +155,7 @@ impl Player {
 
     fn queue_deferred_menus(
         terminal_removal: &mut TerminalMenuRemoval,
-        actions: Vec<DeferredMenuAction>,
+        actions: impl IntoIterator<Item = DeferredMenuAction>,
     ) {
         terminal_removal
             .pending_menus
@@ -823,7 +824,7 @@ impl Player {
             open_menu.dispatch = Some(OpenMenuDispatch {
                 container_id: menu.container_id(),
                 overrides_player_slots: menu.overrides_player_slots(),
-                actions: Vec::new(),
+                actions: SmallVec::new(),
             });
             break;
         }
@@ -918,7 +919,7 @@ impl Player {
                 disposition,
                 main_cleanup_complete: false,
                 pending_cleanup_in_progress: false,
-                pending_menus: Vec::new(),
+                pending_menus: SmallVec::new(),
             });
             if open_menu.dispatch.is_some() {
                 return MenuRemovalStatus::Pending;
@@ -1011,7 +1012,7 @@ impl Player {
             open_menu.dispatch = Some(OpenMenuDispatch {
                 container_id: menu.container_id(),
                 overrides_player_slots: menu.overrides_player_slots(),
-                actions: Vec::new(),
+                actions: SmallVec::new(),
             });
             menu
         };

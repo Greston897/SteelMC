@@ -1,5 +1,6 @@
 //! Runtime entity attribute system.
 //!
+use smallvec::SmallVec;
 use core::iter;
 use std::sync::OnceLock;
 
@@ -26,7 +27,7 @@ impl DirtySet {
     /// Creates an empty dirty set
     #[must_use]
     pub const fn new() -> Self {
-        Self { chunks: Vec::new() }
+        Self { chunks: SmallVec::<[u64; 1]>::new() }
     }
 
     /// Marks an attribute ID as dirty
@@ -89,8 +90,8 @@ impl AttributeInstance {
         Self {
             attribute,
             base_value,
-            modifiers: Vec::new(),
-            persistent: Vec::new(),
+            modifiers: SmallVec::<[AttributeModifier; 2]>::new(),
+            persistent: SmallVec::<[AttributeModifier; 2]>::new(),
             cached_value: cached,
         }
     }
@@ -620,6 +621,12 @@ impl AttributeMap {
         !self.to_sync.is_empty()
     }
 
+    /// Returns `true` if there are any dirty attributes (updates or sync)
+    #[must_use]
+    pub fn has_any_dirty(&self) -> bool {
+        !self.to_update.is_empty() || !self.to_sync.is_empty()
+    }
+
     /// Drains `to_update` and returns the dirty attribute refs
     pub fn drain_dirty_updates(&mut self) -> Vec<AttributeRef> {
         self.to_update
@@ -633,14 +640,19 @@ impl AttributeMap {
             .collect()
     }
 
+    /// Returns true if there are any dirty attributes that need syncing.
+    #[inline]
+    pub fn has_any_dirty_sync(&self) -> bool {
+        !self.to_sync.is_empty()
+    }
+
     /// Drains `to_sync` and builds `AttributeSnapshot`s for `CUpdateAttributes`
-    pub fn drain_dirty_sync(&mut self) -> Vec<AttributeSnapshot> {
+    pub fn drain_dirty_sync(&mut self) -> SmallVec<[AttributeSnapshot; 8]> {
         if self.to_sync.is_empty() {
-            return Vec::new();
+            return SmallVec::new();
         }
-        let ids: Vec<u16> = self.to_sync.drain().collect();
-        let mut snapshots = Vec::with_capacity(ids.len());
-        for id in ids {
+        let mut snapshots = SmallVec::<[AttributeSnapshot; 8]>::new();
+        for id in self.to_sync.drain() {
             if let Some(Some(instance)) = self.instances.get(id as usize) {
                 snapshots.push(instance.to_snapshot(i32::from(id)));
             }
@@ -650,8 +662,8 @@ impl AttributeMap {
 
     /// Returns snapshots for ALL syncable attributes (initial tracking sync)
     #[must_use]
-    pub fn syncable_snapshots(&self) -> Vec<AttributeSnapshot> {
-        let mut snapshots = Vec::new();
+    pub fn syncable_snapshots(&self) -> SmallVec<[AttributeSnapshot; 8]> {
+        let mut snapshots = SmallVec::<[AttributeSnapshot; 8]>::new();
         for (id, slot) in self.instances.iter().enumerate() {
             if let Some(inst) = slot
                 && inst.attribute.syncable
