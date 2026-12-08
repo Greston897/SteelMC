@@ -18,8 +18,6 @@
 //! * [`DragonPhaseState`] — the per-phase fields, `begin` and
 //!   `navigateToNextPathNode`.
 //! * [`DragonPhaseManager`] — the current phase, the arena waypoints and the
-
-use smallvec::SmallVec;
 //!   [`find_path`] A* search.
 //! * The dragon-only movement state vanilla keeps on the entity: the flap phase,
 //!   the smoothed yaw velocity, the wall flag, the flight history and the crystal
@@ -29,6 +27,7 @@ use smallvec::SmallVec;
 //! deliberately separate and lock-free, because the manager is behind a mutex and
 //! a tick that re-entered it would deadlock.
 
+use smallvec::SmallVec;
 use std::array::from_fn;
 use std::cmp::Ordering;
 use std::f32::consts::{FRAC_PI_4, FRAC_PI_8, PI};
