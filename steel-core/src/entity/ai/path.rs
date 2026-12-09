@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 use steel_utils::{BlockPos, BlockStateId, PackedBlockPos};
 
@@ -600,7 +601,6 @@ const fn fastutil_mix(value: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
     use steel_registry::{REGISTRY, init_vanilla_registry, vanilla_blocks};
     use steel_utils::{BlockPos, BlockStateId};
@@ -765,9 +765,9 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
             state: REGISTRY.blocks.get_default_state_id(&vanilla_blocks::AIR),
         };
         let pos = steel_utils::BlockPos::new(1, 64, 1);
-        let key = PackedBlockPos::from(pos).as_raw();
+        let key = steel_utils::PackedBlockPos::from(pos).as_raw();
         let cache = PathTypeCache::new();
-        let compute = || WalkPathEvaluator::path_type_from_state(&level, pos);
+        let compute = || crate::entity::ai::walk::WalkPathEvaluator::path_type_from_state(&level, pos);
 
         assert_eq!(cache.get_or_compute_with(key, compute), PathType::Open);
         cache.invalidate(pos);
