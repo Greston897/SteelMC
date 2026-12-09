@@ -75,6 +75,12 @@ impl Goal for AvoidEntityGoal {
         GoalControls::MOVE
     }
 
+    /// Runs a nearby-entity query plus targeting tests on every call, so this is the
+    /// goal the recheck interval exists for.
+    fn samples_can_use(&self) -> bool {
+        true
+    }
+
     fn can_use(&mut self, mob: &dyn PathfinderMob) -> bool {
         let Some(world) = mob.level() else {
             return false;
