@@ -134,12 +134,12 @@ fn build_dump_component(
     let clipboard_report = format_report_text(
         snapshot,
         Some(server_ctx),
-        Some(MAX_CLIPBOARD_REPORT_BYTES),
+        Some(MAX_CLIPBOARD_REPORT_BYTES)
     );
     let text = format_report_text(
         snapshot,
         Some(server_ctx),
-        Some(12_000),
+        Some(12_000)
     );
     TextComponent::plain("")
         .add_child(TextComponent::plain(text).color(Color::Gray))
