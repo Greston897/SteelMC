@@ -157,12 +157,20 @@ impl Goal for MeleeAttackGoal {
             return false;
         }
 
+        // Being inside attack range needs no path at all, and that check is a
+        // bounding-box comparison. Ask it first so the common "target is right
+        // next to me" case never pays for an A* run.
+        if mob.is_within_melee_attack_range(target_living) {
+            self.path = None;
+            return true;
+        }
+
         // Keep the path: `start` adopts it instead of stopping navigation. The
         // goal used to drop it here and report success purely on "a path exists",
         // which threw away a full A* run and left the mob standing still for a
         // tick after the selector had already decided to start the goal.
         self.path = mob.create_path_to(target.block_position(), 0);
-        self.path.is_some() || mob.is_within_melee_attack_range(target_living)
+        self.path.is_some()
     }
 
     fn can_continue_to_use(&mut self, mob: &dyn PathfinderMob) -> bool {
