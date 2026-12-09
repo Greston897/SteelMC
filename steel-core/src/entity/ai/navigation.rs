@@ -332,7 +332,7 @@ impl PathNavigation {
         &mut self,
         evaluator: &mut WalkNodeEvaluator,
         level: &dyn LevelReader,
-        path_type_cache: &mut PathTypeCache,
+        path_type_cache: &PathTypeCache,
         collision: &mut impl WalkNodeCollision,
         request: NavigationPathRequest<'_>,
     ) -> Option<Path> {

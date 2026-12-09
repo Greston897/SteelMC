@@ -305,14 +305,19 @@ pub struct WorldConfig {
 /// `WalkNodeEvaluator` hash maps on every A* search.
 struct WorldPathfindingScratch {
     path_type_cache: PathTypeCache,
-    evaluator: Option<WalkNodeEvaluator>,
+    evaluators: SyncMutex<Vec<WalkNodeEvaluator>>,
 }
+
+/// Upper bound on idle pooled path evaluators; one per concurrent search is
+/// enough, and the extra slots cover a search that is still running while
+/// others finish.
+const MAX_POOLED_PATH_EVALUATORS: usize = 32;
 
 impl WorldPathfindingScratch {
     fn new() -> Self {
         Self {
             path_type_cache: PathTypeCache::new(),
-            evaluator: None,
+            evaluators: SyncMutex::new(Vec::new()),
         }
     }
 }
@@ -422,7 +427,7 @@ pub struct World {
     deferred_navigating_mob_depth: AtomicI32,
     /// World-shared path-type cache (vanilla `ServerLevel.pathTypesByPosCache`) and reusable
     /// walk node evaluator scratch buffers shared across mob pathfinding calls.
-    pathfinding_scratch: SyncMutex<WorldPathfindingScratch>,
+    pathfinding_scratch: WorldPathfindingScratch,
     /// Lock-free indicator set once mob pathfinding has populated `pathfinding_scratch`,
     /// avoiding a mutex lock on every `set_block` in worlds without active pathfinding.
     has_path_type_cache_entries: AtomicBool,
@@ -688,7 +693,7 @@ impl World {
                 navigating_mobs: NavigatingMobTracker::new(),
                 deferred_block_changes: SyncMutex::new(Vec::new()),
                 deferred_navigating_mob_depth: AtomicI32::new(0),
-                pathfinding_scratch: SyncMutex::new(WorldPathfindingScratch::new()),
+                pathfinding_scratch: WorldPathfindingScratch::new(),
                 has_path_type_cache_entries: AtomicBool::new(false),
                 weather: SyncMutex::new(weather),
                 is_raining_cached: AtomicBool::new(is_raining_cached),
@@ -711,35 +716,48 @@ impl World {
         if !self.has_path_type_cache_entries.load(Ordering::Acquire) {
             return;
         }
-        self.pathfinding_scratch
-            .lock()
-            .path_type_cache
-            .invalidate(pos);
+        self.pathfinding_scratch.path_type_cache.invalidate(pos);
     }
 
-    /// Runs a pathfinding search using the world-shared `PathTypeCache` and reusable
-    /// `WalkNodeEvaluator` scratch buffers.
+    /// Runs a pathfinding search using the world-shared `PathTypeCache` and a
+    /// pooled `WalkNodeEvaluator`.
+    ///
+    /// The cache is lock-free and the evaluators are pooled, so two mobs pathing
+    /// at the same time borrow different scratch buffers instead of waiting on one
+    /// world mutex. The pool keeps an evaluator per concurrent searcher, which is
+    /// bounded by the number of pathing threads; an uncontended pool is a single
+    /// `Vec` pop and a push.
     pub(crate) fn with_pathfinding_scratch<R>(
         &self,
         settings: MobPathSettings,
-        f: impl FnOnce(&mut PathTypeCache, &mut WalkNodeEvaluator) -> R,
+        f: impl FnOnce(&PathTypeCache, &mut WalkNodeEvaluator) -> R,
     ) -> R {
         self.has_path_type_cache_entries
             .store(true, Ordering::Release);
-        let mut scratch = self.pathfinding_scratch.lock();
         let WorldPathfindingScratch {
             path_type_cache,
-            evaluator,
-        } = &mut *scratch;
-        let mut active = match evaluator.take() {
+            evaluators,
+        } = &self.pathfinding_scratch;
+
+        // Take an evaluator with a very short lock: the pool itself is never held
+        // for the duration of a search, only for the take and the return.
+        let pooled = evaluators.lock().pop();
+        let mut active = match pooled {
             Some(mut existing) => {
                 existing.reset_for_settings(settings);
                 existing
             }
             None => WalkNodeEvaluator::new(settings),
         };
+
         let result = f(path_type_cache, &mut active);
-        *evaluator = Some(active);
+
+        let mut pool = evaluators.lock();
+        // The pool only grows when searches really overlap; cap it so a stalled
+        // thread cannot pin unbounded evaluators forever.
+        if pool.len() < MAX_POOLED_PATH_EVALUATORS {
+            pool.push(active);
+        }
         result
     }
 

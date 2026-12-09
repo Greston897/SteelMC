@@ -222,6 +222,23 @@ impl PathType {
         self as usize
     }
 
+    /// Inverse of [`Self::index`]; `None` for values that are not a `PathType`.
+    #[must_use]
+    pub const fn from_index(index: usize) -> Option<Self> {
+        if index >= Self::COUNT {
+            return None;
+        }
+        let mut candidate = 0;
+        while candidate < Self::ALL.len() {
+            let path_type = Self::ALL[candidate];
+            if path_type.index() == index {
+                return Some(path_type);
+            }
+            candidate += 1;
+        }
+        None
+    }
+
     #[must_use]
     #[expect(
         clippy::match_same_arms,
@@ -346,47 +363,137 @@ impl Default for PathfindingMalus {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Two-slot direct-mapped cache of `PathType` per block position.
+///
+/// The world shares one of these between every mob. It used to be a `&mut self`
+/// structure behind the world's pathfinding mutex, which made two mobs' A*
+/// searches mutually exclusive even though they touch different blocks. It is
+/// now an atomic table: readers never lock, and an invalidation or a collision
+/// on a slot makes readers fall back to recomputing that one position.
+///
+/// Each slot stores `(position, path_type, generation)` as three atomics. A
+/// writer bumps the slot generation before and after it changes the pair, and a
+/// reader only accepts the value when the generation is identical and even on
+/// both sides of the read. `NULL_PATH_TYPE` means "no entry".
+///
+/// Entries are hints, never decisions: a stale or missing entry costs a
+/// `PathType` recomputation and nothing else, which is what makes a relaxed
+/// concurrent structure safe to use here.
+#[derive(Debug)]
 pub struct PathTypeCache {
-    positions: Box<[i64]>,
-    path_types: Box<[Option<PathType>]>,
+    positions: Box<[AtomicI64]>,
+    path_types: Box<[AtomicU64]>,
+    generations: Box<[AtomicU64]>,
 }
+
+/// Sentinel stored in [`PathTypeCache::path_types`] for "no entry".
+const NULL_PATH_TYPE: u64 = u64::MAX;
+
+impl Clone for PathTypeCache {
+    fn clone(&self) -> Self {
+        let out = Self::new();
+        for index in 0..PATH_TYPE_CACHE_SIZE {
+            let raw = self.path_types[index].load(Ordering::Relaxed);
+            if raw == NULL_PATH_TYPE {
+                continue;
+            }
+            out.positions[index].store(self.positions[index].load(Ordering::Relaxed), Ordering::Relaxed);
+            out.path_types[index].store(raw, Ordering::Relaxed);
+        }
+        out
+    }
+}
+
+impl PartialEq for PathTypeCache {
+    fn eq(&self, other: &Self) -> bool {
+        **self.positions == *other.positions && **self.path_types == *other.path_types
+    }
+}
+
+impl Eq for PathTypeCache {}
 
 impl PathTypeCache {
     #[must_use]
     pub fn new() -> Self {
+        let mut positions = Vec::with_capacity(PATH_TYPE_CACHE_SIZE);
+        let mut path_types = Vec::with_capacity(PATH_TYPE_CACHE_SIZE);
+        let mut generations = Vec::with_capacity(PATH_TYPE_CACHE_SIZE);
+        for _ in 0..PATH_TYPE_CACHE_SIZE {
+            positions.push(AtomicI64::new(0));
+            path_types.push(AtomicU64::new(NULL_PATH_TYPE));
+            generations.push(AtomicU64::new(0));
+        }
         Self {
-            positions: vec![0; PATH_TYPE_CACHE_SIZE].into_boxed_slice(),
-            path_types: vec![None; PATH_TYPE_CACHE_SIZE].into_boxed_slice(),
+            positions: positions.into_boxed_slice(),
+            path_types: path_types.into_boxed_slice(),
+            generations: generations.into_boxed_slice(),
         }
     }
 
+    /// Returns the cached path type for `pos`, computing and publishing it on a miss.
+    ///
+    /// Takes `&self`: the table is shared by every mob in the world and survives
+    /// concurrent searches. `position_key` must be `PackedBlockPos::from(pos)`, and
+    /// `compute` must be `WalkPathEvaluator::path_type_from_state`. They are passed
+    /// in rather than derived here so that the cache does not need a `LevelReader`
+    /// borrow that would outlive its own borrow of the world.
     #[must_use]
-    pub fn get_or_compute(
-        &mut self,
-        level: &(impl LevelReader + ?Sized),
+    pub fn get_or_compute_with(
+        &self,
         pos: BlockPos,
+        position_key: i64,
+        compute: impl FnOnce() -> PathType,
     ) -> PathType {
-        let key = PackedBlockPos::from(pos).as_raw();
-        let index = Self::index(key);
-        if self.positions[index] == key
-            && let Some(path_type) = self.path_types[index]
-        {
+        let index = Self::index(position_key);
+        if let Some(path_type) = self.read(index, position_key) {
             return path_type;
         }
 
-        let path_type = WalkPathEvaluator::path_type_from_state(level, pos);
-        self.positions[index] = key;
-        self.path_types[index] = Some(path_type);
+        let path_type = compute();
+        self.publish(index, position_key, path_type);
         path_type
     }
 
-    pub fn invalidate(&mut self, pos: BlockPos) {
+    /// Reads a slot, accepting it only when it holds `position_key` and was not
+    /// being rewritten while it was read.
+    fn read(&self, index: usize, position_key: i64) -> Option<PathType> {
+        let generation = self.generations[index].load(Ordering::Acquire);
+        if generation & 1 != 0 {
+            return None;
+        }
+        if self.positions[index].load(Ordering::Relaxed) != position_key {
+            return None;
+        }
+        let raw = self.path_types[index].load(Ordering::Relaxed);
+        if self.generations[index].load(Ordering::Acquire) != generation || raw == NULL_PATH_TYPE {
+            return None;
+        }
+        PathType::from_index(raw as usize)
+    }
+
+    /// Rewrites one slot under an odd/even generation handshake.
+    fn publish(&self, index: usize, position_key: i64, path_type: PathType) {
+        let generation = self.generations[index]
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
+        self.positions[index].store(position_key, Ordering::Relaxed);
+        self.path_types[index].store(path_type.index() as u64, Ordering::Relaxed);
+        // `generation` was odd while the pair was being written; this makes it even.
+        self.generations[index].store(generation.wrapping_add(1), Ordering::Release);
+    }
+
+    /// Drops the entry for `pos` if this slot currently holds it.
+    pub fn invalidate(&self, pos: BlockPos) {
         let key = PackedBlockPos::from(pos).as_raw();
         let index = Self::index(key);
-        if self.positions[index] == key {
-            self.path_types[index] = None;
+        if self.positions[index].load(Ordering::Relaxed) != key {
+            return;
         }
+        let generation = self.generations[index]
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
+        self.path_types[index].store(NULL_PATH_TYPE, Ordering::Relaxed);
+        self.generations[index].store(generation.wrapping_add(1), Ordering::Release);
     }
 
     const fn index(pos: i64) -> usize {
@@ -402,7 +509,7 @@ impl Default for PathTypeCache {
 
 pub struct PathfindingContext<'a> {
     level: &'a dyn LevelReader,
-    cache: Option<&'a mut PathTypeCache>,
+    cache: Option<&'a PathTypeCache>,
     mob_position: BlockPos,
     /// Last `(position, state)` read through this context.
     ///
@@ -429,7 +536,7 @@ impl<'a> PathfindingContext<'a> {
     pub fn with_cache(
         level: &'a dyn LevelReader,
         mob_position: BlockPos,
-        cache: &'a mut PathTypeCache,
+        cache: &'a PathTypeCache,
     ) -> Self {
         Self {
             level,
@@ -442,8 +549,10 @@ impl<'a> PathfindingContext<'a> {
     #[must_use]
     pub fn get_path_type_from_state(&mut self, x: i32, y: i32, z: i32) -> PathType {
         let pos = BlockPos::new(x, y, z);
-        match self.cache.as_deref_mut() {
-            Some(cache) => cache.get_or_compute(self.level, pos),
+        match self.cache {
+            Some(cache) => cache.get_or_compute_with(pos, PackedBlockPos::from(pos).as_raw(), || {
+                WalkPathEvaluator::path_type_from_state(self.level, pos)
+            }),
             None => WalkPathEvaluator::path_type_from_state(self.level, pos),
         }
     }
