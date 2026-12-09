@@ -128,20 +128,11 @@ fn build_dump_component(
     server_ctx: &MsptServerContext,
     console: bool,
 ) -> TextComponent {
-
     if console {
         return TextComponent::plain(format_report_text(snapshot, Some(server_ctx), None));
     }
-    let clipboard_report = format_report_text(
-        snapshot,
-        Some(server_ctx),
-        Some(MAX_CLIPBOARD_REPORT_BYTES)
-    );
-    let text = format_report_text(
-        snapshot,
-        Some(server_ctx),
-        Some(12_000)
-    );
+    let clipboard_report = format_report_text(snapshot, Some(server_ctx), Some(MAX_CLIPBOARD_REPORT_BYTES));
+    let text = format_report_text(snapshot, Some(server_ctx), Some(12_000));
     TextComponent::plain("")
         .add_child(TextComponent::plain(text).color(Color::Gray))
         .add_child(TextComponent::plain("\n"))
