@@ -118,7 +118,7 @@ fn dump_report(context: &SteelCommandContext<CommandSource>) -> Result<i32, Comm
         .snapshot(MsptSortBy::Avg, MAX_TOP_ENTRIES);
     let server_ctx = server.mspt_server_context();
     let console = matches!(context.source().sender(), CommandSender::Console);
-    let message = build_dump_component(&snapshot, &server_ctx, console);
+    let message = build_dump_component(&snapshot, &server_ctx, console,);
     context.source().send_system_message(&message);
     Ok(snapshot.entries.len() as i32)
 
@@ -129,8 +129,8 @@ fn build_dump_component(snapshot: &MsptReportSnapshot, server_ctx: &MsptServerCo
     if console {
         return TextComponent::plain(format_report_text(snapshot, Some(server_ctx), None));
     }
-    let clipboard_report = format_report_text(snapshot, Some(server_ctx), Some(MAX_CLIPBOARD_REPORT_BYTES),);
-    let text = format_report_text(snapshot, Some(server_ctx), Some(12_000),);
+    let clipboard_report = format_report_text(snapshot, Some(server_ctx), Some(MAX_CLIPBOARD_REPORT_BYTES));
+    let text = format_report_text(snapshot, Some(server_ctx), Some(12_000));
     TextComponent::plain("")
         .add_child(TextComponent::plain(text).color(Color::Gray))
         .add_child(TextComponent::plain("\n"))
