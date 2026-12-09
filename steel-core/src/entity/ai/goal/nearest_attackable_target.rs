@@ -154,7 +154,8 @@ impl Goal for NearestAttackableTargetGoal {
             }
             let phase = self.scan_phase;
             let interval = self.random_interval;
-            if (u64::from(mob.tick_count() as u32).wrapping_add(phase as u64)) % u64::from(interval as u32)
+            if (u64::from(mob.tick_count() as u32).wrapping_add(phase as u64))
+                % u64::from(interval as u32)
                 != 0
             {
                 return false;
