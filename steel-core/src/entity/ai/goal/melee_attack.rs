@@ -157,6 +157,10 @@ impl Goal for MeleeAttackGoal {
             return false;
         }
 
+        // Keep the path: `start` adopts it instead of stopping navigation. The
+        // goal used to drop it here and report success purely on "a path exists",
+        // which threw away a full A* run and left the mob standing still for a
+        // tick after the selector had already decided to start the goal.
         self.path = mob.create_path_to(target.block_position(), 0);
         self.path.is_some() || mob.is_within_melee_attack_range(target_living)
     }
