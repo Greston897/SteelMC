@@ -229,8 +229,7 @@ fn push_spike_summary(
     if snapshot.active_ticks == 0 {
         return;
     }
-    let spike_share =
-        snapshot.steady_spike_ticks as f64 * 100.0 / snapshot.active_ticks as f64;
+    let spike_share = snapshot.steady_spike_ticks as f64 * 100.0 / snapshot.active_ticks as f64;
     let worst = snapshot.steady_spike_ratio;
     let color = if worst >= 10.0 || spike_share >= 5.0 {
         Color::Red
