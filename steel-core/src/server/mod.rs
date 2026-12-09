@@ -154,6 +154,9 @@ const COMMAND_DATA_AUTOSAVE_INTERVAL: Duration = Duration::from_secs(300);
 #[derive(Clone, Copy)]
 struct TabListTickStats {
     tps: f32,
+    /// Duration of the tick that just finished: what the server is doing *now*.
+    current_mspt: f32,
+    /// Vanilla-style 80/20 exponential average, the number meant for trends.
     recent_mspt: f32,
     average_mspt: f32,
     p95_mspt: f32,
@@ -163,6 +166,7 @@ impl TabListTickStats {
     fn capture(tick_manager: &TickRateManager) -> Self {
         Self {
             tps: tick_manager.get_tps(),
+            current_mspt: tick_manager.get_last_mspt(),
             recent_mspt: tick_manager.get_smoothed_mspt(),
             average_mspt: tick_manager.get_average_mspt(),
             p95_mspt: tick_manager.get_p95(),

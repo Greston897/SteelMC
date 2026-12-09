@@ -214,6 +214,38 @@ fn push_simulated_tick_summary(children: &mut Vec<TextComponent>, snapshot: &Msp
         })
         .color(Color::Gray),
     );
+    push_spike_summary(children, snapshot, steady_avg);
+}
+
+/// Reports how spiky the simulated ticks are, not just how fast they average.
+///
+/// A good average with frequent spikes is what players feel as stutter, so the
+/// count and the worst multiple are printed next to the simulated-tick line.
+fn push_spike_summary(
+    children: &mut Vec<TextComponent>,
+    snapshot: &MsptReportSnapshot,
+    steady_avg: f64,
+) {
+    if snapshot.active_ticks == 0 {
+        return;
+    }
+    let spike_share =
+        snapshot.steady_spike_ticks as f64 * 100.0 / snapshot.active_ticks as f64;
+    let worst = snapshot.steady_spike_ratio;
+    let color = if worst >= 10.0 || spike_share >= 5.0 {
+        Color::Red
+    } else if worst >= 4.0 || spike_share >= 1.0 {
+        Color::Yellow
+    } else {
+        Color::Green
+    };
+    children.push(
+        TextComponent::plain(format!(
+            "Spikes: {} of {} simulated ticks above 2x the {steady_avg:.2}ms average ({spike_share:.1}%), worst {worst:.2}x\n",
+            snapshot.steady_spike_ticks, snapshot.active_ticks
+        ))
+        .color(color),
+    );
 }
 
 fn build_page_component(

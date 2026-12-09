@@ -3983,6 +3983,7 @@ fn zero_thread_count_keeps_pool_default() {
 fn tab_list_distinguishes_recent_and_five_second_tick_times() {
     let (_, footer) = Server::tab_list_components(TabListTickStats {
         tps: 20.0,
+        current_mspt: 0.42,
         recent_mspt: 1.02,
         average_mspt: 7.84,
         p95_mspt: 12.31,
@@ -3990,7 +3991,7 @@ fn tab_list_distinguishes_recent_and_five_second_tick_times() {
 
     assert_eq!(
         footer.to_plain(&DisplayResolutor),
-        "\nTPS: 20.0 | MSPT: 1.02 recent | 7.84 avg (5s) | 12.31 p95\n"
+        "\nTPS: 20.0 | MSPT: 0.42 now | 1.02 smoothed | 7.84 avg (100t) | 12.31 p95\n"
     );
 }
 

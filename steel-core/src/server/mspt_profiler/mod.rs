@@ -286,6 +286,16 @@ pub struct MsptReportSnapshot {
     pub steady_p95_tick_ms: Option<f64>,
     /// Peak full-tick duration over simulated ticks.
     pub steady_max_tick_ms: Option<f64>,
+    /// How many of the simulated ticks exceeded twice the simulated average.
+    ///
+    /// Two times the mean is the cheapest useful definition of a spike here: it
+    /// reacts to a single bad tick without flagging normal jitter, and the mean
+    /// is already computed for every report.
+    pub steady_spike_ticks: u64,
+    /// Worst spike of the simulated ticks as a multiple of the simulated average.
+    ///
+    /// `1.0` means the worst tick was exactly the average, i.e. perfectly flat.
+    pub steady_spike_ratio: f64,
     /// Top ranked entries (up to `MAX_TOP_ENTRIES`).
     pub entries: Vec<MsptProcessStats>,
 }
@@ -816,6 +826,8 @@ impl MsptProfiler {
             steady_median_tick_ms: steady.median_ms,
             steady_p95_tick_ms: steady.p95_ms,
             steady_max_tick_ms: steady.max_ms,
+            steady_spike_ticks: steady.spike_ticks,
+            steady_spike_ratio: steady.spike_ratio,
             entries,
         }
     }
@@ -902,7 +914,12 @@ struct SteadyTickMetrics {
     median_ms: Option<f64>,
     p95_ms: Option<f64>,
     max_ms: Option<f64>,
+    spike_ticks: u64,
+    spike_ratio: f64,
 }
+
+/// A simulated tick counts as a spike above this multiple of the simulated average.
+const SPIKE_AVG_MULTIPLE: f64 = 2.0;
 
 impl SteadyTickMetrics {
     fn from_state(state: &ProfilerState) -> Self {
@@ -912,6 +929,8 @@ impl SteadyTickMetrics {
                 median_ms: None,
                 p95_ms: None,
                 max_ms: None,
+                spike_ticks: 0,
+                spike_ratio: 1.0,
             };
         }
         // The floor divisor keeps the first few simulated ticks from claiming to
@@ -927,11 +946,27 @@ impl SteadyTickMetrics {
                 Some(percentile_ms(&samples, 95)),
             )
         };
+        let avg_nanos = state.active_tick_nanos as f64 / divisor;
+        let max_nanos = state.max_active_tick_nanos as f64;
+        // Counting spikes over the same rolling window the percentiles use keeps
+        // the three numbers describing one population instead of three eras.
+        let spike_threshold = avg_nanos * SPIKE_AVG_MULTIPLE;
+        let spike_ticks = state
+            .recent_active_tick_nanos
+            .iter()
+            .filter(|&&nanos| nanos as f64 > spike_threshold)
+            .count() as u64;
         Self {
-            avg_ms: Some(state.active_tick_nanos as f64 / divisor / NANOS_PER_MS),
+            avg_ms: Some(avg_nanos / NANOS_PER_MS),
             median_ms,
             p95_ms,
-            max_ms: Some(state.max_active_tick_nanos as f64 / NANOS_PER_MS),
+            max_ms: Some(max_nanos / NANOS_PER_MS),
+            spike_ticks,
+            spike_ratio: if avg_nanos > 0.0 {
+                max_nanos / avg_nanos
+            } else {
+                1.0
+            },
         }
     }
 }
@@ -1040,6 +1075,19 @@ fn append_report_header(
                 snapshot.active_ticks,
                 idle_ticks,
                 active_share,
+            );
+            let spike_share = if snapshot.active_ticks > 0 {
+                snapshot.steady_spike_ticks as f64 * 100.0 / snapshot.active_ticks as f64
+            } else {
+                0.0
+            };
+            let _ = writeln!(
+                out,
+                "tick_spikes: {} of {} simulated ticks exceeded {SPIKE_AVG_MULTIPLE:.0}x the simulated average ({:.1}%), worst was {:.2}x the average",
+                snapshot.steady_spike_ticks,
+                snapshot.active_ticks,
+                spike_share,
+                snapshot.steady_spike_ratio,
             );
             if active_share < 50.0 {
                 let _ = writeln!(
