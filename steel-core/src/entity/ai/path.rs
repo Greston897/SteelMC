@@ -558,11 +558,9 @@ impl<'a> PathfindingContext<'a> {
     pub fn get_path_type_from_state(&mut self, x: i32, y: i32, z: i32) -> PathType {
         let pos = BlockPos::new(x, y, z);
         match self.cache {
-            Some(cache) => {
-                cache.get_or_compute_with(PackedBlockPos::from(pos).as_raw(), || {
-                    WalkPathEvaluator::path_type_from_state(self.level, pos)
-                })
-            }
+            Some(cache) => cache.get_or_compute_with(PackedBlockPos::from(pos).as_raw(), || {
+                WalkPathEvaluator::path_type_from_state(self.level, pos)
+            }),
             None => WalkPathEvaluator::path_type_from_state(self.level, pos),
         }
     }
@@ -600,6 +598,8 @@ const fn fastutil_mix(value: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+
+    use crate::entity::ai::walk::WalkPathEvaluator;
 
     use steel_registry::{REGISTRY, init_vanilla_registry, vanilla_blocks};
     use steel_utils::{BlockPos, BlockStateId};
@@ -766,8 +766,7 @@ mod tests {
         let pos = steel_utils::BlockPos::new(1, 64, 1);
         let key = steel_utils::PackedBlockPos::from(pos).as_raw();
         let cache = PathTypeCache::new();
-        let compute =
-            || crate::entity::ai::walk::WalkPathEvaluator::path_type_from_state(&level, pos);
+        let compute = || WalkPathEvaluator::path_type_from_state(&level, pos);
 
         assert_eq!(cache.get_or_compute_with(key, compute), PathType::Open);
         cache.invalidate(pos);
@@ -803,12 +802,9 @@ mod tests {
         let level = SingleBlockLevel {
             state: REGISTRY.blocks.get_default_state_id(&vanilla_blocks::AIR),
         };
-        let mut cache = PathTypeCache::new();
-        let mut context = PathfindingContext::with_cache(
-            &level,
-            steel_utils::BlockPos::new(0, 64, 0),
-            &mut cache,
-        );
+        let cache = PathTypeCache::new();
+        let mut context =
+            PathfindingContext::with_cache(&level, steel_utils::BlockPos::new(0, 64, 0), &cache);
 
         assert_eq!(context.get_path_type_from_state(0, 64, 0), PathType::Open);
     }
