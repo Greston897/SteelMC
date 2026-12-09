@@ -410,7 +410,12 @@ impl Clone for PathTypeCache {
 
 impl PartialEq for PathTypeCache {
     fn eq(&self, other: &Self) -> bool {
-        **self.positions == *other.positions && **self.path_types == *other.path_types
+        (0..PATH_TYPE_CACHE_SIZE).all(|index| {
+            self.positions[index].load(Ordering::Relaxed)
+                == other.positions[index].load(Ordering::Relaxed)
+                && self.path_types[index].load(Ordering::Relaxed)
+                    == other.path_types[index].load(Ordering::Relaxed)
+        })
     }
 }
 
@@ -444,7 +449,6 @@ impl PathTypeCache {
     #[must_use]
     pub fn get_or_compute_with(
         &self,
-        pos: BlockPos,
         position_key: i64,
         compute: impl FnOnce() -> PathType,
     ) -> PathType {
@@ -555,7 +559,7 @@ impl<'a> PathfindingContext<'a> {
         let pos = BlockPos::new(x, y, z);
         match self.cache {
             Some(cache) => {
-                cache.get_or_compute_with(pos, PackedBlockPos::from(pos).as_raw(), || {
+                cache.get_or_compute_with(PackedBlockPos::from(pos).as_raw(), || {
                     WalkPathEvaluator::path_type_from_state(self.level, pos)
                 })
             }
@@ -761,11 +765,13 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
             state: REGISTRY.blocks.get_default_state_id(&vanilla_blocks::AIR),
         };
         let pos = steel_utils::BlockPos::new(1, 64, 1);
-        let mut cache = PathTypeCache::new();
+        let key = PackedBlockPos::from(pos).as_raw();
+        let cache = PathTypeCache::new();
+        let compute = || WalkPathEvaluator::path_type_from_state(&level, pos);
 
-        assert_eq!(cache.get_or_compute(&level, pos), PathType::Open);
+        assert_eq!(cache.get_or_compute_with(key, compute), PathType::Open);
         cache.invalidate(pos);
-        assert_eq!(cache.get_or_compute(&level, pos), PathType::Open);
+        assert_eq!(cache.get_or_compute_with(key, compute), PathType::Open);
     }
 
     #[test]
