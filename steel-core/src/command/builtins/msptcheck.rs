@@ -123,16 +123,11 @@ fn dump_report(context: &SteelCommandContext<CommandSource>) -> Result<i32, Comm
     Ok(snapshot.entries.len() as i32)
 }
 
-fn build_dump_component(
-    snapshot: &MsptReportSnapshot,
-    server_ctx: &MsptServerContext,
-    console: bool,
-) -> TextComponent {
+fn build_dump_component(snapshot: &MsptReportSnapshot, server_ctx: &MsptServerContext, console: bool) -> TextComponent {
 
     if console {
         return TextComponent::plain(format_report_text(snapshot, Some(server_ctx), None));
     }
-
     let clipboard_report = format_report_text(snapshot, Some(server_ctx), Some(MAX_CLIPBOARD_REPORT_BYTES));
     let text = format_report_text(snapshot, Some(server_ctx), Some(12_000));
     TextComponent::plain("")
