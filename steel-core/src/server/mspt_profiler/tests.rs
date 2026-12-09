@@ -737,7 +737,7 @@ fn mspt_probe_real_mixed_server_workload_top_100() {
     // Warmup 2 ticks, then reset profiler for clean steady-state measurement.
     runtime.block_on(async {
         for warmup in 1..=2u64 {
-            let _ = server.tick_worlds_game(&workers, warmup, true).await;
+            let _ = server.tick_worlds_game(&workers, warmup, true).map(|_| ()).await;
         }
     });
     server.mspt_profiler.reset();
@@ -768,7 +768,7 @@ fn mspt_probe_real_mixed_server_workload_top_100() {
             }
             let t0 = Instant::now();
             server
-                .tick_worlds_game(&workers, tick + 2, true)
+                .tick_worlds_game(&workers, tick + 2, true).map(|_| ())
                 .await
                 .expect("real world tick should succeed");
             server.mspt_profiler.record_tick_total(t0.elapsed());
@@ -891,7 +891,7 @@ fn mspt_probe_entity_crowd_collision_and_ai() {
     runtime.block_on(async {
         for warmup in 1..=warmup_ticks {
             server
-                .tick_worlds_game(&workers, warmup, true)
+                .tick_worlds_game(&workers, warmup, true).map(|_| ())
                 .await
                 .expect("crowd setup warmup should succeed");
         }
@@ -904,7 +904,7 @@ fn mspt_probe_entity_crowd_collision_and_ai() {
         for tick in 1..=ticks as u64 {
             let t0 = Instant::now();
             server
-                .tick_worlds_game(&workers, tick + warmup_ticks, true)
+                .tick_worlds_game(&workers, tick + warmup_ticks, true).map(|_| ())
                 .await
                 .expect("crowd tick should succeed");
             let elapsed = t0.elapsed();
@@ -1012,7 +1012,7 @@ fn mspt_probe_chunk_random_ticks_fluids_and_block_entities() {
     runtime.block_on(async {
         for warmup in 1..=2u64 {
             server
-                .tick_worlds_game(&workers, warmup, true)
+                .tick_worlds_game(&workers, warmup, true).map(|_| ())
                 .await
                 .expect("random-tick setup warmup should succeed");
         }
@@ -1023,7 +1023,7 @@ fn mspt_probe_chunk_random_ticks_fluids_and_block_entities() {
         for tick in 1..=ticks as u64 {
             let t0 = Instant::now();
             server
-                .tick_worlds_game(&workers, tick + 2, true)
+                .tick_worlds_game(&workers, tick + 2, true).map(|_| ())
                 .await
                 .expect("chunk/BE tick should succeed");
             server.mspt_profiler.record_tick_total(t0.elapsed());
@@ -1058,7 +1058,7 @@ fn mspt_probe_idle_dimensions_baseline() {
         for tick in 1..=ticks as u64 {
             let t0 = Instant::now();
             server
-                .tick_worlds_game(&workers, tick, true)
+                .tick_worlds_game(&workers, tick, true).map(|_| ())
                 .await
                 .expect("idle tick should succeed");
             server.mspt_profiler.record_tick_total(t0.elapsed());
@@ -1152,7 +1152,7 @@ fn mspt_probe_single_player_survival() {
     let warmup_ticks = if cfg!(debug_assertions) { 4 } else { 25 };
     runtime.block_on(async {
         for warmup in 1..=warmup_ticks {
-            let _ = server.tick_worlds_game(&workers, warmup, true).await;
+            let _ = server.tick_worlds_game(&workers, warmup, true).map(|_| ()).await;
         }
     });
     server.mspt_profiler.reset();
@@ -1168,7 +1168,7 @@ fn mspt_probe_single_player_survival() {
             }
             let t0 = Instant::now();
             server
-                .tick_worlds_game(&workers, warmup_ticks + tick, true)
+                .tick_worlds_game(&workers, warmup_ticks + tick, true).map(|_| ())
                 .await
                 .expect("solo survival tick should succeed");
             server.mspt_profiler.record_tick_total(t0.elapsed());
@@ -1189,6 +1189,17 @@ fn mspt_probe_single_player_survival() {
     );
     let snap = server.mspt_profiler.snapshot(MsptSortBy::Avg, 30);
     assert_eq!(snap.sampled_ticks, ticks as u64);
+    // The world keeps a player online for the whole probe, so every tick must be
+    // classified as simulated. This is what stops an idle-averaged MSPT number
+    // from being reported as if it described a live server.
+    assert_eq!(
+        snap.active_ticks, ticks as u64,
+        "a probe with a joined player must report every tick as simulated"
+    );
+    assert!(
+        snap.steady_avg_tick_ms.is_some(),
+        "single-player survival must produce a simulated-tick average"
+    );
 }
 
 #[test]
@@ -1272,7 +1283,7 @@ fn mspt_probe_hundred_players_scale() {
     let warmup_ticks = if cfg!(debug_assertions) { 4 } else { 25 };
     runtime.block_on(async {
         for warmup in 1..=warmup_ticks {
-            let _ = server.tick_worlds_game(&workers, warmup, true).await;
+            let _ = server.tick_worlds_game(&workers, warmup, true).map(|_| ()).await;
         }
     });
     server.mspt_profiler.reset();
@@ -1289,7 +1300,7 @@ fn mspt_probe_hundred_players_scale() {
             }
             let t0 = Instant::now();
             server
-                .tick_worlds_game(&workers, warmup_ticks + tick, true)
+                .tick_worlds_game(&workers, warmup_ticks + tick, true).map(|_| ())
                 .await
                 .expect("100-player tick should succeed");
             server.mspt_profiler.record_tick_total(t0.elapsed());
@@ -1359,7 +1370,7 @@ fn smart_activation_wakes_entities_predictively_on_player_movement() {
     // Advance 25 ticks while player stands still so the cow passes its 20-tick spawn immunity.
     runtime.block_on(async {
         for tick in 1..=25u64 {
-            let _ = server.tick_worlds_game(&workers, tick, true).await;
+            let _ = server.tick_worlds_game(&workers, tick, true).map(|_| ()).await;
         }
     });
 
@@ -1389,7 +1400,7 @@ fn smart_activation_wakes_entities_predictively_on_player_movement() {
     runtime.block_on(async {
         for step in 1..=4u64 {
             let _ = player.try_set_position(DVec3::new(0.5 + (step as f64) * 0.6, 65.0, 0.5));
-            let _ = server.tick_worlds_game(&workers, 25 + step, true).await;
+            let _ = server.tick_worlds_game(&workers, 25 + step, true).map(|_| ()).await;
         }
     });
 
@@ -1418,6 +1429,81 @@ fn profiler_disable_and_rolling_percentiles_work() {
     assert_eq!(snap.overloaded_ticks, 50);
     assert!((snap.p95_tick_ms - 95.0).abs() <= 2.0);
     assert!((snap.max_tick_ms - 100.0).abs() <= 0.1);
+}
+
+#[test]
+fn simulated_tick_average_ignores_idle_ticks() {
+    // Mirror of what a live server looks like: a few hundred idle ticks at the
+    // fast-path cost, with a short stretch of simulation. Averaging all of them
+    // is exactly how "0.10 ms" turned into "0.63 ms" between two reports of the
+    // same build, so the steady-state view must ignore the idle ones entirely.
+    let profiler = MsptProfiler::new();
+    for _ in 0..400 {
+        profiler.record_tick_total_measured(Duration::from_micros(120), Some(false));
+    }
+    // 50 simulated ticks is exactly the warming-up divisor, so the expected
+    // steady cost is the plain 1.3 ms and the assertion is exact.
+    for _ in 0..50 {
+        profiler.record_tick_total_measured(Duration::from_micros(1300), Some(true));
+    }
+
+    let snapshot = profiler.snapshot(MsptSortBy::Avg, 10);
+    assert_eq!(snapshot.sampled_ticks, 450);
+    assert_eq!(snapshot.active_ticks, 50);
+    let steady = snapshot
+        .steady_avg_tick_ms
+        .expect("simulated ticks must produce a steady-state average");
+    assert!(
+        (steady - 1.3).abs() < 1e-6,
+        "steady average must describe only simulated ticks, got {steady}"
+    );
+    // The diluted average over every tick is what the report used to headline.
+    assert!(
+        snapshot.overall_avg_tick_ms < 0.3,
+        "since-reset average must stay diluted, got {}",
+        snapshot.overall_avg_tick_ms
+    );
+    let report = profiler.format_full_report(MsptSortBy::Avg, None);
+    assert!(report.contains("tick_ms_simulated: avg=1.300"));
+    assert!(report.contains("simulated_ticks=50"));
+    assert!(
+        report.contains("describe an idle server"),
+        "report must warn that the other averages are idle-dominated"
+    );
+}
+
+#[test]
+fn ticks_without_an_explicit_activity_flag_use_recorded_spans() {
+    // Callers that cannot classify their tick (`record_tick_total`, used by the
+    // synthetic probes) must be classified by "did this tick record work".
+    let profiler = MsptProfiler::new();
+    profiler.record_tick_total(Duration::from_micros(200));
+    assert_eq!(profiler.snapshot(MsptSortBy::Avg, 10).active_ticks, 0);
+
+    profiler.record_span(
+        MsptCategory::World,
+        "minecraft:overworld",
+        "world.tick_total",
+        Duration::from_micros(900),
+        1,
+        "steel-core/src/world/mod.rs (World::tick_game)",
+        "synthetic",
+    );
+    profiler.record_tick_total(Duration::from_micros(1200));
+    let snapshot = profiler.snapshot(MsptSortBy::Avg, 10);
+    assert_eq!(snapshot.active_ticks, 1);
+    let steady = snapshot.steady_avg_tick_ms.expect("one simulated tick");
+    // Fifty ticks is the floor divisor, so a single simulated tick cannot claim
+    // the whole 1.2 ms as the steady cost.
+    assert!(
+        (steady - (1.2 / 50.0)).abs() < 1e-9,
+        "expected the warming-up divisor, got {steady}"
+    );
+    // The percentiles read the simulated-tick window, which holds one sample.
+    assert!(
+        (snapshot.steady_p95_tick_ms.expect("one sample") - 1.2).abs() < 1e-9,
+        "steady percentiles must ignore the idle ticks entirely"
+    );
 }
 
 #[test]

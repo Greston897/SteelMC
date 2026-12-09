@@ -244,6 +244,9 @@ pub struct WorldGameTickTimings {
     pub chunk_map: ChunkMapGameTickTimings,
     /// Time spent ticking entities.
     pub entity_tick: Duration,
+    /// Whether this tick simulated anything (chunks, entities, block entities)
+    /// or only took the idle fast path that advances weather and time.
+    pub simulated: bool,
 }
 
 /// Result of replacing a block only when its current state still matches a prior read.
@@ -1712,9 +1715,12 @@ impl World {
     /// waking its dedicated worker thread.
     #[must_use]
     pub fn is_idle_for_inline_tick(&self) -> bool {
+        // Players first: it is an atomic load plus a counter, while
+        // `chunk_map.is_idle` touches seven atomics and a chunk map. The result
+        // is the same either way because all three must hold.
         self.players.is_empty()
-            && self.chunk_map.is_idle()
             && !self.entity_manager.has_ticking_entities()
+            && self.chunk_map.is_idle()
     }
 
     /// Vanilla keeps ticking removed players from their connection.
@@ -1735,15 +1741,33 @@ impl World {
     }
 
     /// Executes one full world game tick (time, weather, chunks, entities, block entities).
+    ///
+    /// Equivalent to [`Self::tick_game_with_idle_hint`] without a hint.
+    #[tracing::instrument(level = "trace", skip(self), name = "world_game_tick")]
+    pub fn tick_game(
+        self: &Arc<Self>,
+        tick_count: u64,
+        runs_normally: bool,
+    ) -> WorldGameTickTimings {
+        self.tick_game_with_idle_hint(tick_count, runs_normally, None)
+    }
+
+    /// Executes one world game tick with a pre-computed idleness verdict.
+    ///
+    /// `idle_hint` is `Some(true)` when the caller already established that this
+    /// world has no players, no ticking entities and no loaded chunks, which
+    /// lets the tick skip re-running the predicate. `Some(false)` and `None`
+    /// both re-evaluate it, so a wrong hint can only cost time, never behaviour.
     #[tracing::instrument(level = "trace", skip(self), name = "world_game_tick")]
     #[expect(
         clippy::too_many_lines,
         reason = "world tick orchestration keeps vanilla subsystem order explicit"
     )]
-    pub fn tick_game(
+    pub(crate) fn tick_game_with_idle_hint(
         self: &Arc<Self>,
         tick_count: u64,
         runs_normally: bool,
+        idle_hint: Option<bool>,
     ) -> WorldGameTickTimings {
         let world_start = Instant::now();
         let profiler = self.mspt_profiler();
@@ -1751,7 +1775,7 @@ impl World {
 
         // Ultra-fast idle exit for empty dimensions (e.g. unvisited Nether/End with
         // no players, loaded chunks, entities, block entities, block events, or moving border).
-        if self.is_idle_for_inline_tick()
+        if idle_hint.unwrap_or_else(|| self.is_idle_for_inline_tick())
             && !self.has_block_events.load(Ordering::Acquire)
             && !self.world_border_moving.load(Ordering::Relaxed)
             && self.block_entity_tickers.is_empty()
@@ -1780,6 +1804,7 @@ impl World {
                 elapsed,
                 chunk_map: ChunkMapGameTickTimings::default(),
                 entity_tick: Duration::ZERO,
+                simulated: false,
             };
         }
         let (is_overloaded, overload_ticks) =
@@ -2281,6 +2306,9 @@ impl World {
             elapsed,
             chunk_map: chunk_map_timings,
             entity_tick,
+            // Reaching here means the world skipped the idle exit, so it ticked
+            // chunks, entities, block entities and player state for real.
+            simulated: true,
         }
     }
 

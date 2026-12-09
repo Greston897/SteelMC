@@ -229,6 +229,10 @@ impl Server {
                 break;
             }
 
+            // Set when any dimension leaves the idle fast path. Declared before
+            // the pacing block because that block can `continue` to the next
+            // tick before world work happens.
+            let mut tick_simulated = false;
             let (nanoseconds_per_tick, should_sprint_this_tick) = {
                 let mut tick_manager = self.tick_rate_manager.write();
                 let nanoseconds_per_tick = tick_manager.nanoseconds_per_tick;
@@ -331,14 +335,17 @@ impl Server {
             }
 
             let t0 = prof_enabled.then(Instant::now);
-            if let Err(error) = self
+            let simulated = match self
                 .tick_worlds_game(&world_tick_workers, tick_count, runs_normally)
                 .await
             {
-                log::error!("World game tick failed: {error}");
-                cancel_token.cancel();
-                break;
-            }
+                Ok(simulated) => simulated,
+                Err(error) => {
+                    log::error!("World game tick failed: {error}");
+                    cancel_token.cancel();
+                    break;
+                }
+            };
             if let Some(start) = t0 {
                 self.mspt_profiler.record_span(
                     MsptCategory::Server,
@@ -350,6 +357,7 @@ impl Server {
                     "Aggregate across all dimensions; inspect world.*/chunk.*/entity:* breakdown.",
                 );
             }
+            tick_simulated |= simulated;
 
             player_info_ticks += 1;
             if player_info_ticks > SEND_PLAYER_INFO_INTERVAL {
@@ -402,7 +410,11 @@ impl Server {
             let tick_end = Instant::now();
             let tick_duration = tick_end.saturating_duration_since(tick_start);
             let tick_duration_nanos = tick_duration.as_nanos() as u64;
-            self.mspt_profiler.record_tick_total(tick_duration);
+            // `tick_simulated` is true only when a dimension skipped the idle
+            // fast path. That keeps idle ticks from being averaged into the
+            // steady-state MSPT that the report shows next to every live tick.
+            self.mspt_profiler
+                .record_tick_total_measured(tick_duration, Some(tick_simulated));
             // Track overload state without skipping ticks; subsystems defer
             // non-critical work when the server is overloaded.
             // Lightest + critical always runs (player packets, movement, saves
@@ -1034,6 +1046,11 @@ impl Server {
         );
     }
 
+    /// Ticks every dimension once.
+    ///
+    /// Returns whether at least one dimension simulated this tick instead of
+    /// taking its idle fast path; the caller feeds that into the profiler so
+    /// idle ticks stop diluting steady-state MSPT.
     #[expect(
         clippy::too_many_lines,
         reason = "the profiler records timings next to each vanilla tick phase"
@@ -1044,7 +1061,7 @@ impl Server {
         workers: &WorldTickWorkers,
         tick_count: u64,
         runs_normally: bool,
-    ) -> Result<(), WorldTickWorkerError> {
+    ) -> Result<bool, WorldTickWorkerError> {
         let prof_enabled = self.mspt_profiler.is_enabled();
         let t0 = prof_enabled.then(Instant::now);
         if runs_normally {
@@ -1126,6 +1143,7 @@ impl Server {
             );
         }
         let all_timings = workers.tick_all(tick_count, runs_normally).await?;
+        let simulated = all_timings.iter().any(|timings| timings.simulated);
         for (i, timings) in all_timings.iter().enumerate() {
             if timings.elapsed < SLOW_CHUNK_TICK_THRESHOLD {
                 continue;
@@ -1166,7 +1184,7 @@ impl Server {
                 "Game tick slow"
             );
         }
-        Ok(())
+        Ok(simulated)
     }
 
     pub(super) fn tick_jobs(self: &Arc<Self>, tick_count: u64, runs_normally: bool) {

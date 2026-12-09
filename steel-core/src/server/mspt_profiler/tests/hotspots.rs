@@ -84,7 +84,7 @@ fn mspt_probe_pathfinding_pursuit() {
     runtime.block_on(async {
         for tick in 1..=warmup {
             server
-                .tick_worlds_game(&workers, tick, true)
+                .tick_worlds_game(&workers, tick, true).map(|_| ())
                 .await
                 .expect("pathfinding warmup tick should succeed");
         }
@@ -100,7 +100,7 @@ fn mspt_probe_pathfinding_pursuit() {
             let _ = player.try_set_position(DVec3::new(0.5 + offset, 65.0, 0.5));
             let start = Instant::now();
             server
-                .tick_worlds_game(&workers, warmup + tick, true)
+                .tick_worlds_game(&workers, warmup + tick, true).map(|_| ())
                 .await
                 .expect("pathfinding pursuit tick should succeed");
             server.mspt_profiler.record_tick_total(start.elapsed());
@@ -186,7 +186,7 @@ fn mspt_probe_hopper_item_suction() {
     runtime.block_on(async {
         for tick in 1..=3u64 {
             server
-                .tick_worlds_game(&workers, tick, true)
+                .tick_worlds_game(&workers, tick, true).map(|_| ())
                 .await
                 .expect("hopper setup warmup should succeed");
         }
@@ -198,7 +198,7 @@ fn mspt_probe_hopper_item_suction() {
         for tick in 1..=ticks as u64 {
             let start = Instant::now();
             server
-                .tick_worlds_game(&workers, tick + 3, true)
+                .tick_worlds_game(&workers, tick + 3, true).map(|_| ())
                 .await
                 .expect("hopper transfer tick should succeed");
             server.mspt_profiler.record_tick_total(start.elapsed());
@@ -246,7 +246,7 @@ fn mspt_probe_block_light_and_broadcast_bursts() {
     runtime.block_on(async {
         for tick in 1..=3u64 {
             server
-                .tick_worlds_game(&workers, tick, true)
+                .tick_worlds_game(&workers, tick, true).map(|_| ())
                 .await
                 .expect("light setup warmup should succeed");
         }
@@ -270,7 +270,7 @@ fn mspt_probe_block_light_and_broadcast_bursts() {
             }
             let start = Instant::now();
             server
-                .tick_worlds_game(&workers, tick + 3, true)
+                .tick_worlds_game(&workers, tick + 3, true).map(|_| ())
                 .await
                 .expect("light/broadcast tick should succeed");
             server.mspt_profiler.record_tick_total(start.elapsed());

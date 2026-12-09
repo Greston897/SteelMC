@@ -220,6 +220,52 @@ fn build_page_component(
         .color(Color::Gray),
     );
 
+    // Spell out what "simulated" means here: the player-facing question is
+    // "what does a tick cost while I am playing", and only this line answers it
+    // once the world has been idle for a while.
+    match snapshot.steady_avg_tick_ms {
+        Some(steady_avg) => {
+            let active_share = if snapshot.sampled_ticks > 0 {
+                snapshot.active_ticks as f64 * 100.0 / snapshot.sampled_ticks as f64
+            } else {
+                0.0
+            };
+            children.push(TextComponent::plain("Simulated ticks: ").color(Color::Gray));
+            children.push(
+                TextComponent::plain(format!(
+                    "avg {:.2}ms | p50 {:.2}ms | p95 {:.2}ms | {} of {} ticks simulated ({:.0}%)",
+                    steady_avg,
+                    snapshot.steady_median_tick_ms.unwrap_or(steady_avg),
+                    snapshot.steady_p95_tick_ms.unwrap_or(steady_avg),
+                    snapshot.active_ticks,
+                    snapshot.sampled_ticks,
+                    active_share
+                ))
+                .color(if active_share >= 50.0 {
+                    Color::Green
+                } else {
+                    Color::Yellow
+                }),
+            );
+            children.push(
+                TextComponent::plain(if active_share >= 50.0 {
+                    "\n"
+                } else {
+                    " - mostly idle, so the lines above describe an empty server\n"
+                })
+                .color(Color::Gray),
+            );
+        }
+        None => {
+            children.push(
+                TextComponent::plain(
+                    "Simulated ticks: none since reset (no player or chunks ticked)\n",
+                )
+                .color(Color::Yellow),
+            );
+        }
+    }
+
     children.push(
         TextComponent::plain("Rows: avg, max, share and calls since reset; p95 over recent active samples. Background spans can overlap ticks.\n")
             .color(Color::Gray),
