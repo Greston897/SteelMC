@@ -126,7 +126,7 @@ fn dump_report(context: &SteelCommandContext<CommandSource>) -> Result<i32, Comm
 fn build_dump_component(
     snapshot: &MsptReportSnapshot,
     server_ctx: &MsptServerContext,
-    console: bool,
+    console: bool
 ) -> TextComponent {
     if console {
         return TextComponent::plain(format_report_text(snapshot, Some(server_ctx), None));
