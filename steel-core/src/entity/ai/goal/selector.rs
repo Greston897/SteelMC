@@ -145,6 +145,15 @@ pub trait Goal: Send {
         false
     }
 
+    /// Distance beyond which this goal provably cannot start, in blocks.
+    ///
+    /// The selector exposes this so entity queries can drop candidates before any
+    /// goal code runs. Returning `None` (the default) means the goal makes no such
+    /// claim and the candidate is kept.
+    fn start_reach(&self) -> Option<f64> {
+        None
+    }
+
     fn tick(&mut self, _mob: &dyn PathfinderMob, _entity: &SharedEntity) {}
 }
 
@@ -223,6 +232,10 @@ impl WrappedGoal {
 
     fn requires_update_every_tick(&self) -> bool {
         self.goal.requires_update_every_tick()
+    }
+
+    fn start_reach(&self) -> Option<f64> {
+        self.goal.start_reach()
     }
 
     fn is_panic_goal(&self) -> bool {
@@ -309,6 +322,21 @@ impl GoalSelector {
     {
         self.available_goals
             .push(WrappedGoal::new(priority, Box::new(goal)));
+    }
+
+    /// Largest `start_reach` claimed by any installed goal, or `0.0` when no goal
+    /// makes a claim.
+    ///
+    /// Published to [`MobBase`] when goals are installed so spatial queries can
+    /// reject distant candidates without taking the selector lock.
+    ///
+    /// [`MobBase`]: crate::entity::mob::MobBase
+    #[must_use]
+    pub fn max_start_reach(&self) -> f64 {
+        self.available_goals
+            .iter()
+            .filter_map(WrappedGoal::start_reach)
+            .fold(0.0_f64, f64::max)
     }
 
     /// Applies [`PerformanceConfig::goal_recheck_interval_ticks`] to the goals that

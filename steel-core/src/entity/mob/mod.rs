@@ -15,7 +15,7 @@ use steel_registry::vanilla_criteria_triggers::THROWN_ITEM_PICKED_UP_BY_PLAYER;
 
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicI32, Ordering},
+    atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering},
 };
 
 use glam::DVec3;
@@ -200,6 +200,15 @@ pub struct MobBase {
     leash_data: SyncMutex<Option<LeashData>>,
     ambient_sound_time: AtomicI32,
     xp_reward: AtomicI32,
+    /// Largest distance at which any of this mob's goals claims it can start.
+    ///
+    /// Stored as `f64` bits so it can be read without taking the goal-selector
+    /// lock: spatial entity queries ask it before calling any goal code. It is a
+    /// *claim* published by the goals ([`Goal::start_reach`]), never a decision,
+    /// so a stale or zero value only costs candidates checks, not correctness.
+    ///
+    /// [`Goal::start_reach`]: crate::entity::ai::goal::selector::Goal::start_reach
+    goal_start_reach_bits: AtomicU64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -217,6 +226,23 @@ impl MobHomeRestriction {
 }
 
 impl MobBase {
+    /// Number of blocks at which this mob's goals may still start; see
+    /// [`Self::publish_goal_start_reach`].
+    #[inline]
+    #[must_use]
+    pub fn goal_start_reach(&self) -> f64 {
+        f64::from_bits(self.goal_start_reach_bits.load(Ordering::Relaxed))
+    }
+
+    /// Publishes the largest `start_reach` any installed goal claims.
+    ///
+    /// Called when goals are added, never on the ticking path.
+    #[inline]
+    pub fn publish_goal_start_reach(&self, reach: f64) {
+        self.goal_start_reach_bits
+            .store(reach.to_bits(), Ordering::Relaxed);
+    }
+
     #[must_use]
     pub fn new() -> Self {
         let navigation_recompute_eligible = Arc::new(AtomicBool::new(false));
@@ -245,6 +271,7 @@ impl MobBase {
             leash_data: SyncMutex::new(None),
             ambient_sound_time: AtomicI32::new(0),
             xp_reward: AtomicI32::new(0),
+            goal_start_reach_bits: AtomicU64::new(0),
         }
     }
 
