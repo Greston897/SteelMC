@@ -2,7 +2,6 @@
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 use steel_utils::{BlockPos, BlockStateId, PackedBlockPos};
 
@@ -767,7 +766,8 @@ mod tests {
         let pos = steel_utils::BlockPos::new(1, 64, 1);
         let key = steel_utils::PackedBlockPos::from(pos).as_raw();
         let cache = PathTypeCache::new();
-        let compute = || crate::entity::ai::walk::WalkPathEvaluator::path_type_from_state(&level, pos);
+        let compute =
+            || crate::entity::ai::walk::WalkPathEvaluator::path_type_from_state(&level, pos);
 
         assert_eq!(cache.get_or_compute_with(key, compute), PathType::Open);
         cache.invalidate(pos);
