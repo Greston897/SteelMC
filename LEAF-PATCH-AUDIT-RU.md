@@ -52,7 +52,7 @@ vanilla-совместимом профиле такие вещи либо не 
 | 0010 | `0010-Predict-Halloween.patch` | Ожидает анализа. |
 | 0011 | `0011-Move-random-tick-random.patch` | Ожидает анализа. |
 | 0012 | `0012-Optimize-random-calls-in-chunk-ticking.patch` | Ожидает анализа. |
-| 0013 | `0013-Check-targeting-range-before-getting-visibility.patch` | Частично исследован: Leaf сначала проверяет расстояние по верхней границе видимости 10; в Steel `get_visibility_percent` — переопределяемый метод трейта, общий контракт верхней границы не гарантирован. Ранний отказ отложен до проверки всех реализаций и контракта. |
+| 0013 | `0013-Check-targeting-range-before-getting-visibility.patch` | **Перенесено** (`3bb0abb`). Проверен контракт: `get_visibility_percent` умножает только на множители из `(0.0, 1.0]`, поэтому `visibility <= 1.0`, а `visibility_distance = max(range * visibility, 2.0) <= max(range, 2.0)`. Любая цель дальше этой верхней границы отваливается при любой реализации, значит ранний отказ эквивалентен. Реализация именно такая (а не «проверка по 10», как в Leaf), плюс тест на граничные случаи. |
 | 0014 | `0014-Make-EntityCollisionContext-a-live-representation.patch` | Ожидает анализа. |
 | 0015 | `0015-Remove-lambda-from-ticking-guard.patch` | Ожидает анализа. |
 | 0016 | `0016-SIMD-support.patch` | Ожидает анализа. |
@@ -117,7 +117,7 @@ vanilla-совместимом профиле такие вещи либо не 
 | 0075 | `0075-Initialize-line-of-sight-cache-with-low-capacity.patch` | Другой контейнер: `FxHashMap` создаётся пустым без выделения; фиксированная стартовая ёмкость Leaf не нужна до первой записи. |
 | 0076 | `0076-Reduce-line-of-sight-updates-and-cache-lookups.patch` | Перенесён принцип одной таблицы видимости (`23aea27`), сброс по-прежнему каждый тик; увеличенный срок кеша Leaf не включён из-за изменения видимости. |
 | 0077 | `0077-Pufferfish-Optimize-mob-spawning.patch` | Ожидает анализа. |
-| 0078 | `0078-Pufferfish-Dynamic-Activation-of-Brain.patch` | Ожидает анализа. |
+| 0078 | `0078-Pufferfish-Dynamic-Activation-of-Brain.patch` | **Проверено по конфигу.** Важнейший факт: в Leaf `perf.dab.enabled = false` и `perf.optimize-entity-activation.enabled = false` (`@Experimental`) — по умолчанию DAB/активация **выключены**. У нас EAR/DAB включены и настроены агрессивнее ванилы: животные 12 блоков, монстры 16, рейдеры 28, misc 10, спящие тикают раз в 40 тиков. То есть «мобы в далёких чанках не грузятся» уже реализовано — и строже, чем в Leaf. Дефолты Leaf: `start-distance=12`, `max-tick-freq=20`, `activation-dist-mod=8`, чёрный список (villager, axolotl, hoglin, zombified_piglin, goat) — у нас аналог шире. |
 | 0079 | `0079-Fix-Pufferfish-and-Purpur-patches.patch` | Ожидает анализа. |
 | 0080 | `0080-Purpur-Configurable-server-mod-name.patch` | Ожидает анализа. |
 | 0081 | `0081-Configurable-server-GUI-name.patch` | Ожидает анализа. |
@@ -301,7 +301,7 @@ vanilla-совместимом профиле такие вещи либо не 
 | 0259 | `0259-Optimize-PatchedDataComponentMap-equals.patch` | Ожидает анализа. |
 | 0260 | `0260-optimize-movement-vector-normalization.patch` | Ожидает анализа. |
 | 0261 | `0261-Reduce-optimiseRandomTick-new-BlockPos-instance-crea.patch` | Ожидает анализа. |
-| 0262 | `0262-configurable-goal-update-interval.patch` | Проверено: уменьшает частоту проверок целей и меняет задержку реакции; в vanilla-совместимом профиле не включён. |
+| 0262 | `0262-configurable-goal-update-interval.patch` | Проверено: уменьшает частоту проверок целей и меняет задержку реакции; в vanilla-совместимом профиле не включён. У нас частота целей уже следует FREQUENT/UNSORTED тикам ванилы, менять её не нужно. |
 | 0263 | `0263-Prevent-entities-from-moving-into-weak-loaded-chunks.patch` | Ожидает анализа. |
 | 0264 | `0264-Don-t-load-POI-for-competitor-scan.patch` | Ожидает анализа. |
 | 0265 | `0265-optimize-PathNavigation-followThePath.patch` | Java-позиции выделяются в куче, Steel `BlockPos` — значение; дополнительно исключён ненужный расчёт поворота (`9cdac79`). |
