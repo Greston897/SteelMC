@@ -98,6 +98,15 @@ jobs:
           name: live-server-evidence-${{ matrix.engine }}
           path: ${{ runner.temp }}/live-server-evidence
           if-no-files-found: warn
+      - name: Publish full job log (commit comment)
+        if: always()
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python3 .ci/publish_full_logs.py 'live-server-${{ matrix.engine }}' \
+            "$RUNNER_TEMP"/*.log "$RUNNER_TEMP"/*/*.log
       - name: Summarize real-server checks
         if: always()
         run: |

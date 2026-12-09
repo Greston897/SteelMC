@@ -28,6 +28,14 @@ jobs:
           set -o pipefail
           rm -rf /tmp/mspt-top100-report.txt /tmp/mspt-reports /tmp/mspt-test.log /tmp/mspt-part1.txt /tmp/mspt-part2.txt /tmp/mspt-part3.txt /tmp/mspt-part4.txt
           cargo test --profile evidence -p steel-core --lib server::mspt_profiler::tests:: -- --nocapture --test-threads=1 2>&1 | tee /tmp/mspt-test.log
+      - name: Publish full job log (commit comment)
+        if: always()
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python3 .ci/publish_full_logs.py 'mspt-profiler' /tmp/mspt-test.log
       - name: Publish MSPT Top-100 report
         if: always()
         env:
