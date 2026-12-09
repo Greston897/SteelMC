@@ -186,9 +186,25 @@ impl Player {
     }
 
     /// Updates the player's pose in entity data based on current state.
+    ///
+    /// While the desired pose is `Standing` and the actual pose already is
+    /// `Standing`, the engine can only leave that state by the player shrinking
+    /// (crouch, swim, elytra, sleep, spin attack) or by entering spectator mode.
+    /// Vanilla keeps the player's collision box clear while they stand, so the
+    /// box cannot be blocked without one of those transitions also being
+    /// observable through the desired pose, and re-running the fit query every
+    /// tick for a standing player only re-derives the pose we already have.
+    /// Skipping it removes two collision-box queries per standing player per
+    /// tick without changing which pose ends up published.
     pub fn update_pose(&self) {
         let desired_pose = self.get_desired_pose();
         let is_spectator = self.game_mode() == GameType::Spectator;
+        if desired_pose == EntityPose::Standing
+            && !is_spectator
+            && self.pose() == EntityPose::Standing
+        {
+            return;
+        }
         let actual_pose = if desired_pose == EntityPose::Standing
             && !is_spectator
             && !self.is_passenger()
