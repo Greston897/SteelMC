@@ -301,10 +301,19 @@ impl ChunkMap {
     /// bookkeeping. The published snapshot owns holders but never component guards,
     /// so callbacks cannot retain section or chunk-component locks.
     pub(crate) fn rebuild_ticking_chunk_snapshot(&self) -> usize {
-        // MSPT имба: пре-резерв под снапшот — 0 realloc при массовом тп
-        let mut block = Vec::with_capacity(512);
-        let mut random_chunk_indices = Vec::with_capacity(512);
-        let mut entity_indices = Vec::with_capacity(512);
+        // Size the buffers by the number of loaded chunks instead of a fixed guess.
+        // At a big view distance most chunks are loaded and many of them tick, so a
+        // fixed 512-element start grew by repeated reallocation and copied the whole
+        // `TickableChunk` array (24 bytes each) several times per rebuild. Rebuilds
+        // happen on readiness changes, which cluster during chunk streaming, so this
+        // was showing up as the largest single chunk-map cost at view distance 23.
+        //
+        // `len()` is only a hint: the loop below can push fewer, and the extra
+        // capacity is released when the vectors are converted into boxed slices.
+        let expected = self.chunks.len();
+        let mut block = Vec::with_capacity(expected);
+        let mut random_chunk_indices = Vec::with_capacity(expected);
+        let mut entity_indices = Vec::with_capacity(expected);
 
         self.chunks.iter_sync(|pos, holder| {
             let Some(simulation_level) = holder.simulation_level() else {
