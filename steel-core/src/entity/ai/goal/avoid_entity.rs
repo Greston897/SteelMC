@@ -31,7 +31,7 @@ impl AvoidEntityGoal {
         if mob_reach <= 0.0 {
             return max_dist;
         }
-        mob_reach.clamp(f64::from(0.0), max_dist)
+        mob_reach.clamp(0.0, max_dist)
     }
 
     #[must_use]
@@ -113,9 +113,7 @@ impl Goal for AvoidEntityGoal {
         // and only when both reaches are known and smaller than the box.
         let max_dist = f64::from(self.max_dist);
         let reach_xz = Self::shared_candidate_reach(mob, max_dist);
-        let search_box =
-            mob.bounding_box()
-                .inflate_xyz(reach_xz, 3.0, reach_xz);
+        let search_box = mob.bounding_box().inflate_xyz(reach_xz, 3.0, reach_xz);
         let to_avoid = {
             let _span = phase_span(MobTickPhase::AiAvoidSearch);
             world.nearest_entity_in_aabb_matching_type(
