@@ -292,7 +292,10 @@ impl GoalSelector {
         let Some(world) = mob.level() else {
             return;
         };
-        let interval = world.performance_config().goal_recheck_interval_ticks.max(1);
+        let interval = world
+            .performance_config()
+            .goal_recheck_interval_ticks
+            .max(1);
         if self.applied_recheck_interval == Some(interval) {
             return;
         }
@@ -770,10 +773,7 @@ mod tests {
         assert_eq!(selector.available_goals[0].recheck_interval, 1);
 
         let mut opted_in = GoalSelector::new();
-        opted_in.add_goal(
-            1,
-            StaticGoal::new(GoalControls::MOVE).samples_can_use(),
-        );
+        opted_in.add_goal(1, StaticGoal::new(GoalControls::MOVE).samples_can_use());
         opted_in.apply_recheck_interval(4);
         assert_eq!(opted_in.available_goals[0].recheck_interval, 4);
         // A zero interval is treated as vanilla.
