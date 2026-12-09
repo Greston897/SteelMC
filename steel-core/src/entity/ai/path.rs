@@ -1,6 +1,7 @@
 //! Path type, cache, and malus state used by vanilla mob pathfinding.
 
 use std::cell::Cell;
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 use steel_utils::{BlockPos, BlockStateId, PackedBlockPos};
 
@@ -397,7 +398,10 @@ impl Clone for PathTypeCache {
             if raw == NULL_PATH_TYPE {
                 continue;
             }
-            out.positions[index].store(self.positions[index].load(Ordering::Relaxed), Ordering::Relaxed);
+            out.positions[index].store(
+                self.positions[index].load(Ordering::Relaxed),
+                Ordering::Relaxed,
+            );
             out.path_types[index].store(raw, Ordering::Relaxed);
         }
         out
@@ -550,9 +554,11 @@ impl<'a> PathfindingContext<'a> {
     pub fn get_path_type_from_state(&mut self, x: i32, y: i32, z: i32) -> PathType {
         let pos = BlockPos::new(x, y, z);
         match self.cache {
-            Some(cache) => cache.get_or_compute_with(pos, PackedBlockPos::from(pos).as_raw(), || {
-                WalkPathEvaluator::path_type_from_state(self.level, pos)
-            }),
+            Some(cache) => {
+                cache.get_or_compute_with(pos, PackedBlockPos::from(pos).as_raw(), || {
+                    WalkPathEvaluator::path_type_from_state(self.level, pos)
+                })
+            }
             None => WalkPathEvaluator::path_type_from_state(self.level, pos),
         }
     }
@@ -590,6 +596,7 @@ const fn fastutil_mix(value: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
     use steel_registry::{REGISTRY, init_vanilla_registry, vanilla_blocks};
     use steel_utils::{BlockPos, BlockStateId};
