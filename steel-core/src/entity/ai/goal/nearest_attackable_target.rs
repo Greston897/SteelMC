@@ -20,9 +20,27 @@ pub(crate) struct NearestAttackableTargetGoal {
     target: Option<SharedEntity>,
     target_conditions: TargetingConditions,
     search: TargetSearch,
+    /// Stable 0..`random_interval` phase for this mob.
+    ///
+    /// `random_range(0..interval)` is rolled independently every attempt, which
+    /// spreads scans only in expectation: in practice a herd spawned together
+    /// scans on the same ticks often enough to show up as spikes. A fixed per-mob
+    /// offset derived from the UUID spreads them evenly and keeps the same average
+    /// scan rate.
+    scan_phase: i32,
+    scan_phase_resolved: bool,
 }
 
 impl NearestAttackableTargetGoal {
+    /// Deterministic per-mob offset inside the scan interval.
+    fn phase_for(mob: &dyn PathfinderMob, interval: i32) -> i32 {
+        let bits = mob.uuid().as_u128();
+        let lo = bits as u64;
+        let hi = (bits >> 64) as u64;
+        let mixed = lo.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ hi.rotate_left(17);
+        ((mixed >> 33) % u64::from(interval as u32)) as i32
+    }
+
     #[must_use]
     pub(crate) fn new(
         must_see: bool,
@@ -84,6 +102,8 @@ impl NearestAttackableTargetGoal {
             target: None,
             target_conditions: TargetingConditions::for_combat().selector(selector),
             search,
+            scan_phase: 0,
+            scan_phase_resolved: false,
         }
     }
 
@@ -127,8 +147,18 @@ impl Goal for NearestAttackableTargetGoal {
     }
 
     fn can_use(&mut self, mob: &dyn PathfinderMob) -> bool {
-        if self.random_interval > 0 && rand::random_range(0..self.random_interval) != 0 {
-            return false;
+        if self.random_interval > 0 {
+            if !self.scan_phase_resolved {
+                self.scan_phase = Self::phase_for(mob, self.random_interval);
+                self.scan_phase_resolved = true;
+            }
+            let phase = self.scan_phase;
+            let interval = self.random_interval;
+            if (u64::from(mob.tick_count() as u32).wrapping_add(phase as u64)) % u64::from(interval as u32)
+                != 0
+            {
+                return false;
+            }
         }
 
         self.find_target(mob);

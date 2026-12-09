@@ -27,9 +27,26 @@ pub(crate) struct MeleeAttackGoal {
     ticks_until_next_path_recalculation: i32,
     ticks_until_next_attack: i32,
     last_can_use_check: i64,
+    /// Stable 0..`COOLDOWN_BETWEEN_CAN_USE_CHECKS` phase for this mob.
+    ///
+    /// The cooldown used to start at the same value for every mob, so an entire
+    /// pack became eligible for an A* search on the same tick and the searches
+    /// landed in one tick instead of spreading over the cooldown window. The phase
+    /// is derived from the mob UUID, so it is fixed for a mob's lifetime and does
+    /// not depend on tick order.
+    can_use_phase: i64,
 }
 
 impl MeleeAttackGoal {
+    /// Deterministic per-mob offset inside the can-use cooldown window.
+    fn phase_for(mob: &dyn PathfinderMob) -> i64 {
+        let bits = mob.uuid().as_u128();
+        let lo = bits as u64;
+        let hi = (bits >> 64) as u64;
+        let mixed = lo.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ hi.rotate_left(17);
+        (mixed >> 33) as i64 % COOLDOWN_BETWEEN_CAN_USE_CHECKS
+    }
+
     #[must_use]
     pub(crate) const fn new(speed_modifier: f64, following_target_even_if_not_seen: bool) -> Self {
         Self {
@@ -40,6 +57,7 @@ impl MeleeAttackGoal {
             ticks_until_next_path_recalculation: 0,
             ticks_until_next_attack: 0,
             last_can_use_check: 0,
+            can_use_phase: -1,
         }
     }
 
@@ -142,6 +160,11 @@ impl Goal for MeleeAttackGoal {
             return false;
         };
         let game_time = world.game_time();
+        if self.can_use_phase < 0 {
+            self.can_use_phase = Self::phase_for(mob);
+            self.last_can_use_check =
+                game_time - COOLDOWN_BETWEEN_CAN_USE_CHECKS + self.can_use_phase;
+        }
         if game_time - self.last_can_use_check < COOLDOWN_BETWEEN_CAN_USE_CHECKS {
             return false;
         }
