@@ -133,8 +133,7 @@ impl WorldTickWorkers {
             for (index, worker) in self.workers.iter().enumerate() {
                 let idle = !active_indices.contains(&index);
                 let world = &worker.world;
-                let timings =
-                    world.tick_game_with_idle_hint(tick_count, runs_normally, Some(idle));
+                let timings = world.tick_game_with_idle_hint(tick_count, runs_normally, Some(idle));
                 results[index] = Some(timings);
             }
         } else {

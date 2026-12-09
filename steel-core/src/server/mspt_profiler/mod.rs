@@ -728,50 +728,12 @@ impl MsptProfiler {
         let divisor_ticks = sampled_ticks.max(1) as f64;
         let uptime_secs = state.started_at.elapsed().as_secs_f64();
 
-        let mut tick_samples: Vec<u64> = state.recent_tick_nanos.iter().copied().collect();
-        let (avg_tick_ms, median_tick_ms, p95_tick_ms, p99_tick_ms, estimated_tps) =
-            if tick_samples.is_empty() {
-                (0.0, 0.0, 0.0, 0.0, 20.0)
-            } else {
-                let sum: u64 = tick_samples.iter().copied().sum();
-                let avg = (sum as f64 / tick_samples.len() as f64) / NANOS_PER_MS;
-                let target_nanos = (TARGET_TICK_MS * NANOS_PER_MS) as u64;
-                let effective_sum_nanos: u128 = tick_samples
-                    .iter()
-                    .copied()
-                    .map(|ns| u128::from(ns.max(target_nanos)))
-                    .sum();
-                let effective_secs = effective_sum_nanos as f64 / 1_000_000_000.0;
-                let est_tps = (tick_samples.len() as f64 / effective_secs).min(20.0);
-                tick_samples.sort_unstable();
-                let median = percentile_ms(&tick_samples, 50);
-                let p95 = percentile_ms(&tick_samples, 95);
-                let p99 = percentile_ms(&tick_samples, 99);
-                (avg, median, p95, p99, est_tps)
-            };
+        let rolling = RollingTickMetrics::from_state(&state);
+        let (avg_tick_ms, median_tick_ms) = (rolling.avg_ms, rolling.median_ms);
+        let (p95_tick_ms, p99_tick_ms) = (rolling.p95_ms, rolling.p99_ms);
+        let estimated_tps = rolling.estimated_tps;
         let max_tick_ms = state.max_tick_nanos as f64 / NANOS_PER_MS;
-
-        // Simulated-tick view. This is the only number that answers "what does a
-        // tick cost while somebody is playing": the ambient loop happily runs at
-        // 20 TPS on an empty world, so a since-reset average over all ticks
-        // collapses towards the idle cost as soon as the player logs off.
-        let steady_avg_tick_ms = (state.active_ticks > 0).then(|| {
-            let divisor = state.active_ticks.max(STEADY_STATE_MIN_DIVISOR_TICKS) as f64;
-            state.active_tick_nanos as f64 / divisor / NANOS_PER_MS
-        });
-        let steady_max_tick_ms =
-            (state.active_ticks > 0).then(|| state.max_active_tick_nanos as f64 / NANOS_PER_MS);
-        let mut steady_samples: Vec<u64> = state.recent_active_tick_nanos.iter().copied().collect();
-        let (steady_median_tick_ms, steady_p95_tick_ms) = if steady_samples.is_empty() {
-            (None, None)
-        } else {
-            steady_samples.sort_unstable();
-            (
-                Some(percentile_ms(&steady_samples, 50)),
-                Some(percentile_ms(&steady_samples, 95)),
-            )
-        };
-
+        let steady = SteadyTickMetrics::from_state(&state);
         let overall_avg_tick_ms = if sampled_ticks > 0 {
             (state.total_tick_nanos as f64 / divisor_ticks) / NANOS_PER_MS
         } else {
@@ -850,10 +812,10 @@ impl MsptProfiler {
             estimated_tps,
             total_tracked_processes,
             active_ticks: state.active_ticks,
-            steady_avg_tick_ms,
-            steady_median_tick_ms,
-            steady_p95_tick_ms,
-            steady_max_tick_ms,
+            steady_avg_tick_ms: steady.avg_ms,
+            steady_median_tick_ms: steady.median_ms,
+            steady_p95_tick_ms: steady.p95_ms,
+            steady_max_tick_ms: steady.max_ms,
             entries,
         }
     }
@@ -880,6 +842,97 @@ impl MsptProfiler {
     ) -> String {
         let snapshot = self.snapshot(sort_by, MAX_TOP_ENTRIES);
         format_report_text(&snapshot, server_context, None)
+    }
+}
+
+/// Rolling-window tick metrics over the last `ROLLING_WINDOW_TICKS` samples.
+struct RollingTickMetrics {
+    avg_ms: f64,
+    median_ms: f64,
+    p95_ms: f64,
+    p99_ms: f64,
+    estimated_tps: f64,
+}
+
+impl RollingTickMetrics {
+    fn from_state(state: &ProfilerState) -> Self {
+        let mut samples: Vec<u64> = state.recent_tick_nanos.iter().copied().collect();
+        if samples.is_empty() {
+            return Self {
+                avg_ms: 0.0,
+                median_ms: 0.0,
+                p95_ms: 0.0,
+                p99_ms: 0.0,
+                estimated_tps: 20.0,
+            };
+        }
+        let sum: u64 = samples.iter().copied().sum();
+        let avg_ms = (sum as f64 / samples.len() as f64) / NANOS_PER_MS;
+        // Spark-style TPS: a tick that finished early still counts as a full
+        // 50 ms slot, so the estimate never reads above 20.
+        let target_nanos = (TARGET_TICK_MS * NANOS_PER_MS) as u64;
+        let effective_sum_nanos: u128 = samples
+            .iter()
+            .copied()
+            .map(|ns| u128::from(ns.max(target_nanos)))
+            .sum();
+        let effective_secs = effective_sum_nanos as f64 / 1_000_000_000.0;
+        let estimated_tps = (samples.len() as f64 / effective_secs).min(20.0);
+        samples.sort_unstable();
+        Self {
+            avg_ms,
+            median_ms: percentile_ms(&samples, 50),
+            p95_ms: percentile_ms(&samples, 95),
+            p99_ms: percentile_ms(&samples, 99),
+            estimated_tps,
+        }
+    }
+}
+
+/// Simulated-tick MSPT summary: the cost of a tick that actually simulated.
+///
+/// This is the only number that answers "what does a tick cost while somebody is
+/// playing". The ambient server loop keeps ticking at 20 TPS on an empty world,
+/// so a since-reset average over every tick collapses towards the idle fast-path
+/// cost as soon as the player logs off, and springs back the moment somebody
+/// joins. Reporting both is what stops "0.10 ms" and "0.63 ms" from being read
+/// as two different builds.
+struct SteadyTickMetrics {
+    avg_ms: Option<f64>,
+    median_ms: Option<f64>,
+    p95_ms: Option<f64>,
+    max_ms: Option<f64>,
+}
+
+impl SteadyTickMetrics {
+    fn from_state(state: &ProfilerState) -> Self {
+        if state.active_ticks == 0 {
+            return Self {
+                avg_ms: None,
+                median_ms: None,
+                p95_ms: None,
+                max_ms: None,
+            };
+        }
+        // The floor divisor keeps the first few simulated ticks from claiming to
+        // be a steady state; they still carry cold caches and chunk generation.
+        let divisor = state.active_ticks.max(STEADY_STATE_MIN_DIVISOR_TICKS) as f64;
+        let mut samples: Vec<u64> = state.recent_active_tick_nanos.iter().copied().collect();
+        let (median_ms, p95_ms) = if samples.is_empty() {
+            (None, None)
+        } else {
+            samples.sort_unstable();
+            (
+                Some(percentile_ms(&samples, 50)),
+                Some(percentile_ms(&samples, 95)),
+            )
+        };
+        Self {
+            avg_ms: Some(state.active_tick_nanos as f64 / divisor / NANOS_PER_MS),
+            median_ms,
+            p95_ms,
+            max_ms: Some(state.max_active_tick_nanos as f64 / NANOS_PER_MS),
+        }
     }
 }
 
@@ -991,8 +1044,7 @@ fn append_report_header(
             if active_share < 50.0 {
                 let _ = writeln!(
                     out,
-                    "note: only {:.1}% of ticks simulated anything, so tick_ms and tick_ms_since_reset describe an idle server; compare tick_ms_simulated between runs instead",
-                    active_share,
+                    "note: only {active_share:.1}% of ticks simulated anything, so tick_ms and tick_ms_since_reset describe an idle server; compare tick_ms_simulated between runs instead",
                 );
             }
         }

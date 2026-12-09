@@ -757,9 +757,7 @@ fn mspt_probe_real_mixed_server_workload_top_100() {
     // Warmup 2 ticks, then reset profiler for clean steady-state measurement.
     runtime.block_on(async {
         for warmup in 1..=2u64 {
-            let _ = server
-                .tick_worlds_game(&workers, warmup, true)
-                .await;
+            let _ = server.tick_worlds_game(&workers, warmup, true).await;
         }
     });
     server.mspt_profiler.reset();
@@ -1176,9 +1174,7 @@ fn mspt_probe_single_player_survival() {
     let warmup_ticks = if cfg!(debug_assertions) { 4 } else { 25 };
     runtime.block_on(async {
         for warmup in 1..=warmup_ticks {
-            let _ = server
-                .tick_worlds_game(&workers, warmup, true)
-                .await;
+            let _ = server.tick_worlds_game(&workers, warmup, true).await;
         }
     });
     server.mspt_profiler.reset();
@@ -1313,9 +1309,7 @@ fn mspt_probe_hundred_players_scale() {
     let warmup_ticks = if cfg!(debug_assertions) { 4 } else { 25 };
     runtime.block_on(async {
         for warmup in 1..=warmup_ticks {
-            let _ = server
-                .tick_worlds_game(&workers, warmup, true)
-                .await;
+            let _ = server.tick_worlds_game(&workers, warmup, true).await;
         }
     });
     server.mspt_profiler.reset();
@@ -1432,9 +1426,7 @@ fn smart_activation_wakes_entities_predictively_on_player_movement() {
     runtime.block_on(async {
         for step in 1..=4u64 {
             let _ = player.try_set_position(DVec3::new(0.5 + (step as f64) * 0.6, 65.0, 0.5));
-            let _ = server
-                .tick_worlds_game(&workers, 25 + step, true)
-                .await;
+            let _ = server.tick_worlds_game(&workers, 25 + step, true).await;
         }
     });
 
