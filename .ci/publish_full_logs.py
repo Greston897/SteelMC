@@ -108,6 +108,30 @@ def pack(body: str) -> tuple[str, str]:
     return PACKED_MARKER, packed
 
 
+def chunk_payload(payload: str, marker: str) -> list[str]:
+    """Split a payload without breaking a code fence, escape, or packed blob."""
+    if marker != PLAIN_MARKER or len(payload) <= CHUNK:
+        return [payload[i : i + CHUNK] for i in range(0, len(payload), CHUNK)]
+
+    chunks: list[str] = []
+    current = ""
+    for line in payload.splitlines(keepends=True):
+        # A single huge line (minified JSON, one-line report) still has to split.
+        while len(line) > CHUNK:
+            room = CHUNK - len(current)
+            current += line[:room]
+            line = line[room:]
+            chunks.append(current)
+            current = ""
+        if len(current) + len(line) > CHUNK:
+            chunks.append(current)
+            current = ""
+        current += line
+    if current:
+        chunks.append(current)
+    return chunks
+
+
 def main(argv: list[str]) -> int:
     if len(argv) < 2:
         print("usage: publish_full_logs.py LABEL [LOG_GLOB ...]", file=sys.stderr)
@@ -138,7 +162,7 @@ def main(argv: list[str]) -> int:
 
     marker, payload = pack(body)
     digest = hashlib.sha256(payload.encode()).hexdigest()[:16]
-    chunks = [payload[i : i + CHUNK] for i in range(0, len(payload), CHUNK)]
+    chunks = chunk_payload(payload, marker)
     truncated = len(chunks) > MAX_CHUNKS
     chunks = chunks[:MAX_CHUNKS]
 
@@ -149,6 +173,9 @@ def main(argv: list[str]) -> int:
     for index, chunk in enumerate(chunks, 1):
         note = " (truncated)" if truncated and index == len(chunks) else ""
         text = f"{marker} {digest} {index}/{len(chunks)} {label}{note}\n{chunk}"
+        if marker == PLAIN_MARKER and chunk.count("````") % 2 == 1:
+            # The split fell inside a log block: close it so the comment renders.
+            text += "\n````"
         request = urllib.request.Request(
             f"https://api.github.com/repos/{repo}/commits/{sha}/comments",
             data=json.dumps({"body": text}).encode(),
