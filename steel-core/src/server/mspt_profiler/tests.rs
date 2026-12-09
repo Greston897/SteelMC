@@ -1106,6 +1106,10 @@ fn mspt_probe_idle_dimensions_baseline() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the probe keeps fixture, warmup, measurement and assertion in one readable scenario"
+)]
 fn mspt_probe_single_player_survival() {
     let (runtime, server, overworld, _nether, _end) = build_three_dimension_server();
     let world = &overworld.world;

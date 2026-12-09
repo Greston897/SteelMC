@@ -178,8 +178,10 @@ fn set_profiler_enabled(
 fn push_simulated_tick_summary(children: &mut Vec<TextComponent>, snapshot: &MsptReportSnapshot) {
     let Some(steady_avg) = snapshot.steady_avg_tick_ms else {
         children.push(
-            TextComponent::plain("Simulated ticks: none since reset (no player or chunks ticked)\n")
-                .color(Color::Yellow),
+            TextComponent::plain(
+                "Simulated ticks: none since reset (no player or chunks ticked)\n",
+            )
+            .color(Color::Yellow),
         );
         return;
     };
