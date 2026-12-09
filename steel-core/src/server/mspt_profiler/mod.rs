@@ -31,6 +31,15 @@ pub const ENTRIES_PER_PAGE: usize = 10;
 pub const MAX_CLIPBOARD_REPORT_BYTES: usize = 26_000;
 /// Rolling tick window size used for recent averages and p95/p99 percentiles.
 const ROLLING_WINDOW_TICKS: usize = 120;
+/// Simulated-tick samples kept for the steady-state percentiles.
+///
+/// A minute of simulated ticks at 20 TPS. This is deliberately longer than
+/// `ROLLING_WINDOW_TICKS`: the short window is shared with idle ticks, so in
+/// normal play it is mostly empty-server samples and its p95 says nothing about
+/// what one player actually costs. A separate deeper window means the reported
+/// simulated percentiles keep describing real gameplay even when few ticks per
+/// minute simulate anything.
+const ACTIVE_WINDOW_TICKS: usize = 1_200;
 /// Target tick budget in milliseconds at 20 TPS.
 const TARGET_TICK_MS: f64 = 50.0;
 /// Nanoseconds in one millisecond.
@@ -282,8 +291,12 @@ pub struct MsptReportSnapshot {
     pub steady_avg_tick_ms: Option<f64>,
     /// Median full-tick duration over the last `ROLLING_WINDOW_TICKS` simulated ticks.
     pub steady_median_tick_ms: Option<f64>,
-    /// 95th percentile full-tick duration over the last `ROLLING_WINDOW_TICKS` simulated ticks.
+    /// 95th percentile full-tick duration over the last `ACTIVE_WINDOW_TICKS` simulated ticks.
     pub steady_p95_tick_ms: Option<f64>,
+    /// 99th percentile full-tick duration over the same simulated-tick window.
+    pub steady_p99_tick_ms: Option<f64>,
+    /// Number of simulated ticks behind the simulated-window percentiles.
+    pub steady_sample_ticks: u64,
     /// Peak full-tick duration over simulated ticks.
     pub steady_max_tick_ms: Option<f64>,
     /// How many of the simulated ticks exceeded twice the simulated average.
@@ -376,6 +389,8 @@ struct ProfilerState {
     /// Rolling window of simulated-tick durations, mirroring `recent_tick_nanos`
     /// so steady-state percentiles are not diluted by idle ticks.
     recent_active_tick_nanos: VecDeque<u64>,
+    /// Simulated-tick samples over `ACTIVE_WINDOW_TICKS` for the steady percentiles.
+    steady_tick_nanos: VecDeque<u64>,
     /// Number of spans written since the last `record_tick_total`, used as the
     /// fallback activity signal when a caller cannot say for itself.
     spans_this_tick: u64,
@@ -404,6 +419,7 @@ impl ProfilerState {
             active_tick_nanos: 0,
             max_active_tick_nanos: 0,
             recent_active_tick_nanos: VecDeque::with_capacity(ROLLING_WINDOW_TICKS),
+            steady_tick_nanos: VecDeque::with_capacity(ACTIVE_WINDOW_TICKS),
             spans_this_tick: 0,
             entries: FxHashMap::with_capacity_and_hasher(128, FxBuildHasher),
             interned_scopes: FxHashMap::with_capacity_and_hasher(8, FxBuildHasher),
@@ -423,6 +439,7 @@ impl ProfilerState {
         self.active_tick_nanos = 0;
         self.max_active_tick_nanos = 0;
         self.recent_active_tick_nanos.clear();
+        self.steady_tick_nanos.clear();
         self.spans_this_tick = 0;
         self.entries.clear();
     }
@@ -585,6 +602,10 @@ impl MsptProfiler {
                 state.recent_active_tick_nanos.pop_front();
             }
             state.recent_active_tick_nanos.push_back(nanos);
+            if state.steady_tick_nanos.len() == ACTIVE_WINDOW_TICKS {
+                state.steady_tick_nanos.pop_front();
+            }
+            state.steady_tick_nanos.push_back(nanos);
         }
         // The per-tick counter is cleared here, so it always describes the tick
         // that just finished. `record_internal` bumps it for every span it
@@ -825,6 +846,8 @@ impl MsptProfiler {
             steady_avg_tick_ms: steady.avg_ms,
             steady_median_tick_ms: steady.median_ms,
             steady_p95_tick_ms: steady.p95_ms,
+            steady_p99_tick_ms: steady.p99_ms,
+            steady_sample_ticks: steady.sample_ticks,
             steady_max_tick_ms: steady.max_ms,
             steady_spike_ticks: steady.spike_ticks,
             steady_spike_ratio: steady.spike_ratio,
@@ -913,9 +936,13 @@ struct SteadyTickMetrics {
     avg_ms: Option<f64>,
     median_ms: Option<f64>,
     p95_ms: Option<f64>,
+    p99_ms: Option<f64>,
     max_ms: Option<f64>,
     spike_ticks: u64,
     spike_ratio: f64,
+    /// Simulated ticks behind the percentiles, so a reading is never mistaken
+    /// for a settled distribution when only a handful of ticks exist.
+    sample_ticks: u64,
 }
 
 /// A simulated tick counts as a spike above this multiple of the simulated average.
@@ -928,22 +955,27 @@ impl SteadyTickMetrics {
                 avg_ms: None,
                 median_ms: None,
                 p95_ms: None,
+                p99_ms: None,
                 max_ms: None,
                 spike_ticks: 0,
                 spike_ratio: 1.0,
+                sample_ticks: 0,
             };
         }
         // The floor divisor keeps the first few simulated ticks from claiming to
         // be a steady state; they still carry cold caches and chunk generation.
         let divisor = state.active_ticks.max(STEADY_STATE_MIN_DIVISOR_TICKS) as f64;
-        let mut samples: Vec<u64> = state.recent_active_tick_nanos.iter().copied().collect();
-        let (median_ms, p95_ms) = if samples.is_empty() {
-            (None, None)
+        // Percentiles come from the deeper simulated-only window, so they keep
+        // describing real gameplay when most ticks in the short window were idle.
+        let mut samples: Vec<u64> = state.steady_tick_nanos.iter().copied().collect();
+        let (median_ms, p95_ms, p99_ms) = if samples.is_empty() {
+            (None, None, None)
         } else {
             samples.sort_unstable();
             (
                 Some(percentile_ms(&samples, 50)),
                 Some(percentile_ms(&samples, 95)),
+                Some(percentile_ms(&samples, 99)),
             )
         };
         let avg_nanos = state.active_tick_nanos as f64 / divisor;
@@ -960,6 +992,7 @@ impl SteadyTickMetrics {
             avg_ms: Some(avg_nanos / NANOS_PER_MS),
             median_ms,
             p95_ms,
+            p99_ms,
             max_ms: Some(max_nanos / NANOS_PER_MS),
             spike_ticks,
             spike_ratio: if avg_nanos > 0.0 {
@@ -967,6 +1000,7 @@ impl SteadyTickMetrics {
             } else {
                 1.0
             },
+            sample_ticks: state.steady_tick_nanos.len() as u64,
         }
     }
 }
@@ -1067,11 +1101,13 @@ fn append_report_header(
             };
             let _ = writeln!(
                 out,
-                "tick_ms_simulated: avg={:.3} p50={:.3} p95={:.3} max={:.3} simulated_ticks={} idle_ticks={} simulated_share={:.1}% (cost of a tick that actually simulated; idle ticks are excluded)",
+                "tick_ms_simulated: avg={:.3} p50={:.3} p95={:.3} p99={:.3} max={:.3} window={} simulated_ticks={} idle_ticks={} simulated_share={:.1}% (cost of a tick that actually simulated; idle ticks are excluded)",
                 steady_avg,
                 snapshot.steady_median_tick_ms.unwrap_or(steady_avg),
                 snapshot.steady_p95_tick_ms.unwrap_or(steady_avg),
+                snapshot.steady_p99_tick_ms.unwrap_or(steady_avg),
                 snapshot.steady_max_tick_ms.unwrap_or(steady_avg),
+                snapshot.steady_sample_ticks,
                 snapshot.active_ticks,
                 idle_ticks,
                 active_share,

@@ -194,9 +194,10 @@ fn push_simulated_tick_summary(children: &mut Vec<TextComponent>, snapshot: &Msp
     children.push(TextComponent::plain("Simulated ticks: ").color(Color::Gray));
     children.push(
         TextComponent::plain(format!(
-            "avg {steady_avg:.2}ms | p50 {:.2}ms | p95 {:.2}ms | {} of {} ticks simulated ({active_share:.0}%)",
+            "avg {steady_avg:.2}ms | p50 {:.2}ms | p95 {:.2}ms | p99 {:.2}ms | {} of {} ticks simulated ({active_share:.0}%)",
             snapshot.steady_median_tick_ms.unwrap_or(steady_avg),
             snapshot.steady_p95_tick_ms.unwrap_or(steady_avg),
+            snapshot.steady_p99_tick_ms.unwrap_or(steady_avg),
             snapshot.active_ticks,
             snapshot.sampled_ticks,
         ))
