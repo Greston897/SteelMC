@@ -128,6 +128,7 @@ fn build_dump_component(
     server_ctx: &MsptServerContext,
     console: bool,
 ) -> TextComponent {
+
     if console {
         return TextComponent::plain(format_report_text(snapshot, Some(server_ctx), None));
     }
