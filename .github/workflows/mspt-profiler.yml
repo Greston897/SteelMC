@@ -28,6 +28,41 @@ jobs:
           set -o pipefail
           rm -rf /tmp/mspt-top100-report.txt /tmp/mspt-reports /tmp/mspt-test.log /tmp/mspt-part1.txt /tmp/mspt-part2.txt /tmp/mspt-part3.txt /tmp/mspt-part4.txt
           cargo test --profile evidence -p steel-core --lib server::mspt_profiler::tests:: -- --nocapture --test-threads=1 2>&1 | tee /tmp/mspt-test.log
+      # The fixture above runs 121 chunks, but the report that showed 0.63 ms
+      # came from a 2209-chunk world (view distance 23). Chunk work and the
+      # snapshot/collection passes scale with that number, so this second run
+      # measures the case a real player actually experiences.
+      - name: Run the realistic view-distance probe
+        if: always()
+        shell: bash
+        env:
+          RUSTFLAGS: -Dwarnings
+          STEEL_MSPT_REPORT_PATH: /tmp/mspt-realistic-report.txt
+          STEEL_MSPT_REPORT_DIR: /tmp/mspt-reports-realistic
+          STEEL_MSPT_STRESS_TICKS: "80"
+          STEEL_MSPT_SINGLE_PLAYER_RADIUS: "23"
+        run: |-
+          rm -rf /tmp/mspt-realistic-report.txt /tmp/mspt-reports-realistic /tmp/mspt-realistic.log
+          cargo test --profile evidence -p steel-core --lib \
+            server::mspt_profiler::tests::mspt_probe_single_player_survival \
+            -- --nocapture --test-threads=1 2>&1 | tee /tmp/mspt-realistic.log || true
+      - name: Publish the realistic view-distance run
+        if: always()
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |-
+          python3 .ci/publish_full_logs.py 'mspt-realistic' /tmp/mspt-realistic.log
+          if [ -s /tmp/mspt-realistic-report.txt ]; then
+            {
+              echo "## Single player at view distance 23 (2209 chunks)"
+              echo '```text'
+              cat /tmp/mspt-realistic-report.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            python3 .ci/report.py 'Single player, view distance 23 (2209 chunks)' /tmp/mspt-realistic-report.txt || true
+          fi
       - name: Publish full job log (commit comment)
         if: always()
         continue-on-error: true
