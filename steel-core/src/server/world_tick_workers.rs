@@ -132,9 +132,9 @@ impl WorldTickWorkers {
             // predicate to one evaluation per world per tick instead of two.
             for (index, worker) in self.workers.iter().enumerate() {
                 let idle = !active_indices.contains(&index);
-                let timings = worker
-                    .world
-                    .tick_game_with_idle_hint(tick_count, runs_normally, idle);
+                let world = &worker.world;
+                let timings =
+                    world.tick_game_with_idle_hint(tick_count, runs_normally, Some(idle));
                 results[index] = Some(timings);
             }
         } else {

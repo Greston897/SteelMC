@@ -72,7 +72,7 @@ fn game_time_domains_freeze_steps_sprint_and_transfer_damage() {
         for _ in 0..transfer_age {
             server_iteration += 1;
             server
-                .tick_worlds_game(&workers, server_iteration, true).map(|_| ())
+                .tick_worlds_game(&workers, server_iteration, true)
                 .await
                 .expect("tick");
         }
@@ -88,7 +88,7 @@ fn game_time_domains_freeze_steps_sprint_and_transfer_damage() {
             server_iteration += 1;
             let runs = next_simulation_gate(&server);
             server
-                .tick_worlds_game(&workers, server_iteration, runs).map(|_| ())
+                .tick_worlds_game(&workers, server_iteration, runs)
                 .await
                 .expect("frozen tick");
         }
@@ -103,7 +103,7 @@ fn game_time_domains_freeze_steps_sprint_and_transfer_damage() {
             server_iteration += 1;
             let runs = next_simulation_gate(&server);
             server
-                .tick_worlds_game(&workers, server_iteration, runs).map(|_| ())
+                .tick_worlds_game(&workers, server_iteration, runs)
                 .await
                 .expect("step");
             assert_eq!(derived.game_time(), expected_damage_age);
@@ -124,7 +124,7 @@ fn game_time_domains_freeze_steps_sprint_and_transfer_damage() {
                 manager.runs_normally()
             };
             server
-                .tick_worlds_game(&workers, server_iteration, runs).map(|_| ())
+                .tick_worlds_game(&workers, server_iteration, runs)
                 .await
                 .expect("sprint");
             server.tick_rate_manager.write().end_tick_work();

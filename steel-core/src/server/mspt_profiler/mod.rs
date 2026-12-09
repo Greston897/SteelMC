@@ -759,10 +759,9 @@ impl MsptProfiler {
             let divisor = state.active_ticks.max(STEADY_STATE_MIN_DIVISOR_TICKS) as f64;
             state.active_tick_nanos as f64 / divisor / NANOS_PER_MS
         });
-        let steady_max_tick_ms = (state.active_ticks > 0)
-            .then(|| state.max_active_tick_nanos as f64 / NANOS_PER_MS);
-        let mut steady_samples: Vec<u64> =
-            state.recent_active_tick_nanos.iter().copied().collect();
+        let steady_max_tick_ms =
+            (state.active_ticks > 0).then(|| state.max_active_tick_nanos as f64 / NANOS_PER_MS);
+        let mut steady_samples: Vec<u64> = state.recent_active_tick_nanos.iter().copied().collect();
         let (steady_median_tick_ms, steady_p95_tick_ms) = if steady_samples.is_empty() {
             (None, None)
         } else {

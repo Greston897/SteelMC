@@ -737,7 +737,9 @@ fn mspt_probe_real_mixed_server_workload_top_100() {
     // Warmup 2 ticks, then reset profiler for clean steady-state measurement.
     runtime.block_on(async {
         for warmup in 1..=2u64 {
-            let _ = server.tick_worlds_game(&workers, warmup, true).map(|_| ()).await;
+            let _ = server
+                .tick_worlds_game(&workers, warmup, true)
+                .await;
         }
     });
     server.mspt_profiler.reset();
@@ -768,7 +770,7 @@ fn mspt_probe_real_mixed_server_workload_top_100() {
             }
             let t0 = Instant::now();
             server
-                .tick_worlds_game(&workers, tick + 2, true).map(|_| ())
+                .tick_worlds_game(&workers, tick + 2, true)
                 .await
                 .expect("real world tick should succeed");
             server.mspt_profiler.record_tick_total(t0.elapsed());
@@ -891,7 +893,7 @@ fn mspt_probe_entity_crowd_collision_and_ai() {
     runtime.block_on(async {
         for warmup in 1..=warmup_ticks {
             server
-                .tick_worlds_game(&workers, warmup, true).map(|_| ())
+                .tick_worlds_game(&workers, warmup, true)
                 .await
                 .expect("crowd setup warmup should succeed");
         }
@@ -904,7 +906,7 @@ fn mspt_probe_entity_crowd_collision_and_ai() {
         for tick in 1..=ticks as u64 {
             let t0 = Instant::now();
             server
-                .tick_worlds_game(&workers, tick + warmup_ticks, true).map(|_| ())
+                .tick_worlds_game(&workers, tick + warmup_ticks, true)
                 .await
                 .expect("crowd tick should succeed");
             let elapsed = t0.elapsed();
@@ -1012,7 +1014,7 @@ fn mspt_probe_chunk_random_ticks_fluids_and_block_entities() {
     runtime.block_on(async {
         for warmup in 1..=2u64 {
             server
-                .tick_worlds_game(&workers, warmup, true).map(|_| ())
+                .tick_worlds_game(&workers, warmup, true)
                 .await
                 .expect("random-tick setup warmup should succeed");
         }
@@ -1023,7 +1025,7 @@ fn mspt_probe_chunk_random_ticks_fluids_and_block_entities() {
         for tick in 1..=ticks as u64 {
             let t0 = Instant::now();
             server
-                .tick_worlds_game(&workers, tick + 2, true).map(|_| ())
+                .tick_worlds_game(&workers, tick + 2, true)
                 .await
                 .expect("chunk/BE tick should succeed");
             server.mspt_profiler.record_tick_total(t0.elapsed());
@@ -1058,7 +1060,7 @@ fn mspt_probe_idle_dimensions_baseline() {
         for tick in 1..=ticks as u64 {
             let t0 = Instant::now();
             server
-                .tick_worlds_game(&workers, tick, true).map(|_| ())
+                .tick_worlds_game(&workers, tick, true)
                 .await
                 .expect("idle tick should succeed");
             server.mspt_profiler.record_tick_total(t0.elapsed());
@@ -1152,7 +1154,9 @@ fn mspt_probe_single_player_survival() {
     let warmup_ticks = if cfg!(debug_assertions) { 4 } else { 25 };
     runtime.block_on(async {
         for warmup in 1..=warmup_ticks {
-            let _ = server.tick_worlds_game(&workers, warmup, true).map(|_| ()).await;
+            let _ = server
+                .tick_worlds_game(&workers, warmup, true)
+                .await;
         }
     });
     server.mspt_profiler.reset();
@@ -1168,7 +1172,7 @@ fn mspt_probe_single_player_survival() {
             }
             let t0 = Instant::now();
             server
-                .tick_worlds_game(&workers, warmup_ticks + tick, true).map(|_| ())
+                .tick_worlds_game(&workers, warmup_ticks + tick, true)
                 .await
                 .expect("solo survival tick should succeed");
             server.mspt_profiler.record_tick_total(t0.elapsed());
@@ -1283,7 +1287,9 @@ fn mspt_probe_hundred_players_scale() {
     let warmup_ticks = if cfg!(debug_assertions) { 4 } else { 25 };
     runtime.block_on(async {
         for warmup in 1..=warmup_ticks {
-            let _ = server.tick_worlds_game(&workers, warmup, true).map(|_| ()).await;
+            let _ = server
+                .tick_worlds_game(&workers, warmup, true)
+                .await;
         }
     });
     server.mspt_profiler.reset();
@@ -1300,7 +1306,7 @@ fn mspt_probe_hundred_players_scale() {
             }
             let t0 = Instant::now();
             server
-                .tick_worlds_game(&workers, warmup_ticks + tick, true).map(|_| ())
+                .tick_worlds_game(&workers, warmup_ticks + tick, true)
                 .await
                 .expect("100-player tick should succeed");
             server.mspt_profiler.record_tick_total(t0.elapsed());
@@ -1370,7 +1376,7 @@ fn smart_activation_wakes_entities_predictively_on_player_movement() {
     // Advance 25 ticks while player stands still so the cow passes its 20-tick spawn immunity.
     runtime.block_on(async {
         for tick in 1..=25u64 {
-            let _ = server.tick_worlds_game(&workers, tick, true).map(|_| ()).await;
+            let _ = server.tick_worlds_game(&workers, tick, true).await;
         }
     });
 
@@ -1400,7 +1406,9 @@ fn smart_activation_wakes_entities_predictively_on_player_movement() {
     runtime.block_on(async {
         for step in 1..=4u64 {
             let _ = player.try_set_position(DVec3::new(0.5 + (step as f64) * 0.6, 65.0, 0.5));
-            let _ = server.tick_worlds_game(&workers, 25 + step, true).map(|_| ()).await;
+            let _ = server
+                .tick_worlds_game(&workers, 25 + step, true)
+                .await;
         }
     });
 

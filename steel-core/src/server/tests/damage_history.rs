@@ -86,7 +86,7 @@ fn assert_disconnect_releases_damage_history(
 
         let workers = WorldTickWorkers::spawn(server.worlds.values()).expect("world workers");
         server
-            .tick_worlds_game(&workers, 1, false).map(|_| ())
+            .tick_worlds_game(&workers, 1, false)
             .await
             .expect("frozen tick");
         drop(workers);
