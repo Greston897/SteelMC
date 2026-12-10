@@ -2555,15 +2555,6 @@ impl WorldEntityManager {
         (i64::from(entity.id()) + i64::from(tick_count) + defer_bit) % 2 == 0
     }
 
-    fn live_manager_owned_entity_chunk(&self, entity_id: i32) -> Option<ChunkPos> {
-        self.state
-            .read()
-            .live_by_id
-            .get(entity_id)
-            .filter(|entry| entry.ownership == EntityOwnership::ManagerOwned)
-            .map(|entry| entry.chunk)
-    }
-
     fn chunk_visibility(state: &ManagerState, chunk: ChunkPos) -> EntityVisibility {
         state
             .chunk_visibility
