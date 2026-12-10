@@ -308,7 +308,7 @@ pub(crate) struct MobTickPhaseSample {
 }
 
 impl MobTickPhaseSample {
-    pub(crate) fn is_empty(&self) -> bool {
+    pub(crate) const fn is_empty(&self) -> bool {
         self.phases.is_empty() && self.goal_starts.is_empty()
     }
 }

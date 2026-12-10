@@ -37,7 +37,7 @@ use super::{
     tick_vehicle_passengers_if,
 };
 use crate::entity::mob_tick_profiler::{
-    MobTickPhaseSample, MobTickPhases, flush_mob_tick_phases, flush_sample,
+    MobTickPhaseSample, MobTickPhases, flush_mob_tick_phases, flush_sample, take_phases,
 };
 use crate::server::mspt_profiler::{BatchAccum, MsptCategory, MsptProfiler};
 use crate::world::activation::{DabAiSkipGuard, EntityTickDecision, WorldActivationSnapshot};
@@ -2809,7 +2809,7 @@ impl WorldEntityManager {
             record_into(&mut result.ticked, type_name, start.elapsed());
         }
         if state.phases_enabled {
-            result.phases = crate::entity::mob_tick_profiler::take_phases();
+            result.phases = take_phases();
         }
         result
     }
