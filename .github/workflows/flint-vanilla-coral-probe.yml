@@ -2,9 +2,6 @@ name: Flint vanilla coral differential probe
 
 on:
   push:
-    branches-ignore:
-      # MSPT-only iteration: these probes change nothing about the tick.
-      - arena/9700f1c1-steelmc
     paths:
       - '.ci/flint_vanilla_coral_probe.py'
       - '.ci/instrument_flint_client.py'

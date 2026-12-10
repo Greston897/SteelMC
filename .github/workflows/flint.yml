@@ -2,7 +2,7 @@ name: Flint Tests
 
 on:
   push:
-    branches: ['**', '!arena/9700f1c1-steelmc']
+    branches: ['**']
     tags: ['**']
     paths-ignore:
       - '**/*.md'
