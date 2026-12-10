@@ -2430,51 +2430,50 @@ impl WorldEntityManager {
         // duplicates the drop.
         let parallel = tick_candidates.len() >= PARALLEL_ENTITY_MIN_COUNT
             && self.parallel_entity_pool.current_num_threads() >= PARALLEL_ENTITY_MIN_THREADS;
-        let mut results: Vec<ParallelEntityResult> =
-            if parallel {
-                // Sort once by group key: entities of one group become a contiguous
-                // run, so no per-group Vec is allocated and iteration stays cache
-                // friendly. Ties keep list order through the index.
-                let mut keyed: Vec<(EntityTickGroup, usize)> =
-                    Vec::with_capacity(tick_candidates.len());
-                let mut loose: SmallVec<[usize; 4]> = SmallVec::new();
-                for (index, (entity, _, _)) in tick_candidates.iter().enumerate() {
-                    match entity_tick_group(entity.as_ref()) {
-                        Some(group) => keyed.push((group, index)),
-                        None => loose.push(index),
-                    }
+        let mut results: Vec<ParallelEntityResult> = if parallel {
+            // Sort once by group key: entities of one group become a contiguous
+            // run, so no per-group Vec is allocated and iteration stays cache
+            // friendly. Ties keep list order through the index.
+            let mut keyed: Vec<(EntityTickGroup, usize)> =
+                Vec::with_capacity(tick_candidates.len());
+            let mut loose: SmallVec<[usize; 4]> = SmallVec::new();
+            for (index, (entity, _, _)) in tick_candidates.iter().enumerate() {
+                match entity_tick_group(entity.as_ref()) {
+                    Some(group) => keyed.push((group, index)),
+                    None => loose.push(index),
                 }
-                keyed.sort_unstable();
-                let runs: Vec<&[(EntityTickGroup, usize)]> =
-                    keyed.chunk_by(|left, right| left.0 == right.0).collect();
+            }
+            keyed.sort_unstable();
+            let runs: Vec<&[(EntityTickGroup, usize)]> =
+                keyed.chunk_by(|left, right| left.0 == right.0).collect();
 
-                // Externally owned entities (players) and anything the grouping
-                // cannot place run on the tick thread, in list order.
-                let mut collected: Vec<ParallelEntityResult> = loose
-                    .into_iter()
-                    .map(|index| self.tick_one_candidate(&tick_candidates[index], tick_state))
-                    .collect();
-                let per_group: Vec<Vec<ParallelEntityResult>> =
-                    self.parallel_entity_pool.install(|| {
-                        use rayon::prelude::*;
-                        runs.par_iter()
-                            .map(|run| {
-                                run.iter()
-                                    .map(|&(_, index)| {
-                                        self.tick_one_candidate(&tick_candidates[index], tick_state)
-                                    })
-                                    .collect()
-                            })
-                            .collect()
-                    });
-                collected.extend(per_group.into_iter().flatten());
-                collected
-            } else {
-                tick_candidates
-                    .iter()
-                    .map(|candidate| self.tick_one_candidate(candidate, tick_state))
-                    .collect()
-            };
+            // Externally owned entities (players) and anything the grouping
+            // cannot place run on the tick thread, in list order.
+            let mut collected: Vec<ParallelEntityResult> = loose
+                .into_iter()
+                .map(|index| self.tick_one_candidate(&tick_candidates[index], tick_state))
+                .collect();
+            let per_group: Vec<Vec<ParallelEntityResult>> =
+                self.parallel_entity_pool.install(|| {
+                    use rayon::prelude::*;
+                    runs.par_iter()
+                        .map(|run| {
+                            run.iter()
+                                .map(|&(_, index)| {
+                                    self.tick_one_candidate(&tick_candidates[index], tick_state)
+                                })
+                                .collect()
+                        })
+                        .collect()
+                });
+            collected.extend(per_group.into_iter().flatten());
+            collected
+        } else {
+            tick_candidates
+                .iter()
+                .map(|candidate| self.tick_one_candidate(candidate, tick_state))
+                .collect()
+        };
         // Fold the per-candidate output back: dirty chunks, then profile batches.
         // Both are small vectors per candidate and this is a plain iteration, so it
         // stays far cheaper than the tick it summarizes.
