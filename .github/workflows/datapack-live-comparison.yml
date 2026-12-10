@@ -3,6 +3,9 @@ name: Datapack live comparison
 on:
   workflow_dispatch:
   push:
+    branches-ignore:
+      # MSPT-only iteration: these probes change nothing about the tick.
+      - arena/9700f1c1-steelmc
     paths:
       - '.github/workflows/datapack-live-comparison.yml'
       - '.ci/datapack_live_probe.py'

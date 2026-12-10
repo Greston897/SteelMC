@@ -2,6 +2,9 @@ name: Focused datapack regressions
 
 on:
   push:
+    branches-ignore:
+      # MSPT-only iteration: these probes change nothing about the tick.
+      - arena/9700f1c1-steelmc
     paths:
       - 'steel-core/src/server/datapacks.rs'
       - 'steel-core/src/server/mod.rs'

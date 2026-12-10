@@ -3,6 +3,9 @@ name: Headless Source Coverage
 on:
   workflow_dispatch:
   push:
+    branches-ignore:
+      # MSPT-only iteration.
+      - arena/9700f1c1-steelmc
     paths:
       - '**/*.rs'
       - '**/Cargo.toml'

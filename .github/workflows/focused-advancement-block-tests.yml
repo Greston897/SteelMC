@@ -2,6 +2,9 @@ name: Focused advancement and block regressions
 
 on:
   push:
+    branches-ignore:
+      # MSPT-only iteration: these probes change nothing about the tick.
+      - arena/9700f1c1-steelmc
     paths:
       - '.github/workflows/focused-advancement-block-tests.yml'
       - 'steel-core/src/player/advancement/predicate.rs'

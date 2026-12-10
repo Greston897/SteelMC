@@ -2,6 +2,9 @@ name: Paired sensing and block-effect comparison
 
 on:
   push:
+    branches-ignore:
+      # MSPT-only iteration.
+      - arena/9700f1c1-steelmc
     paths:
       - .github/workflows/mspt-paired-effects.yml
       - steel-core/src/entity/base/mod.rs

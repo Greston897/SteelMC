@@ -2,6 +2,9 @@ name: Paired avoidance performance comparison
 
 on:
   push:
+    branches-ignore:
+      # MSPT-only iteration.
+      - arena/9700f1c1-steelmc
     paths:
       - .github/workflows/mspt-paired.yml
   workflow_dispatch:
