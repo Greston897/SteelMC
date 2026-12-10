@@ -21,6 +21,18 @@ enum SetBlockPhase {
 }
 
 impl SetBlockPhase {
+    /// Every phase, in the order the write runs them.
+    const ALL: [Self; 3] = [Self::ChunkNotify, Self::Neighbors, Self::Shapes];
+
+    /// Index of this phase inside the world's per-phase accumulators.
+    const fn index(self) -> usize {
+        match self {
+            Self::ChunkNotify => 0,
+            Self::Neighbors => 1,
+            Self::Shapes => 2,
+        }
+    }
+
     const fn name(self) -> &'static str {
         match self {
             Self::ChunkNotify => "world.set_block.chunk_notify",
@@ -374,25 +386,60 @@ impl World {
             .on_block_state_change(pos, old_state, new_state);
     }
 
-    /// Records one phase of a block write under its stable profiler name.
-    fn record_set_block_span(
-        &self,
-        profiler: Option<&MsptProfiler>,
-        start: Option<Instant>,
-        phase: SetBlockPhase,
-    ) {
-        let (Some(prof), Some(start)) = (profiler, start) else {
+    /// Accumulates one phase of a block write without touching the profiler.
+    ///
+    /// `set_block` runs thousands of times inside a single blast, so a profiler
+    /// call per phase per write would cost more than the phases it measures. The
+    /// elapsed nanos are summed into a pair of relaxed atomics instead, and
+    /// [`Self::flush_set_block_phases`] reports them once per window.
+    fn record_set_block_span(&self, start: Option<Instant>, phase: SetBlockPhase) {
+        let Some(start) = start else {
             return;
         };
-        prof.record_world_span(
-            MsptCategory::Chunk,
-            self.profiler_world_tag(),
-            phase.name(),
-            start.elapsed(),
-            1,
-            "steel-core/src/world/block_updates/mod.rs (finish_block_set)",
-            phase.hint(),
-        );
+        let nanos = start.elapsed().as_nanos() as u64;
+        let (total, count) = match phase {
+            SetBlockPhase::ChunkNotify => (
+                &self.set_block_phase_nanos[0],
+                &self.set_block_phase_counts[0],
+            ),
+            SetBlockPhase::Neighbors => (
+                &self.set_block_phase_nanos[1],
+                &self.set_block_phase_counts[1],
+            ),
+            SetBlockPhase::Shapes => (
+                &self.set_block_phase_nanos[2],
+                &self.set_block_phase_counts[2],
+            ),
+        };
+        total.fetch_add(nanos, Ordering::Relaxed);
+        count.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Publishes the accumulated block-write phase costs and starts a new window.
+    ///
+    /// Called once per world tick, so the profiler sees one sample per window and
+    /// the average is the real mean cost of every recorded write.
+    pub(crate) fn flush_set_block_phases(&self, profiler: Option<&MsptProfiler>) {
+        let Some(prof) = profiler else {
+            return;
+        };
+        for phase in SetBlockPhase::ALL {
+            let index = phase.index();
+            let nanos = self.set_block_phase_nanos[index].swap(0, Ordering::Relaxed);
+            let calls = self.set_block_phase_counts[index].swap(0, Ordering::Relaxed);
+            if calls == 0 {
+                continue;
+            }
+            prof.record_world_span(
+                MsptCategory::Chunk,
+                self.profiler_world_tag(),
+                phase.name(),
+                Duration::from_nanos(nanos),
+                calls,
+                "steel-core/src/world/block_updates/mod.rs (finish_block_set)",
+                phase.hint(),
+            );
+        }
     }
 
     pub(super) fn finish_block_set(
@@ -431,7 +478,7 @@ impl World {
             }
         }
 
-        self.record_set_block_span(profiler.as_deref(), chunk_start, SetBlockPhase::ChunkNotify);
+        self.record_set_block_span(chunk_start, SetBlockPhase::ChunkNotify);
         let neighbor_start = profiler.as_ref().map(|_| Instant::now());
         let block_behaviors = &*BLOCK_BEHAVIORS;
         if flags.contains(UpdateFlags::UPDATE_NEIGHBORS) {
@@ -446,11 +493,7 @@ impl World {
             }
         }
 
-        self.record_set_block_span(
-            profiler.as_deref(),
-            neighbor_start,
-            SetBlockPhase::Neighbors,
-        );
+        self.record_set_block_span(neighbor_start, SetBlockPhase::Neighbors);
         let shape_start = profiler.as_ref().map(|_| Instant::now());
         if !flags.contains(UpdateFlags::UPDATE_KNOWN_SHAPE) && update_limit > 0 {
             let neighbor_flags =
@@ -482,7 +525,7 @@ impl World {
             }
         }
 
-        self.record_set_block_span(profiler.as_deref(), shape_start, SetBlockPhase::Shapes);
+        self.record_set_block_span(shape_start, SetBlockPhase::Shapes);
         // `on_block_state_change` repeats the same state -> POI type comparison
         // itself, so the cheap check below stands in for it and keeps the storage
         // lock off the path of the thousands of writes in a blast or water wave.

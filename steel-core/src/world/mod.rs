@@ -425,6 +425,13 @@ pub struct World {
     deferred_block_changes: SyncMutex<Vec<(BlockPos, BlockStateId, BlockStateId)>>,
     /// Nesting depth of `DeferredNavigatingMobUpdates` scopes currently active.
     deferred_navigating_mob_depth: AtomicI32,
+    /// Accumulated nanoseconds of each block-write phase, and how many writes
+    /// contributed. Kept as relaxed atomics so a blast recording thousands of
+    /// writes never builds a profile sample per write; `flush_set_block_phases`
+    /// publishes them once per tick.
+    set_block_phase_nanos: [AtomicU64; 3],
+    /// Write count per `set_block_phase_nanos` entry.
+    set_block_phase_counts: [AtomicU64; 3],
     /// World-shared path-type cache (vanilla `ServerLevel.pathTypesByPosCache`) and reusable
     /// walk node evaluator scratch buffers shared across mob pathfinding calls.
     pathfinding_scratch: WorldPathfindingScratch,
@@ -693,6 +700,8 @@ impl World {
                 navigating_mobs: NavigatingMobTracker::new(),
                 deferred_block_changes: SyncMutex::new(Vec::new()),
                 deferred_navigating_mob_depth: AtomicI32::new(0),
+                set_block_phase_nanos: [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)],
+                set_block_phase_counts: [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)],
                 pathfinding_scratch: WorldPathfindingScratch::new(),
                 has_path_type_cache_entries: AtomicBool::new(false),
                 weather: SyncMutex::new(weather),
@@ -1924,6 +1933,9 @@ impl World {
                 "Inspect child chunk.* spans (random_ticks, scheduled ticks, ticket_updates, broadcasts).",
             );
         }
+        // One sample per tick for the block-write phases, so a blast that records
+        // thousands of writes still costs only a few relaxed atomics per write.
+        self.flush_set_block_phases(profiler.as_deref());
         chunk_map_timings.lookup_cache.merge(early_lookup_stats);
         let lookup_cache_scope = GameplayChunkLookupCacheScope::enter(&self.chunk_map);
 
