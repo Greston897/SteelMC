@@ -42,6 +42,17 @@ fn section_key_of(position: DVec3) -> i64 {
     )
 }
 
+/// Takes one mob out of a section bucket, dropping the bucket once it is empty so
+/// the 27-key lookup only walks buckets that still hold a mob.
+fn remove_from_bucket(sections: &mut FxHashMap<i64, SmallVec<[i32; 4]>>, section: i64, id: i32) {
+    if let Some(bucket) = sections.get_mut(&section) {
+        bucket.retain(|listed| *listed != id);
+        if bucket.is_empty() {
+            sections.remove(&section);
+        }
+    }
+}
+
 pub(crate) struct NavigatingMobTracker {
     mobs: SyncMutex<FxHashMap<i32, (WeakEntity, Arc<AtomicBool>)>>,
     /// Navigating mob ids grouped by the chunk section they stand in.
@@ -53,6 +64,9 @@ pub(crate) struct NavigatingMobTracker {
     /// multi-millisecond `world.set_block.mob_fixup` samples came from. The batch
     /// path used by a blast still visits every mob once and stays cheaper that way.
     sections: SyncMutex<FxHashMap<i64, SmallVec<[i32; 4]>>>,
+    /// Section each tracked mob currently stands in, so relocating it is a lookup
+    /// of its previous bucket rather than a scan of every bucket in the world.
+    section_of: SyncMutex<FxHashMap<i32, i64>>,
     count: AtomicUsize,
 }
 
@@ -62,6 +76,7 @@ impl NavigatingMobTracker {
         Self {
             mobs: SyncMutex::new(FxHashMap::with_capacity_and_hasher(32, FxBuildHasher)),
             sections: SyncMutex::new(FxHashMap::with_capacity_and_hasher(32, FxBuildHasher)),
+            section_of: SyncMutex::new(FxHashMap::with_capacity_and_hasher(32, FxBuildHasher)),
             count: AtomicUsize::new(0),
         }
     }
@@ -95,13 +110,24 @@ impl NavigatingMobTracker {
             mobs.insert(entity.id(), (Arc::downgrade(entity), flag));
             self.count.store(mobs.len(), Ordering::Release);
             drop(mobs);
+            self.index_entity(entity.id(), section_key_of(entity.position()));
+        }
+    }
+
+    /// Puts one mob into the bucket of `section`, taking it out of whichever
+    /// bucket already lists it.
+    fn index_entity(&self, entity_id: i32, section: i64) {
+        let mut section_of = self.section_of.lock();
+        if let Some(previous) = section_of.insert(entity_id, section)
+            && previous != section
+        {
             let mut sections = self.sections.lock();
-            let bucket = sections
-                .entry(section_key_of(entity.position()))
-                .or_default();
-            if !bucket.contains(&entity.id()) {
-                bucket.push(entity.id());
-            }
+            remove_from_bucket(&mut sections, previous, entity_id);
+        }
+        let mut sections = self.sections.lock();
+        let bucket = sections.entry(section).or_default();
+        if !bucket.contains(&entity_id) {
+            bucket.push(entity_id);
         }
     }
 
@@ -114,22 +140,17 @@ impl NavigatingMobTracker {
             return;
         }
         let key = section_key_of(position);
-        let mut sections = self.sections.lock();
-        if sections
-            .get(&key)
-            .is_some_and(|bucket| bucket.contains(&entity_id))
-        {
-            return;
-        }
-        for (section, bucket) in sections.iter_mut() {
-            if *section != key {
-                bucket.retain(|id| *id != entity_id);
+        let mut section_of = self.section_of.lock();
+        match section_of.insert(entity_id, key) {
+            Some(previous) if previous == key => return,
+            Some(previous) => {
+                let mut sections = self.sections.lock();
+                remove_from_bucket(&mut sections, previous, entity_id);
+                sections.entry(key).or_default().push(entity_id);
             }
+            // Tracked after this call; `track` indexes it from its own position.
+            None => {}
         }
-        // A mob that walked away leaves its old bucket empty; dropping it keeps the
-        // 27-key lookup over real mobs only.
-        sections.retain(|_, bucket| !bucket.is_empty());
-        sections.entry(key).or_default().push(entity_id);
     }
 
     pub(super) fn untrack(&self, entity_id: i32) {
@@ -141,20 +162,11 @@ impl NavigatingMobTracker {
             self.count.store(mobs.len(), Ordering::Release);
         }
         drop(mobs);
+        let Some(section) = self.section_of.lock().remove(&entity_id) else {
+            return;
+        };
         let mut sections = self.sections.lock();
-        let mut emptied = None;
-        for (section, bucket) in sections.iter_mut() {
-            if bucket.contains(&entity_id) {
-                bucket.retain(|id| *id != entity_id);
-                if bucket.is_empty() {
-                    emptied = Some(*section);
-                    break;
-                }
-            }
-        }
-        if let Some(section) = emptied {
-            sections.remove(&section);
-        }
+        remove_from_bucket(&mut sections, section, entity_id);
     }
 
     #[cfg(test)]
@@ -164,6 +176,11 @@ impl NavigatingMobTracker {
             sections.len(),
             sections.values().map(SmallVec::len).sum::<usize>(),
         )
+    }
+
+    #[cfg(test)]
+    pub(super) fn indexed_section_count(&self) -> usize {
+        self.section_of.lock().len()
     }
 
     #[cfg(test)]
