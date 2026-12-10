@@ -6,7 +6,6 @@
 //! full simulated chunks tick entities.
 
 use std::{
-    cmp::Reverse,
     collections::BTreeMap,
     error::Error,
     fmt,
@@ -2480,13 +2479,8 @@ impl WorldEntityManager {
                 }
             }
             keyed.sort_unstable();
-            let mut runs: Vec<&[(EntityTickGroup, usize)]> =
+            let runs: Vec<&[(EntityTickGroup, usize)]> =
                 keyed.chunk_by(|left, right| left.0 == right.0).collect();
-            // Largest group first. Rayon splits this list from the front, so
-            // scheduling the long runs before the short ones keeps the tail short:
-            // a worker that starts with a one-entity cell finishes and steals, while
-            // the big cell is already underway instead of being handed out last.
-            runs.sort_by_key(|run| Reverse(run.len()));
 
             // Externally owned entities (players) and anything the grouping
             // cannot place run on the tick thread, in list order.
