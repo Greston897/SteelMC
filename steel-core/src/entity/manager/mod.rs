@@ -2353,12 +2353,8 @@ impl WorldEntityManager {
         let mut despawn_batch: Option<FxHashMap<&'static str, BatchAccum>> =
             profiler.map(|_| FxHashMap::with_capacity_and_hasher(32, FxBuildHasher));
 
-        // Per-candidate state is owned by the entity, so the tick is parallel across
-        // candidates. Two entities that meet mid-tick may see each other at slightly
-        // different points of their own tick; vanilla only guarantees that both tick
-        // in the same server tick, which still holds. Ride ticks stay inside the
-        // vehicle's own step so a passenger detached during a ride tick can still
-        // tick again at its later list position, exactly as vanilla orders it.
+        // Ride ticks stay inside the vehicle's own step, so a passenger detached
+        // during its ride tick still ticks later at its own list position.
         let tick_state = EntityTickState {
             tick_count,
             is_overloaded,
@@ -2377,48 +2373,48 @@ impl WorldEntityManager {
         // This is why the unit is a cell and not a single entity: ticking two item
         // stacks that are about to merge on two threads nullifies the merge, which
         // duplicates the drop.
-        let parallel = tick_candidates.len() >= PARALLEL_ENTITY_MIN_COUNT;
-        let mut results: Vec<ParallelEntityResult> = if !parallel {
-            tick_candidates
-                .iter()
-                .map(|candidate| self.tick_one_candidate(candidate, tick_state))
-                .collect()
-        } else {
-            let mut groups: FxHashMap<(i32, i32, i32), Vec<usize>> = FxHashMap::default();
-            let mut loose: Vec<usize> = Vec::new();
-            for (index, (entity, _, _)) in tick_candidates.iter().enumerate() {
-                match entity_tick_group(entity.as_ref()) {
-                    Some(group) => groups.entry(group).or_default().push(index),
-                    None => loose.push(index),
+        let mut results: Vec<ParallelEntityResult> =
+            if tick_candidates.len() >= PARALLEL_ENTITY_MIN_COUNT {
+                let mut groups: FxHashMap<(i32, i32, i32), Vec<usize>> = FxHashMap::default();
+                let mut loose: Vec<usize> = Vec::new();
+                for (index, (entity, _, _)) in tick_candidates.iter().enumerate() {
+                    match entity_tick_group(entity.as_ref()) {
+                        Some(group) => groups.entry(group).or_default().push(index),
+                        None => loose.push(index),
+                    }
                 }
-            }
-            let mut ordered: Vec<Vec<usize>> = groups.into_values().collect();
-            ordered.sort_by_key(|indices| indices.first().copied().unwrap_or(usize::MAX));
+                let mut ordered: Vec<Vec<usize>> = groups.into_values().collect();
+                ordered.sort_by_key(|indices| indices.first().copied().unwrap_or(usize::MAX));
 
-            // Externally owned entities (players) and anything the grouping cannot
-            // place run on the tick thread, in list order.
-            let mut collected: Vec<ParallelEntityResult> = loose
-                .into_iter()
-                .map(|index| self.tick_one_candidate(&tick_candidates[index], tick_state))
-                .collect();
-            let per_group: Vec<Vec<ParallelEntityResult>> = self.parallel_entity_pool.install(|| {
-                use rayon::prelude::*;
-                ordered
-                    .par_iter()
-                    .map(|indices| {
-                        indices
-                            .iter()
-                            .map(|&index| {
-                                self.tick_one_candidate(&tick_candidates[index], tick_state)
+                // Externally owned entities (players) and anything the grouping cannot
+                // place run on the tick thread, in list order.
+                let mut collected: Vec<ParallelEntityResult> = loose
+                    .into_iter()
+                    .map(|index| self.tick_one_candidate(&tick_candidates[index], tick_state))
+                    .collect();
+                let per_group: Vec<Vec<ParallelEntityResult>> =
+                    self.parallel_entity_pool.install(|| {
+                        use rayon::prelude::*;
+                        ordered
+                            .par_iter()
+                            .map(|indices| {
+                                indices
+                                    .iter()
+                                    .map(|&index| {
+                                        self.tick_one_candidate(&tick_candidates[index], tick_state)
+                                    })
+                                    .collect()
                             })
                             .collect()
-                    })
+                    });
+                collected.extend(per_group.into_iter().flatten());
+                collected
+            } else {
+                tick_candidates
+                    .iter()
+                    .map(|candidate| self.tick_one_candidate(candidate, tick_state))
                     .collect()
-            });
-            collected.extend(per_group.into_iter().flatten());
-            collected
-        };
-
+            };
         // Fold the per-candidate output back: dirty chunks, then profile batches.
         // Both are small vectors per candidate and this is a plain iteration, so it
         // stays far cheaper than the tick it summarises.
