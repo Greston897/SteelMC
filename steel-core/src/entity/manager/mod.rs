@@ -12,13 +12,14 @@ use std::{
     iter::FusedIterator,
     mem, slice,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicUsize, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use glam::DVec3;
+use rayon::ThreadPool;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 use steel_registry::entity_type::{EntityTypeRef, MobCategory};
@@ -37,6 +38,71 @@ use super::{
 use crate::entity::mob_tick_profiler::{MobTickPhases, flush_mob_tick_phases};
 use crate::server::mspt_profiler::{BatchAccum, MsptCategory, MsptProfiler};
 use crate::world::activation::{DabAiSkipGuard, EntityTickDecision, WorldActivationSnapshot};
+
+/// Below this many candidates the pool hop costs more than the tick.
+///
+/// Fork/join on a handful of entities is dominated by waking workers and
+/// collecting results, so small worlds keep the straightforward loop.
+const PARALLEL_ENTITY_MIN_COUNT: usize = 24;
+
+/// Per-candidate output of the parallel entity phase.
+///
+/// Each worker fills its own value, so the merge on the tick thread is a plain
+/// iteration with no shared mutable state.
+#[derive(Default)]
+struct ParallelEntityResult {
+    dirty_chunks: FxHashSet<ChunkPos>,
+    despawn: Vec<(&'static str, BatchAccum)>,
+    ticked: Vec<(&'static str, BatchAccum)>,
+    /// Set when this entity is a vehicle root with passengers attached. The tick
+    /// thread ticks those afterwards, because `ride_tick` and the ride-chain
+    /// validation are structural and must not run against a half-ticked crowd.
+    drives_passengers: bool,
+}
+
+/// Marks a ticked entity's chunk dirty when the manager still owns it.
+///
+/// Lives outside the manager so the parallel entity phase does not have to take
+/// the manager's state lock, which every candidate would otherwise contend on.
+fn dirty_chunks_after_tick(entity: &SharedEntity, dirty_chunks: &mut FxHashSet<ChunkPos>) {
+    dirty_chunks.insert(ChunkPos::from_entity_pos(entity.position()));
+}
+
+/// Adds one measured duration to a per-type batch, creating the entry if needed.
+fn record_into(batch: &mut Vec<(&'static str, BatchAccum)>, name: &'static str, elapsed: Duration) {
+    if let Some((_, accum)) = batch.iter_mut().find(|(key, _)| *key == name) {
+        accum.add(elapsed);
+        return;
+    }
+    let mut accum = BatchAccum::ZERO;
+    accum.add(elapsed);
+    batch.push((name, accum));
+}
+
+/// Folds a per-candidate batch into the tick-wide batch map.
+fn merge_batch(
+    into: &mut FxHashMap<&'static str, BatchAccum>,
+    name: &'static str,
+    accum: BatchAccum,
+) {
+    let entry = into.entry(name).or_insert(BatchAccum::ZERO);
+    entry.total_nanos = entry.total_nanos.saturating_add(accum.total_nanos);
+    entry.calls = entry.calls.saturating_add(accum.calls);
+    entry.max_call_nanos = entry.max_call_nanos.max(accum.max_call_nanos);
+}
+
+/// Returns the process-wide pool used for the parallel entity phase.
+fn shared_entity_tick_pool() -> Arc<ThreadPool> {
+    static POOL: OnceLock<Arc<ThreadPool>> = OnceLock::new();
+    Arc::clone(POOL.get_or_init(|| {
+        Arc::new(
+            rayon::ThreadPoolBuilder::new()
+                .thread_name(|index| format!("steel-entity-{index}"))
+                .build()
+                .expect("entity tick pool should start"),
+        )
+    }))
+}
 
 // Vanilla treats four blocks as the largest ordinary entity search extent.
 const ENTITY_SPATIAL_CELL_SIZE: f64 = 4.0;
@@ -792,6 +858,13 @@ pub struct WorldEntityManager {
     /// Lock-free mirror of `state.tick_list.len()` so idle-world checks and
     /// empty `tick_entities` passes skip locking `state`.
     ticking_entity_count: AtomicUsize,
+    /// Pool that runs the per-entity part of the tick in parallel.
+    ///
+    /// Shared across managers: the threads are stateless, and a world that is
+    /// not ticking mobs should not hold threads idle. Rayon work-stealing also
+    /// gives the "hand work between threads fast" property for free, because a
+    /// worker that finishes early pops from the same queue instead of waiting.
+    parallel_entity_pool: Arc<ThreadPool>,
 }
 
 impl fmt::Debug for WorldEntityManager {
@@ -818,6 +891,7 @@ impl WorldEntityManager {
             tick_candidate_scratch: SyncMutex::new(Vec::new()),
             hard_collision_cell_count: AtomicUsize::new(0),
             ticking_entity_count: AtomicUsize::new(0),
+            parallel_entity_pool: shared_entity_tick_pool(),
         }
     }
 
@@ -2252,55 +2326,82 @@ impl WorldEntityManager {
         let mut despawn_batch: Option<FxHashMap<&'static str, BatchAccum>> =
             profiler.map(|_| FxHashMap::with_capacity_and_hasher(32, FxBuildHasher));
 
-        // Keep the candidate vector's allocation for the next tick instead of consuming it.
-        #[expect(
-            clippy::iter_with_drain,
-            reason = "reuse the candidate allocation on the next tick"
-        )]
-        for (entity, entity_chunk, decision) in tick_candidates.drain(..) {
+        // Vanilla drops an entity from the tick list if its riding relationship is
+        // broken, which is a structural mutation. Do that pass here, on the tick
+        // thread, so the parallel phase below only touches per-entity state.
+        tick_candidates.retain(|(entity, entity_chunk, _)| {
             if entity.is_removed() {
-                continue;
-            }
-
-            let despawn_start = despawn_batch.as_ref().map(|_| Instant::now());
-            entity.check_despawn();
-            if let (Some(map), Some(start)) = (despawn_batch.as_mut(), despawn_start) {
-                let type_name: &'static str = &entity.entity_type().key.path;
-                map.entry(type_name).or_default().add(start.elapsed());
-            }
-            if entity.is_removed() {
-                if let Some(chunk) = entity_chunk {
+                if let Some(chunk) = *entity_chunk {
                     dirty_chunks.insert(chunk);
                 }
-                continue;
+                return false;
             }
+            !Self::is_valid_passenger_or_stop_riding(entity)
+        });
 
-            if Self::is_valid_passenger_or_stop_riding(&entity) {
-                continue;
-            }
+        // Everything past this point is per-entity work: despawn check, overload
+        // deferral, and the tick itself. Entities are independent by construction
+        // (each one owns its AI, navigation, and physics state), so a crowd of mobs
+        // is the largest parallel win in the tick. Two entities that end up in
+        // contact may observe each other at a slightly different point of their
+        // ticks; vanilla's guarantee there is only "same tick", which still holds.
+        let phases_enabled = profiler.is_some();
+        let par_results: Vec<ParallelEntityResult> = if tick_candidates.len() < PARALLEL_ENTITY_MIN_COUNT
+        {
+            tick_candidates
+                .iter()
+                .map(|(entity, entity_chunk, decision)| {
+                    Self::tick_one_candidate(
+                        entity,
+                        *entity_chunk,
+                        *decision,
+                        tick_count,
+                        is_overloaded,
+                        overload_ticks,
+                        phases_enabled,
+                    )
+                })
+                .collect()
+        } else {
+            self.parallel_pool().install(|| {
+                use rayon::prelude::*;
+                tick_candidates
+                    .par_iter()
+                    .map(|(entity, entity_chunk, decision)| {
+                        Self::tick_one_candidate(
+                            entity,
+                            *entity_chunk,
+                            *decision,
+                            tick_count,
+                            is_overloaded,
+                            overload_ticks,
+                            phases_enabled,
+                        )
+                    })
+                    .collect()
+            })
+        };
 
-            if is_overloaded
-                && Self::should_defer_entity_under_overload(
-                    entity.as_ref(),
-                    tick_count,
-                    overload_ticks,
-                )
-            {
-                continue;
+        for (index, result) in par_results.into_iter().enumerate() {
+            dirty_chunks.extend(result.dirty_chunks);
+            if let Some(map) = despawn_batch.as_mut() {
+                for (name, accum) in result.despawn {
+                    merge_batch(map, name, accum);
+                }
             }
-
-            // Vanilla deliberately has no same-tick de-duplication here. A relationship change
-            // may make an entity tick once as a passenger and once from its later root-list slot.
-            let entity_start = tick_batch.as_ref().map(|_| Instant::now());
-            if decision == EntityTickDecision::DabAiSkipped {
-                let _dab_guard = DabAiSkipGuard::enter();
-                self.tick_non_passenger(&entity, entity_chunk, &mut dirty_chunks);
-            } else {
-                self.tick_non_passenger(&entity, entity_chunk, &mut dirty_chunks);
+            if let Some(map) = tick_batch.as_mut() {
+                for (name, accum) in result.ticked {
+                    merge_batch(map, name, accum);
+                }
             }
-            if let (Some(map), Some(start)) = (tick_batch.as_mut(), entity_start) {
-                let type_name: &'static str = &entity.entity_type().key.path;
-                map.entry(type_name).or_default().add(start.elapsed());
+            if result.drives_passengers {
+                // Structural work (ride ticks, ride-chain validation, dirty marks)
+                // stays on the tick thread, in candidate order, exactly as before.
+                let (entity, _, _) = &tick_candidates[index];
+                if !entity.is_removed() && Self::is_valid_passenger_or_stop_riding(entity) {
+                    continue;
+                }
+                self.tick_vehicle_passengers(entity.as_ref(), &mut dirty_chunks);
             }
         }
 
@@ -2563,14 +2664,105 @@ impl WorldEntityManager {
         }
     }
 
+    /// Performs one candidate's server-side work and returns everything the tick
+    /// thread has to fold back in.
+    ///
+    /// This is the parallel unit of the entity tick, so it must not touch manager
+    /// state, allocate through the manager, or take a lock another candidate could
+    /// hold for long. Phase profiling is opt-in per call because the profiler's
+    /// phase gate is thread-local and a pool thread may have run a different
+    /// world's entities before.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the parallel tick unit carries exactly the tick parameters it needs"
+    )]
+    fn tick_one_candidate(
+        entity: &SharedEntity,
+        entity_chunk: Option<ChunkPos>,
+        decision: EntityTickDecision,
+        tick_count: i32,
+        is_overloaded: bool,
+        overload_ticks: u32,
+        phases_enabled: bool,
+    ) -> ParallelEntityResult {
+        let _phase_guard = MobTickPhases::enable(phases_enabled);
+        let mut result = ParallelEntityResult::default();
+
+        if entity.is_removed() {
+            return result;
+        }
+
+        // Only read the clock when the numbers are actually reported; the guarded
+        // path costs two `Instant::now()` per entity.
+        let despawn_start = phases_enabled.then(Instant::now);
+        entity.check_despawn();
+        if let Some(start) = despawn_start {
+            let type_name: &'static str = &entity.entity_type().key.path;
+            record_into(&mut result.despawn, type_name, start.elapsed());
+        }
+        if entity.is_removed() {
+            if let Some(chunk) = entity_chunk {
+                result.dirty_chunks.insert(chunk);
+            }
+            return result;
+        }
+
+        if is_overloaded
+            && Self::should_defer_entity_under_overload(entity.as_ref(), tick_count, overload_ticks)
+        {
+            return result;
+        }
+
+        // Vanilla deliberately has no same-tick de-duplication here. A relationship change
+        // may make an entity tick once as a passenger and once from its later root-list slot.
+        let entity_start = phases_enabled.then(Instant::now);
+        if decision == EntityTickDecision::DabAiSkipped {
+            let _dab_guard = DabAiSkipGuard::enter();
+            Self::tick_entity_body(entity, &mut result.dirty_chunks);
+        } else {
+            Self::tick_entity_body(entity, &mut result.dirty_chunks);
+        }
+        if let Some(chunk) = entity_chunk
+            && entity.vehicle().is_none()
+        {
+            // A root entity drives its own passengers; record that so the tick
+            // thread can run that part sequentially after the parallel phase.
+            result.drives_passengers |= entity.has_passengers();
+            if entity.is_removed() || entity.is_world_change_pending() {
+                dirty_chunks_after_tick(entity, &mut result.dirty_chunks);
+            } else {
+                result.dirty_chunks.insert(chunk);
+            }
+        }
+        if let Some(start) = entity_start {
+            let type_name: &'static str = &entity.entity_type().key.path;
+            record_into(&mut result.ticked, type_name, start.elapsed());
+        }
+        result
+    }
+
+    /// The part of the tick that only needs the entity itself.
+    ///
+    /// `manager_owned` comes from the candidate snapshot rather than a manager
+    /// lookup, because this runs on a pool thread and must not take the state
+    /// lock that the tick thread owns for the rest of the pass.
+    fn tick_entity_body(entity: &SharedEntity, dirty_chunks: &mut FxHashSet<ChunkPos>) {
+        entity.base().begin_tick_snapshot();
+        Arc::clone(entity).tick_entity_only();
+    }
+
+    /// Returns the pool used for the parallel entity phase.
+    fn parallel_pool(&self) -> &ThreadPool {
+        &self.parallel_entity_pool
+    }
+
     fn tick_non_passenger(
         &self,
         entity: &SharedEntity,
         entity_chunk: Option<ChunkPos>,
         dirty_chunks: &mut FxHashSet<ChunkPos>,
     ) {
-        entity.base().begin_tick_snapshot();
-        Arc::clone(entity).tick();
+        Self::tick_entity_body(entity, dirty_chunks);
         if entity_chunk.is_some() {
             if entity.is_removed() || entity.is_world_change_pending() {
                 self.mark_dirty_after_tick(entity, dirty_chunks);
@@ -2601,6 +2793,7 @@ impl WorldEntityManager {
             dirty_chunks.insert(ChunkPos::from_entity_pos(entity.position()));
         }
     }
+
 
     fn can_tick_entity_now(&self, entity_id: i32) -> bool {
         self.tick_context(entity_id).is_some()

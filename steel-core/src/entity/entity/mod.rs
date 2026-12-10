@@ -1038,6 +1038,17 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
         }
     }
 
+    /// Runs this entity's own tick without propagating to its passengers.
+    ///
+    /// [`Self::tick`] is the public entry point and is overridden by entities that
+    /// need custom behaviour. The world manager ticks vehicles and their passengers
+    /// itself ([`crate::entity::tick_vehicle_passengers_if`]), so it uses this to
+    /// avoid a second propagation path when it ticks a whole crowd. Passengers are
+    /// still ticked, just from the manager's own list.
+    fn tick_entity_only(self: Arc<Self>) {
+        Arc::clone(&self).tick();
+    }
+
     /// Called every game tick while this entity is riding another entity.
     fn ride_tick(self: Arc<Self>) {
         Arc::clone(&self).default_ride_tick();
