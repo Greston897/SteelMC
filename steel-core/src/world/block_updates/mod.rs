@@ -673,7 +673,7 @@ impl World {
         let game_time = self.game_time();
         let pending = self
             .navigating_mobs
-            .collect_recompute_requests(pos, game_time);
+            .collect_recompute_requests_indexed(pos, game_time);
         for (entity, request) in pending {
             if let Some(pathfinder) = entity.as_pathfinder_mob() {
                 pathfinder.recompute_path(request);

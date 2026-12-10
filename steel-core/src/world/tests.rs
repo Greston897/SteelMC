@@ -681,6 +681,47 @@ fn navigating_mob_tracker_tracks_only_pathfinder_mobs() {
     assert_eq!(tracker.ids().len(), 0);
 }
 
+/// A block write must only disturb the mobs the index lists near it, and a mob
+/// that walks into another section must be found from there.
+#[test]
+fn navigating_mob_index_tracks_sections() {
+    init_vanilla_registry();
+
+    let tracker = NavigatingMobTracker::new();
+    let far: SharedEntity = Arc::new(PigEntity::new(
+        &vanilla_entities::PIG,
+        1,
+        DVec3::new(400.0, 64.0, 400.0),
+        Weak::new(),
+    ));
+    let near: SharedEntity = Arc::new(PigEntity::new(
+        &vanilla_entities::PIG,
+        2,
+        DVec3::new(8.0, 64.0, 8.0),
+        Weak::new(),
+    ));
+    tracker.track(&far);
+    tracker.track(&near);
+
+    assert_eq!(
+        tracker.section_buckets(),
+        (2, 2),
+        "each mob lands in the section it stands in"
+    );
+
+    // Relocating a mob must not leave it behind in the old bucket.
+    tracker.update_section(2, DVec3::new(400.0, 64.0, 400.0));
+    assert_eq!(
+        tracker.section_buckets(),
+        (1, 2),
+        "the emptied bucket is dropped and no mob is indexed twice"
+    );
+
+    tracker.untrack(1);
+    tracker.untrack(2);
+    assert_eq!(tracker.section_buckets(), (0, 0), "untracking clears buckets");
+}
+
 #[test]
 fn clip_shape_hits_closest_block_face() {
     let Some(hit) = World::clip_shape(

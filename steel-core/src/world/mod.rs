@@ -418,7 +418,7 @@ pub struct World {
     /// Entity tracker for managing which players can see which entities.
     entity_tracker: EntityTracker,
     /// Runtime IDs for pathfinder mobs currently visible to the active world.
-    navigating_mobs: NavigatingMobTracker,
+    navigating_mobs: Arc<NavigatingMobTracker>,
     /// Block changes whose navigating-mob fixup waits for the enclosing blast.
     ///
     /// Populated only while [`Self::deferred_navigating_mob_depth`] is non-zero,
@@ -650,6 +650,9 @@ impl World {
         let profiler_world_tag: Arc<str> = Arc::from(key.to_string());
 
         Ok(Arc::new_cyclic(|weak_self: &Weak<World>| {
+            let navigating_mobs = Arc::new(NavigatingMobTracker::new());
+            let entity_manager = WorldEntityManager::new();
+            entity_manager.attach_navigating_mob_index(Arc::downgrade(&navigating_mobs));
             let chunk_map = Arc::new(ChunkMap::new_with_storage_and_ticket_storage(
                 chunk_runtime,
                 Weak::clone(weak_self),
@@ -705,12 +708,12 @@ impl World {
                 block_events: SyncMutex::new(BlockEventQueue::default()),
                 has_block_events: AtomicBool::new(false),
                 neighbor_updater: CollectingNeighborUpdater::new(max_chained_neighbor_updates),
-                entity_manager: WorldEntityManager::new(),
+                entity_manager,
                 domain_entity_directory: SyncRwLock::new(None),
                 block_entity_tickers: block_entity_ticker::WorldBlockEntityTickers::new(),
                 game_event_listener_count: GameEventListenerCount::shared(),
                 entity_tracker: EntityTracker::new(),
-                navigating_mobs: NavigatingMobTracker::new(),
+                navigating_mobs: Arc::clone(&navigating_mobs),
                 deferred_block_changes: SyncMutex::new(Vec::new()),
                 deferred_navigating_mob_depth: AtomicI32::new(0),
                 set_block_phase_nanos: array::from_fn(|_| AtomicU64::new(0)),

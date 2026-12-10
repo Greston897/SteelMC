@@ -12,7 +12,7 @@ use std::{
     iter::FusedIterator,
     mem, slice,
     sync::{
-        Arc, OnceLock,
+        Arc, OnceLock, Weak,
         atomic::{AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
@@ -33,8 +33,8 @@ use self::entries::{EntityEntries, EntitySlot};
 use self::spatial_query::EntityQueryEntries;
 use super::ticking::VehicleChain;
 use super::{
-    Entity, EntitySpawnReason, NullEntityCallback, RemovalReason, SharedEntity,
-    tick_vehicle_passengers_if,
+    Entity, EntitySpawnReason, NavigatingMobTracker, NullEntityCallback, RemovalReason,
+    SharedEntity, tick_vehicle_passengers_if,
 };
 use crate::entity::mob_tick_profiler::{
     MobTickPhaseSample, MobTickPhases, flush_mob_tick_phases, flush_sample, take_phases,
@@ -947,6 +947,9 @@ pub struct WorldEntityManager {
     /// same queue instead of waiting, so work moves between threads without any
     /// hand-off bookkeeping.
     parallel_entity_pool: Arc<ThreadPool>,
+    /// Tracking table of pathing mobs, told about section changes so a block write
+    /// can find the mobs near it instead of scanning every mob in the world.
+    navigating_mob_index: SyncRwLock<Option<Weak<NavigatingMobTracker>>>,
 }
 
 impl fmt::Debug for WorldEntityManager {
@@ -974,6 +977,7 @@ impl WorldEntityManager {
             hard_collision_cell_count: AtomicUsize::new(0),
             ticking_entity_count: AtomicUsize::new(0),
             parallel_entity_pool: shared_entity_tick_pool(),
+            navigating_mob_index: SyncRwLock::new(None),
         }
     }
 
@@ -1591,6 +1595,17 @@ impl WorldEntityManager {
             self.sync_ticking_entity_count(&state);
         }
 
+        let position = state
+            .live_by_id
+            .get(entity_id)
+            .map(|entry| entry.entity.position());
+        drop(state);
+        if section_changed
+            && let Some(position) = position
+        {
+            self.update_navigating_mob_section(entity_id, position);
+        }
+
         Ok(EntityMoveUpdate {
             entity_id,
             old_section,
@@ -1602,6 +1617,27 @@ impl WorldEntityManager {
             old_ticking,
             new_ticking,
         })
+    }
+
+    /// Points the manager at the world's navigating-mob tracker.
+    ///
+    /// Set once when the world is built; the movement path reads it under a read
+    /// lock so the hot per-tick case stays a shared lock and no write.
+    pub fn attach_navigating_mob_index(&self, tracker: Weak<NavigatingMobTracker>) {
+        *self.navigating_mob_index.write() = Some(tracker);
+    }
+
+    /// Tells the navigating-mob tracker that a pathing mob changed chunk section.
+    fn update_navigating_mob_section(&self, entity_id: i32, position: DVec3) {
+        let Some(tracker) = self
+            .navigating_mob_index
+            .read()
+            .as_ref()
+            .and_then(Weak::upgrade)
+        else {
+            return;
+        };
+        tracker.update_section(entity_id, position);
     }
 
     /// Commits a live entity bounding-box change to the spatial query index.
