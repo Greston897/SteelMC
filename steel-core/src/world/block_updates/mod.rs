@@ -309,7 +309,8 @@ impl World {
             // Only atomics here; `flush_set_block_phases` publishes them once per tick.
             self.block_set_profile_nanos
                 .fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
-            self.block_set_profile_writes.fetch_add(1, Ordering::Relaxed);
+            self.block_set_profile_writes
+                .fetch_add(1, Ordering::Relaxed);
         }
         true
     }
