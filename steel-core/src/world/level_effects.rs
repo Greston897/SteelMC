@@ -466,7 +466,7 @@ impl World {
         let loot_table = if let Some(loot_table) = block.config.loot_table {
             loot_table
         } else {
-            let Some(loot_table) = vanilla_block_loot_table(&block.key.path) else {
+            let Some(loot_table) = Self::vanilla_block_loot_table(&block.key.path) else {
                 return Vec::new();
             };
             loot_table
