@@ -5,7 +5,7 @@ use std::{
     path::Path,
     sync::{
         Arc, LazyLock, Weak,
-        atomic::{AtomicBool, AtomicI8, AtomicI32, Ordering},
+        atomic::{AtomicBool, AtomicI8, AtomicI32, AtomicU64, Ordering},
     },
     time::Duration,
 };
