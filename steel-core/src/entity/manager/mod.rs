@@ -36,7 +36,9 @@ use super::{
     Entity, EntitySpawnReason, NullEntityCallback, RemovalReason, SharedEntity,
     tick_vehicle_passengers_if,
 };
-use crate::entity::mob_tick_profiler::{MobTickPhases, flush_mob_tick_phases};
+use crate::entity::mob_tick_profiler::{
+    MobTickPhaseSample, MobTickPhases, flush_mob_tick_phases, flush_sample,
+};
 use crate::server::mspt_profiler::{BatchAccum, MsptCategory, MsptProfiler};
 use crate::world::activation::{DabAiSkipGuard, EntityTickDecision, WorldActivationSnapshot};
 
@@ -94,6 +96,12 @@ struct ParallelEntityResult {
     dirty_chunks: FxHashSet<ChunkPos>,
     despawn: Vec<(&'static str, BatchAccum)>,
     ticked: Vec<(&'static str, BatchAccum)>,
+    /// Phase and goal timings recorded on the thread that ticked this candidate.
+    ///
+    /// The profiler's phase batches are thread-local, so a pool worker collects its
+    /// own sample and the tick thread folds it in: no worker ever takes the
+    /// profiler lock.
+    phases: MobTickPhaseSample,
 }
 
 /// Returns the process-wide pool used for the parallel entity phase.
@@ -2430,6 +2438,11 @@ impl WorldEntityManager {
                     merge_batch(map, name, accum);
                 }
             }
+            if let Some((profiler, world_tag)) = profiler
+                && !result.phases.is_empty()
+            {
+                flush_sample(profiler, world_tag, &result.phases);
+            }
         }
 
         if let Some((prof, world_tag)) = profiler {
@@ -2794,6 +2807,9 @@ impl WorldEntityManager {
         if let Some(start) = entity_start {
             let type_name: &'static str = &entity.entity_type().key.path;
             record_into(&mut result.ticked, type_name, start.elapsed());
+        }
+        if state.phases_enabled {
+            result.phases = crate::entity::mob_tick_profiler::take_phases();
         }
         result
     }
