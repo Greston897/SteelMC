@@ -1,4 +1,7 @@
 use std::ptr;
+use std::sync::LazyLock;
+
+use rustc_hash::FxHashMap;
 
 use super::{
     Arc, BLOCK_BEHAVIORS, BlockLootContext, BlockPos, BlockStateExt, BlockStateId, CLevelEvent,
@@ -17,6 +20,7 @@ use steel_protocol::packets::game::CDebugChunkValue;
 use steel_protocol::packets::game::CDebugEntityValue;
 use steel_protocol::packets::game::CDebugEvent;
 use steel_protocol::packets::game::DebugSubscriptionUpdate;
+use steel_registry::loot_table::LootTableRef;
 use steel_registry::sound_event::SoundEventHolder;
 use steel_registry::vanilla_particle_types::{BUBBLE, SPLASH};
 
@@ -434,6 +438,26 @@ impl World {
             .unwrap_or_else(|| Self::default_block_drops(state, context))
     }
 
+    /// Returns the vanilla `blocks/<path>` loot table for a block path.
+    ///
+    /// A blast rolls one table per destroyed block, and a creeper or a water wave
+    /// adds hundreds of rolls per tick. Building `Identifier::vanilla` there
+    /// allocated a `String` and then hashed it for the registry lookup, so the
+    /// resolved table is remembered per block path; block paths are static registry
+    /// strings, so the map never changes once warm.
+    fn vanilla_block_loot_table(path: &'static str) -> Option<LootTableRef> {
+        static CACHE: LazyLock<FxHashMap<&'static str, Option<LootTableRef>>> =
+            LazyLock::new(|| {
+                let mut cache = FxHashMap::default();
+                for (_, block) in REGISTRY.blocks.iter() {
+                    let key = steel_utils::Identifier::vanilla(format!("blocks/{}", block.key.path));
+                    cache.insert(block.key.path.as_ref(), REGISTRY.loot_tables.by_key(&key));
+                }
+                cache
+            });
+        CACHE.get(path).copied().flatten()
+    }
+
     pub(super) fn default_block_drops(
         state: BlockStateId,
         context: &BlockLootContext<'_>,
@@ -442,8 +466,7 @@ impl World {
         let loot_table = if let Some(loot_table) = block.config.loot_table {
             loot_table
         } else {
-            let loot_key = steel_utils::Identifier::vanilla(format!("blocks/{}", block.key.path));
-            let Some(loot_table) = REGISTRY.loot_tables.by_key(&loot_key) else {
+            let Some(loot_table) = vanilla_block_loot_table(&block.key.path) else {
                 return Vec::new();
             };
             loot_table
