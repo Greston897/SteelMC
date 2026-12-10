@@ -287,63 +287,6 @@ impl NavigatingMobTracker {
         self.count.store(mobs.len(), Ordering::Release);
         requests
     }
-
-    /// Collects recompute requests for a whole batch of changed blocks in one
-    /// pass over the navigating mobs.
-    ///
-    /// The per-position variant has to visit every mob near each changed block,
-    /// so a radius-four explosion (thousands of blocks) walks those buckets
-    /// thousands of times. A blast invalidates the path of a mob as soon as *one*
-    /// of its blocks is on the path, which is exactly what one pass with all
-    /// changed positions computes, so blasts use this variant instead.
-    pub(super) fn collect_recompute_requests_for_blocks(
-        &self,
-        blocks: &[BlockPos],
-        game_time: i64,
-    ) -> SmallVec<[(SharedEntity, NavigationRecomputeRequest); 4]> {
-        let mut requests = SmallVec::new();
-        if blocks.is_empty() || self.is_empty() {
-            return requests;
-        }
-        let mut mobs = self.mobs.lock();
-        mobs.retain(|_, (weak, recompute_eligible)| {
-            if weak.strong_count() == 0 {
-                return false;
-            }
-            if !recompute_eligible.load(Ordering::Acquire) {
-                return true;
-            }
-            let Some(entity) = weak.upgrade() else {
-                return false;
-            };
-            if entity.is_removed() {
-                return false;
-            }
-            let Some(pathfinder) = entity.as_pathfinder_mob() else {
-                return false;
-            };
-            let request = {
-                let mut navigation = pathfinder.mob_base().navigation().lock();
-                if navigation.is_done() {
-                    None
-                } else if blocks
-                    .iter()
-                    .copied()
-                    .any(|pos| navigation.should_recompute_path(pos, pathfinder.position()))
-                {
-                    navigation.request_recompute_path(game_time, pathfinder.can_update_path())
-                } else {
-                    None
-                }
-            };
-            if let Some(request) = request {
-                requests.push((entity, request));
-            }
-            true
-        });
-        self.count.store(mobs.len(), Ordering::Release);
-        requests
-    }
 }
 
 pub(super) fn nearest_player_distance_in_range(
