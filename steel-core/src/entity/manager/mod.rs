@@ -48,6 +48,9 @@ use crate::world::activation::{DabAiSkipGuard, EntityTickDecision, WorldActivati
 /// collecting their results, so small worlds keep the straightforward loop.
 const PARALLEL_ENTITY_MIN_COUNT: usize = 24;
 
+/// Upper bound on the vehicle chain walk used to anchor a tick group.
+const MAX_VEHICLE_CHAIN_DEPTH: usize = 8;
+
 /// Size of the cell that decides which entities tick together, in blocks.
 ///
 /// Must stay at or above the largest distance at which one entity's tick can
@@ -65,16 +68,41 @@ type EntityTickGroup = (i32, i32, i32);
 
 /// Returns the tick group an entity belongs to, or `None` when the entity must be
 /// ticked on the tick thread.
+///
+/// The group comes from the *root* of the entity's vehicle chain, not from the
+/// entity itself. A passenger's relationship can change while the tick runs, and a
+/// passenger that stops riding gets re-added to the tick list at its current
+/// position -- which is close to its old vehicle, so anchoring both on the root
+/// keeps them in one group instead of racing across two.
 fn entity_tick_group(entity: &dyn Entity) -> Option<EntityTickGroup> {
     if entity.entity_type() == &vanilla_entities::PLAYER {
         return None;
     }
-    let position = entity.position();
+    let anchor = entity_tick_group_anchor(entity)?;
+    let position = anchor.position();
     Some((
         fast_floor(position.x / ENTITY_TICK_GROUP_SIZE),
         fast_floor(position.y / ENTITY_TICK_GROUP_SIZE),
         fast_floor(position.z / ENTITY_TICK_GROUP_SIZE),
     ))
+}
+
+/// Walks up the vehicle chain to the entity the group is keyed on.
+fn entity_tick_group_anchor(entity: &dyn Entity) -> Option<SharedEntity> {
+    let mut current = entity.vehicle()?;
+    let mut depth = 0;
+    // Vanilla bounds a ride chain to a handful of levels; the bound here only
+    // guards against a malformed chain, which the tick would reject anyway.
+    while depth < MAX_VEHICLE_CHAIN_DEPTH {
+        match current.vehicle() {
+            Some(next) => {
+                current = next;
+                depth += 1;
+            }
+            None => break,
+        }
+    }
+    Some(current)
 }
 
 /// Everything the per-candidate tick unit needs from the tick.
