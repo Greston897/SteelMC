@@ -2379,7 +2379,7 @@ impl WorldEntityManager {
         // run in parallel.
         //
         // This is why the unit is a cell and not a single entity: ticking two item
-        // stacks that are about to merge on two threads nullifies the merge, which
+        // stacks that are about to merge on two threads defeats the merge, which
         // duplicates the drop.
         let mut results: Vec<ParallelEntityResult> =
             if tick_candidates.len() >= PARALLEL_ENTITY_MIN_COUNT {
@@ -2425,7 +2425,7 @@ impl WorldEntityManager {
             };
         // Fold the per-candidate output back: dirty chunks, then profile batches.
         // Both are small vectors per candidate and this is a plain iteration, so it
-        // stays far cheaper than the tick it summarises.
+        // stays far cheaper than the tick it summarizes.
         for result in &mut results {
             dirty_chunks.extend(mem::take(&mut result.dirty_chunks));
             for (name, accum) in result.despawn.drain(..) {
