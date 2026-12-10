@@ -18,7 +18,7 @@ use steel_utils::{BlockPos, BlockStateId, DowncastType, DowncastTypeKey};
 
 /// Function type for shape lookups. Takes a state offset and returns the shape.
 pub type ShapeFn = fn(u16) -> shapes::VoxelShape;
-/// Function type for light-property lookups. Takes a state offset and returns extracted vanilla properties.
+/// Function type for light-property lookups: state offset to extracted vanilla properties.
 pub type LightPropertiesFn = fn(u16) -> BlockLightProperties;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,9 +173,27 @@ impl BlockStateTickingMetadata {
     const RANDOMLY_TICKING_FLUID: u8 = 1 << 2;
     const IS_AIR: u8 = 1 << 3;
     const HAS_FLUID: u8 = 1 << 4;
+    /// Set when the block exposes a `waterlogged` property.
+    ///
+    /// Asking that through `try_get_property` walks the block's property list and
+    /// compares property names by string on every call, which the fluid spread runs
+    /// for every candidate neighbour. The answer only depends on the block, so it
+    /// is baked into the per-state metadata once at registration.
+    const WATERLOGGABLE: u8 = 1 << 5;
 
     #[must_use]
     pub const fn new(fluid_state: FluidState, randomly_ticking_block: bool, is_air: bool) -> Self {
+        Self::with_waterloggable(fluid_state, randomly_ticking_block, is_air, false)
+    }
+
+    /// [`Self::new`] plus the block-level `waterlogged` property flag.
+    #[must_use]
+    pub const fn with_waterloggable(
+        fluid_state: FluidState,
+        randomly_ticking_block: bool,
+        is_air: bool,
+        waterloggable: bool,
+    ) -> Self {
         let mut flags = 0;
         if fluid_state.falling {
             flags |= Self::FALLING;
@@ -191,6 +209,9 @@ impl BlockStateTickingMetadata {
         }
         if !fluid_state.is_empty() {
             flags |= Self::HAS_FLUID;
+        }
+        if waterloggable {
+            flags |= Self::WATERLOGGABLE;
         }
         Self {
             fluid: fluid_state.fluid_id,
@@ -223,7 +244,16 @@ impl BlockStateTickingMetadata {
     pub const fn has_fluid(self) -> bool {
         self.flags & Self::HAS_FLUID != 0
     }
+
+    /// Returns whether the block this state belongs to has a `waterlogged` property.
+    #[must_use]
+    pub const fn is_waterloggable(self) -> bool {
+        self.flags & Self::WATERLOGGABLE != 0
+    }
 }
+
+/// Name of the waterlogging property (`BlockStateProperties.WATERLOGGED`).
+const WATERLOGGED_PROPERTY_NAME: &str = "waterlogged";
 
 pub struct Block {
     pub key: Identifier,
@@ -418,11 +448,22 @@ impl Block {
 
     #[must_use]
     pub fn get_ticking_metadata(&self, offset: u16) -> BlockStateTickingMetadata {
-        BlockStateTickingMetadata::new(
+        BlockStateTickingMetadata::with_waterloggable(
             self.fluid_state.value(offset),
             self.randomly_ticking.value(offset),
             self.config.is_air,
+            self.has_waterlogged_property(),
         )
+    }
+
+    /// Whether this block exposes a `waterlogged` property.
+    ///
+    /// Depends only on the block, so the per-state metadata bakes the answer in and
+    /// the fluid spread can read a flag instead of searching the property list.
+    fn has_waterlogged_property(&self) -> bool {
+        self.properties
+            .iter()
+            .any(|property| property.get_name() == WATERLOGGED_PROPERTY_NAME)
     }
 
     /// Returns the vanilla block-state positional offset for this block.

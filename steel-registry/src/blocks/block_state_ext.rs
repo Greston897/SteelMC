@@ -19,6 +19,11 @@ pub trait BlockStateExt {
     fn get_ticking_metadata(&self) -> BlockStateTickingMetadata;
     /// Mirrors Vanilla's cached `BlockState.getFluidState()`.
     fn get_fluid_state(&self) -> FluidState;
+    /// Returns whether the underlying block has a `waterlogged` property.
+    ///
+    /// One cached flag read, unlike `try_get_value(WATERLOGGED)`, which walks the
+    /// block's property list for every call. Use this to gate the value read.
+    fn is_waterloggable(&self) -> bool;
     /// Returns whether the cached fluid state is non-empty.
     fn has_fluid(&self) -> bool;
     /// Mirrors Vanilla's cached `BlockState.isRandomlyTicking()` for the block callback.
@@ -113,6 +118,10 @@ impl BlockStateExt for BlockStateId {
 
     fn get_fluid_state(&self) -> FluidState {
         self.get_ticking_metadata().fluid_state()
+    }
+
+    fn is_waterloggable(&self) -> bool {
+        self.get_ticking_metadata().is_waterloggable()
     }
 
     fn has_fluid(&self) -> bool {

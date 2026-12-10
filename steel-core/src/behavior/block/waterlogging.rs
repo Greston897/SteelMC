@@ -7,8 +7,9 @@ use super::{
 
 #[must_use]
 pub(crate) fn drained_waterlogged_state(state: BlockStateId) -> Option<BlockStateId> {
-    (state.try_get_value(&BlockStateProperties::WATERLOGGED) == Some(true))
-        .then(|| state.set_value(&BlockStateProperties::WATERLOGGED, false))
+    (state.is_waterloggable()
+        && state.try_get_value(&BlockStateProperties::WATERLOGGED) == Some(true))
+    .then(|| state.set_value(&BlockStateProperties::WATERLOGGED, false))
 }
 
 pub(crate) fn pickup_waterlogged_block<B: BlockBehavior + ?Sized>(
@@ -93,7 +94,10 @@ pub(crate) fn place_simple_waterlogged_liquid(
 }
 
 pub(crate) fn simple_waterlogged_is_liquid_container(state: BlockStateId) -> bool {
-    state
-        .try_get_value(&BlockStateProperties::WATERLOGGED)
-        .is_some()
+    // Gated on the cached block flag first: most states have no `waterlogged`
+    // property, and this runs for every fluid-spread neighbour.
+    state.is_waterloggable()
+        && state
+            .try_get_value(&BlockStateProperties::WATERLOGGED)
+            .is_some()
 }
