@@ -12,6 +12,15 @@ pub(in crate::world) use neighbor_updater::{CollectingNeighborUpdater, ShapeUpda
 
 static LARGE_BLOCK_REGION_WARNING_EMITTED: AtomicBool = AtomicBool::new(false);
 
+/// While block writes are clock-hot, only every `SET_BLOCK_SAMPLE_STRIDE`-th write
+/// takes the four phase timings.
+///
+/// `Instant::now()` costs tens of nanoseconds, and a write splits into four phases,
+/// so timing every write in a blast measurably slows the tick it is measuring. One
+/// write in sixteen gives a mean that is accurate enough to choose the next target
+/// while costing a few percent of the clock reads.
+const SET_BLOCK_SAMPLE_STRIDE: u64 = 16;
+
 /// Phases of one finished block write, recorded only while the profiler runs.
 #[derive(Clone, Copy)]
 enum SetBlockPhase {
@@ -290,7 +299,8 @@ impl World {
         }
 
         // One relaxed load: resolving the profiler would clone an `Arc` per write.
-        let write_start = self.is_profiling().then(Instant::now);
+        let weight = self.set_block_sample_weight();
+        let write_start = weight.map(|_| Instant::now());
 
         let chunk_pos = Self::chunk_pos_for_block(pos);
         let Some(old_state) = self
@@ -303,14 +313,21 @@ impl World {
             return false;
         };
 
-        self.finish_block_set(pos, old_state, block_state, flags, update_limit);
+        self.finish_block_set(
+            pos,
+            old_state,
+            block_state,
+            flags,
+            update_limit,
+            weight.unwrap_or(1),
+        );
 
-        if let Some(start) = write_start {
+        if let (Some(start), Some(weight)) = (write_start, weight) {
             // Only atomics here; `flush_set_block_phases` publishes them once per tick.
             self.block_set_profile_nanos
                 .fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
             self.block_set_profile_writes
-                .fetch_add(1, Ordering::Relaxed);
+                .fetch_add(weight, Ordering::Relaxed);
         }
         true
     }
@@ -363,7 +380,7 @@ impl World {
 
         match result {
             FullChunkBlockSetResult::Changed(old_state) => {
-                self.finish_block_set(pos, old_state, new_state, flags, update_limit);
+                self.finish_block_set(pos, old_state, new_state, flags, update_limit, 0);
                 ConditionalBlockSetResult::Changed
             }
             FullChunkBlockSetResult::Unchanged => ConditionalBlockSetResult::Unchanged,
@@ -414,31 +431,26 @@ impl World {
     /// call per phase per write would cost more than the phases it measures. The
     /// elapsed nanos are summed into a pair of relaxed atomics instead, and
     /// [`Self::flush_set_block_phases`] reports them once per window.
-    fn record_set_block_span(&self, start: Option<Instant>, phase: SetBlockPhase) {
+    fn record_set_block_span(&self, start: Option<Instant>, phase: SetBlockPhase, weight: u64) {
         let Some(start) = start else {
             return;
         };
         let nanos = start.elapsed().as_nanos() as u64;
-        let (total, count) = match phase {
-            SetBlockPhase::ChunkNotify => (
-                &self.set_block_phase_nanos[0],
-                &self.set_block_phase_counts[0],
-            ),
-            SetBlockPhase::MobFixup => (
-                &self.set_block_phase_nanos[1],
-                &self.set_block_phase_counts[1],
-            ),
-            SetBlockPhase::Neighbors => (
-                &self.set_block_phase_nanos[2],
-                &self.set_block_phase_counts[2],
-            ),
-            SetBlockPhase::Shapes => (
-                &self.set_block_phase_nanos[3],
-                &self.set_block_phase_counts[3],
-            ),
-        };
-        total.fetch_add(nanos, Ordering::Relaxed);
-        count.fetch_add(1, Ordering::Relaxed);
+        let index = phase.index();
+        self.set_block_phase_nanos[index].fetch_add(nanos, Ordering::Relaxed);
+        self.set_block_phase_counts[index].fetch_add(weight, Ordering::Relaxed);
+    }
+
+    /// Whether block writes happened recently enough that timing each one costs real
+    /// tick time.
+    ///
+    /// The current tick is written by every write, so a tick with a burst marks itself
+    /// and the next tick sees a difference of one or less. An idle world never times
+    /// anything; a busy one times a small sample.
+    fn set_block_clock_hot(&self) -> bool {
+        self.game_time()
+            .wrapping_sub(self.set_block_activity.load(Ordering::Relaxed))
+            <= 1
     }
 
     /// Publishes the accumulated block-write phase costs and starts a new window.
@@ -481,6 +493,31 @@ impl World {
         }
     }
 
+    /// Decides whether this write takes the phase timings, and what it represents.
+    ///
+    /// `Instant::now()` costs tens of nanoseconds and a write splits into four
+    /// phases, so timing every write measurably slows the tick it measures. While
+    /// writes are clock-hot only one in [`SET_BLOCK_SAMPLE_STRIDE`] is timed and it
+    /// counts for the whole stride; outside a burst every write is timed exactly.
+    /// Returns `None` when this write is not measured.
+    fn set_block_sample_weight(&self) -> Option<u64> {
+        if !self.is_profiling() {
+            return None;
+        }
+        self.set_block_activity
+            .store(self.game_time(), Ordering::Relaxed);
+        if !self.set_block_clock_hot() {
+            return Some(1);
+        }
+        let sample = self
+            .set_block_sample_counter
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        sample
+            .is_multiple_of(SET_BLOCK_SAMPLE_STRIDE)
+            .then_some(SET_BLOCK_SAMPLE_STRIDE)
+    }
+
     pub(super) fn finish_block_set(
         self: &Arc<Self>,
         pos: BlockPos,
@@ -488,8 +525,9 @@ impl World {
         block_state: BlockStateId,
         flags: UpdateFlags,
         update_limit: i32,
+        weight: u64,
     ) {
-        let profiling = self.is_profiling();
+        let profiling = weight > 0 && self.is_profiling();
         let new_state = self.get_block_state(pos);
         if new_state != block_state {
             return;
@@ -504,7 +542,7 @@ impl World {
             self.chunk_map.block_changed(pos);
         }
 
-        self.record_set_block_span(chunk_start, SetBlockPhase::ChunkNotify);
+        self.record_set_block_span(chunk_start, SetBlockPhase::ChunkNotify, weight);
         let fixup_start = profiling.then(Instant::now);
         if client_visible {
             // Queue the fixup only when a blast is running *and* some mob is
@@ -523,7 +561,7 @@ impl World {
             }
         }
 
-        self.record_set_block_span(fixup_start, SetBlockPhase::MobFixup);
+        self.record_set_block_span(fixup_start, SetBlockPhase::MobFixup, weight);
         let neighbor_start = profiling.then(Instant::now);
         let block_behaviors = &*BLOCK_BEHAVIORS;
         if flags.contains(UpdateFlags::UPDATE_NEIGHBORS) {
@@ -538,7 +576,7 @@ impl World {
             }
         }
 
-        self.record_set_block_span(neighbor_start, SetBlockPhase::Neighbors);
+        self.record_set_block_span(neighbor_start, SetBlockPhase::Neighbors, weight);
         let shape_start = profiling.then(Instant::now);
         if !flags.contains(UpdateFlags::UPDATE_KNOWN_SHAPE) && update_limit > 0 {
             let neighbor_flags =
@@ -570,7 +608,7 @@ impl World {
             }
         }
 
-        self.record_set_block_span(shape_start, SetBlockPhase::Shapes);
+        self.record_set_block_span(shape_start, SetBlockPhase::Shapes, weight);
         // `on_block_state_change` repeats the same state -> POI type comparison
         // itself, so the cheap check below stands in for it and keeps the storage
         // lock off the path of the thousands of writes in a blast or water wave.

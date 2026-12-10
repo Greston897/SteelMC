@@ -5,7 +5,7 @@ use std::{
     path::Path,
     sync::{
         Arc, LazyLock, Weak,
-        atomic::{AtomicBool, AtomicI8, AtomicI32, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicI8, AtomicI32, AtomicI64, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -439,6 +439,11 @@ pub struct World {
     block_set_profile_nanos: AtomicU64,
     /// Number of writes accumulated in `block_set_profile_nanos`.
     block_set_profile_writes: AtomicU64,
+    /// Tick of the most recent profiled block write, used to tell a write burst
+    /// (where per-write timing would be measurable) from a quiet world.
+    set_block_activity: AtomicI64,
+    /// Rotating counter that selects which writes of a burst take the timings.
+    set_block_sample_counter: AtomicU64,
     /// World-shared path-type cache (vanilla `ServerLevel.pathTypesByPosCache`) and reusable
     /// walk node evaluator scratch buffers shared across mob pathfinding calls.
     pathfinding_scratch: WorldPathfindingScratch,
@@ -712,6 +717,8 @@ impl World {
                 set_block_phase_counts: array::from_fn(|_| AtomicU64::new(0)),
                 block_set_profile_nanos: AtomicU64::new(0),
                 block_set_profile_writes: AtomicU64::new(0),
+                set_block_activity: AtomicI64::new(i64::MIN / 2),
+                set_block_sample_counter: AtomicU64::new(0),
                 pathfinding_scratch: WorldPathfindingScratch::new(),
                 has_path_type_cache_entries: AtomicBool::new(false),
                 weather: SyncMutex::new(weather),
