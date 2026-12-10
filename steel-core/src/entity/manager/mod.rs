@@ -2348,8 +2348,25 @@ impl WorldEntityManager {
         let phases_enabled = profiler.is_some();
         let par_results: Vec<ParallelEntityResult> =
             if tick_candidates.len() < PARALLEL_ENTITY_MIN_COUNT {
+            tick_candidates
+                .iter()
+                .map(|(entity, entity_chunk, decision)| {
+                    Self::tick_one_candidate(
+                        entity,
+                        *entity_chunk,
+                        *decision,
+                        tick_count,
+                        is_overloaded,
+                        overload_ticks,
+                        phases_enabled,
+                    )
+                })
+                .collect()
+        } else {
+            self.parallel_pool().install(|| {
+                use rayon::prelude::*;
                 tick_candidates
-                    .iter()
+                    .par_iter()
                     .map(|(entity, entity_chunk, decision)| {
                         Self::tick_one_candidate(
                             entity,
@@ -2362,25 +2379,8 @@ impl WorldEntityManager {
                         )
                     })
                     .collect()
-            } else {
-                self.parallel_pool().install(|| {
-                    use rayon::prelude::*;
-                    tick_candidates
-                        .par_iter()
-                        .map(|(entity, entity_chunk, decision)| {
-                            Self::tick_one_candidate(
-                                entity,
-                                *entity_chunk,
-                                *decision,
-                                tick_count,
-                                is_overloaded,
-                                overload_ticks,
-                                phases_enabled,
-                            )
-                        })
-                        .collect()
-                })
-            };
+            })
+        };
 
         for (index, result) in par_results.into_iter().enumerate() {
             dirty_chunks.extend(result.dirty_chunks);
@@ -2769,6 +2769,7 @@ impl WorldEntityManager {
             dirty_chunks.insert(ChunkPos::from_entity_pos(entity.position()));
         }
     }
+
 
     fn can_tick_entity_now(&self, entity_id: i32) -> bool {
         self.tick_context(entity_id).is_some()
