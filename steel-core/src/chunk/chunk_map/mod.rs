@@ -260,6 +260,13 @@ pub struct ChunkMap {
     pub chunks_to_broadcast: SyncMutex<Vec<Arc<ChunkHolder>>>,
     /// Lock-free mirror indicating whether `chunks_to_broadcast` may be non-empty.
     has_chunks_to_broadcast: AtomicBool,
+    /// List taken out of `chunks_to_broadcast` by the previous broadcast pass.
+    ///
+    /// A block-light or flowing-water burst queues hundreds of holders per tick,
+    /// so a fresh `Vec` (and its growth) was allocated on the tick thread every
+    /// tick. The drained list is kept here and reused, with the swap done under
+    /// the queue lock so no two passes ever share one buffer.
+    broadcast_scratch: SyncMutex<Vec<Arc<ChunkHolder>>>,
     /// Coalesced light changes and drained-but-not-yet-applied light work.
     light_updates: SyncMutex<LightUpdateState>,
     /// Lock-free mirror indicating whether queued light updates are pending.
@@ -428,6 +435,7 @@ impl ChunkMap {
             storage,
             chunks_to_broadcast: SyncMutex::new(Vec::new()),
             has_chunks_to_broadcast: AtomicBool::new(false),
+            broadcast_scratch: SyncMutex::new(Vec::new()),
             light_updates: SyncMutex::new(LightUpdateState::default()),
             has_pending_light_updates: AtomicBool::new(false),
             light_updates_progress_notify: Notify::new(),
@@ -780,15 +788,27 @@ impl ChunkMap {
             return;
         }
 
-        let holders = {
+        let mut holders = {
             let mut guard = self.chunks_to_broadcast.lock();
             self.has_chunks_to_broadcast.store(false, Ordering::Release);
             if guard.is_empty() {
                 return;
             }
-            mem::take(&mut *guard)
+            // Hand the queue the buffer the previous pass returned: a light or
+            // flowing-water burst queues hundreds of holders per tick, and the
+            // queue no longer re-grows from zero every time.
+            let mut scratch = self.broadcast_scratch.lock();
+            mem::replace(&mut *guard, mem::take(&mut *scratch))
         };
 
+        self.broadcast_taken_holders(&holders);
+
+        holders.clear();
+        *self.broadcast_scratch.lock() = holders;
+    }
+
+    /// Encodes and sends the changes of the holders drained by the broadcast pass.
+    fn broadcast_taken_holders(&self, holders: &[Arc<ChunkHolder>]) {
         let world = self.world_gen_context.world();
         let player_lookup = TickPlayerLookup::from_players(&world.players);
         if player_lookup.is_empty() {
