@@ -44,9 +44,22 @@ use crate::world::activation::{DabAiSkipGuard, EntityTickDecision, WorldActivati
 
 /// Below this many candidates the pool hop costs more than the tick.
 ///
-/// Fork/join on a handful of entities is dominated by waking workers and
-/// collecting their results, so small worlds keep the straightforward loop.
-const PARALLEL_ENTITY_MIN_COUNT: usize = 24;
+/// Fork/join on a handful of entities is dominated by waking workers, gathering
+/// keys and collecting results, so small worlds keep the straightforward loop.
+/// Measured on the profiling runner: a 180-mob crowd at 24 candidates was slower
+/// than sequential, and the crossover sits well above that.
+const PARALLEL_ENTITY_MIN_COUNT: usize = 96;
+
+/// The entity phase only runs in parallel when the pool has at least this many
+/// threads.
+///
+/// Parallelising a tick whose total cost is a couple of milliseconds needs spare
+/// cores; on a container with two or four the workers contend with the tick
+/// thread, with chunk generation, and with packet encoding, and the measured
+/// result is slower than the sequential loop (a 180-mob crowd went from 2.50 to
+/// 3.17 ms on the two-core profiling runner). The phase therefore stays
+/// sequential unless the machine can actually run it in parallel.
+const PARALLEL_ENTITY_MIN_THREADS: usize = 4;
 
 /// Upper bound on the vehicle chain walk used to anchor a tick group.
 const MAX_VEHICLE_CHAIN_DEPTH: usize = 8;
@@ -2415,8 +2428,10 @@ impl WorldEntityManager {
         // This is why the unit is a cell and not a single entity: ticking two item
         // stacks that are about to merge on two threads defeats the merge, which
         // duplicates the drop.
+        let parallel = tick_candidates.len() >= PARALLEL_ENTITY_MIN_COUNT
+            && self.parallel_entity_pool.current_num_threads() >= PARALLEL_ENTITY_MIN_THREADS;
         let mut results: Vec<ParallelEntityResult> =
-            if tick_candidates.len() >= PARALLEL_ENTITY_MIN_COUNT {
+            if parallel {
                 // Sort once by group key: entities of one group become a contiguous
                 // run, so no per-group Vec is allocated and iteration stays cache
                 // friendly. Ties keep list order through the index.
