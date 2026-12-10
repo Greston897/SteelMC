@@ -1,6 +1,6 @@
 //! Block callbacks, drops, and fire creation for server explosions.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use steel_registry::blocks::block_state_ext::BlockStateExt as _;
@@ -14,6 +14,7 @@ use crate::behavior::BLOCK_BEHAVIORS;
 use crate::behavior::blocks::FireBlock;
 use crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache;
 use crate::entity::entities::ItemEntity;
+use crate::server::mspt_profiler::MsptCategory;
 
 use super::ServerExplosion;
 
@@ -26,7 +27,7 @@ impl ServerExplosion<'_> {
         random.shuffle(affected);
         let mut stacks = StackMerger::new();
         let mut full_chunks = LocalFullChunkHolderCache::new();
-        let mut hit_time = std::time::Duration::ZERO;
+        let mut hit_time = Duration::ZERO;
         let mut hit_calls = 0u64;
 
         for &pos in affected.iter() {
@@ -56,7 +57,7 @@ impl ServerExplosion<'_> {
         if let Some(prof) = profiler.as_deref() {
             if hit_calls > 0 {
                 prof.record_world_span(
-                    crate::server::mspt_profiler::MsptCategory::World,
+                    MsptCategory::World,
                     self.world.profiler_world_tag(),
                     "world.explosion.blocks.break",
                     hit_time,
@@ -69,7 +70,7 @@ impl ServerExplosion<'_> {
                 && drop_calls > 0
             {
                 prof.record_world_span(
-                    crate::server::mspt_profiler::MsptCategory::World,
+                    MsptCategory::World,
                     self.world.profiler_world_tag(),
                     "world.explosion.blocks.drops",
                     start.elapsed(),
