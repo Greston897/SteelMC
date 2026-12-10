@@ -717,7 +717,11 @@ fn navigating_mob_index_tracks_sections() {
         "the emptied bucket is dropped and no mob is indexed twice"
     );
 
-    assert_eq!(tracker.indexed_section_count(), 2, "both mobs keep their section");
+    assert_eq!(
+        tracker.indexed_section_count(),
+        2,
+        "both mobs keep their section"
+    );
     tracker.untrack(1);
     tracker.untrack(2);
     assert_eq!(
@@ -725,7 +729,11 @@ fn navigating_mob_index_tracks_sections() {
         (0, 0),
         "untracking clears buckets"
     );
-    assert_eq!(tracker.indexed_section_count(), 0, "and their section entries");
+    assert_eq!(
+        tracker.indexed_section_count(),
+        0,
+        "and their section entries"
+    );
 }
 
 #[test]

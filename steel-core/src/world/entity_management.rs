@@ -140,16 +140,15 @@ impl NavigatingMobTracker {
             return;
         }
         let key = section_key_of(position);
-        let mut section_of = self.section_of.lock();
-        match section_of.insert(entity_id, key) {
-            Some(previous) if previous == key => return,
-            Some(previous) => {
-                let mut sections = self.sections.lock();
-                remove_from_bucket(&mut sections, previous, entity_id);
-                sections.entry(key).or_default().push(entity_id);
-            }
-            // Tracked after this call; `track` indexes it from its own position.
-            None => {}
+        let previous = self.section_of.lock().insert(entity_id, key);
+        // `None` means the mob is tracked after this call; `track` indexes it from
+        // its own position, so there is no old bucket to leave.
+        if let Some(previous) = previous
+            && previous != key
+        {
+            let mut sections = self.sections.lock();
+            remove_from_bucket(&mut sections, previous, entity_id);
+            sections.entry(key).or_default().push(entity_id);
         }
     }
 
