@@ -446,7 +446,11 @@ impl World {
             }
         }
 
-        self.record_set_block_span(profiler.as_deref(), neighbor_start, SetBlockPhase::Neighbors);
+        self.record_set_block_span(
+            profiler.as_deref(),
+            neighbor_start,
+            SetBlockPhase::Neighbors,
+        );
         let shape_start = profiler.as_ref().map(|_| Instant::now());
         if !flags.contains(UpdateFlags::UPDATE_KNOWN_SHAPE) && update_limit > 0 {
             let neighbor_flags =

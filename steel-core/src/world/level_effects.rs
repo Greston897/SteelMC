@@ -450,7 +450,8 @@ impl World {
             LazyLock::new(|| {
                 let mut cache = FxHashMap::default();
                 for (_, block) in REGISTRY.blocks.iter() {
-                    let key = steel_utils::Identifier::vanilla(format!("blocks/{}", block.key.path));
+                    let key =
+                        steel_utils::Identifier::vanilla(format!("blocks/{}", block.key.path));
                     cache.insert(block.key.path.as_ref(), REGISTRY.loot_tables.by_key(&key));
                 }
                 cache
