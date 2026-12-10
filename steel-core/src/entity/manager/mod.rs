@@ -1622,7 +1622,7 @@ impl WorldEntityManager {
     ///
     /// Set once when the world is built; the movement path reads it under a read
     /// lock so the hot per-tick case stays a shared lock and no write.
-    pub fn attach_navigating_mob_index(&self, tracker: Weak<NavigatingMobTracker>) {
+    pub(crate) fn attach_navigating_mob_index(&self, tracker: Weak<NavigatingMobTracker>) {
         *self.navigating_mob_index.write() = Some(tracker);
     }
 

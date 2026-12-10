@@ -126,6 +126,9 @@ impl NavigatingMobTracker {
                 bucket.retain(|id| *id != entity_id);
             }
         }
+        // A mob that walked away leaves its old bucket empty; dropping it keeps the
+        // 27-key lookup over real mobs only.
+        sections.retain(|_, bucket| !bucket.is_empty());
         sections.entry(key).or_default().push(entity_id);
     }
 
@@ -159,7 +162,7 @@ impl NavigatingMobTracker {
         let sections = self.sections.lock();
         (
             sections.len(),
-            sections.values().map(|bucket| bucket.len()).sum::<usize>(),
+            sections.values().map(SmallVec::len).sum::<usize>(),
         )
     }
 
