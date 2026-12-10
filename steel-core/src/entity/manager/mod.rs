@@ -2355,13 +2355,13 @@ impl WorldEntityManager {
         // Both are small vectors per candidate and this is a plain iteration, so it
         // stays far cheaper than the tick it summarises.
         for result in &mut results {
-            dirty_chunks.extend(result.dirty_chunks.drain());
-            for (name, accum) in result.despawn.drain() {
+            dirty_chunks.extend(std::mem::take(&mut result.dirty_chunks));
+            for (name, accum) in result.despawn.drain(..) {
                 if let Some(map) = despawn_batch.as_mut() {
                     merge_batch(map, name, accum);
                 }
             }
-            for (name, accum) in result.ticked.drain() {
+            for (name, accum) in result.ticked.drain(..) {
                 if let Some(map) = tick_batch.as_mut() {
                     merge_batch(map, name, accum);
                 }
