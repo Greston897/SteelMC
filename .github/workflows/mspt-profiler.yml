@@ -4,9 +4,6 @@ on:
   push:
     branches-ignore:
       - arena/8f77759f-steelmc
-      # MSPT-only iteration: only the profiler runs on push. The full suite is
-      # dispatched by hand once the tick is where it should be.
-      - arena/9700f1c1-steelmc
   pull_request:
   workflow_dispatch:
 
