@@ -20,6 +20,7 @@ use std::{
 
 use glam::DVec3;
 use rayon::ThreadPool;
+use steel_math::fast_floor;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 use steel_registry::entity_type::{EntityTypeRef, MobCategory};
@@ -44,6 +45,35 @@ use crate::world::activation::{DabAiSkipGuard, EntityTickDecision, WorldActivati
 /// Fork/join on a handful of entities is dominated by waking workers and
 /// collecting their results, so small worlds keep the straightforward loop.
 const PARALLEL_ENTITY_MIN_COUNT: usize = 24;
+
+/// Size of the cell that decides which entities tick together, in blocks.
+///
+/// Must stay at or above the largest distance at which one entity's tick can
+/// observe another: item merging uses 0.5 blocks, pushing and collision a couple
+/// of blocks. Cells are one chunk wide, which is far above all of them and keeps
+/// entities standing next to a chunk border together.
+const ENTITY_TICK_GROUP_SIZE: f64 = 16.0;
+
+/// Spatial cell that decides which entities tick together.
+///
+/// Sized like the entity spatial index so that two entities assigned to different
+/// cells cannot reach each other through merge, push, or collision queries in a
+/// single tick.
+type EntityTickGroup = (i32, i32, i32);
+
+/// Returns the tick group an entity belongs to, or `None` when the entity must be
+/// ticked on the tick thread.
+fn entity_tick_group(entity: &dyn Entity) -> Option<EntityTickGroup> {
+    if entity.entity_type() == &vanilla_entities::PLAYER {
+        return None;
+    }
+    let position = entity.position();
+    Some((
+        fast_floor(position.x / ENTITY_TICK_GROUP_SIZE),
+        fast_floor(position.y / ENTITY_TICK_GROUP_SIZE),
+        fast_floor(position.z / ENTITY_TICK_GROUP_SIZE),
+    ))
+}
 
 /// Everything the per-candidate tick unit needs from the tick.
 #[derive(Debug, Clone, Copy)]
@@ -2335,21 +2365,59 @@ impl WorldEntityManager {
             overload_ticks,
             phases_enabled: profiler.is_some(),
         };
-        let mut results: Vec<ParallelEntityResult> =
-            if tick_candidates.len() < PARALLEL_ENTITY_MIN_COUNT {
-                tick_candidates
-                    .iter()
-                    .map(|candidate| self.tick_one_candidate(candidate, tick_state))
+        // Two entities can only affect each other in one tick if their bounding
+        // boxes meet: item stacks merge at 0.5 blocks, pushing reads neighbours,
+        // and collisions resolve against them. Groups are therefore spatial cells
+        // sized like the entity spatial index, and a group ticks in list order on
+        // one thread. That keeps every interaction vanilla orders (merge into the
+        // same stack, push a neighbour, stand on a vehicle) inside one thread,
+        // while different cells -- and different worlds, whose lists never meet --
+        // run in parallel.
+        //
+        // This is why the unit is a cell and not a single entity: ticking two item
+        // stacks that are about to merge on two threads nullifies the merge, which
+        // duplicates the drop.
+        let parallel = tick_candidates.len() >= PARALLEL_ENTITY_MIN_COUNT;
+        let mut results: Vec<ParallelEntityResult> = if !parallel {
+            tick_candidates
+                .iter()
+                .map(|candidate| self.tick_one_candidate(candidate, tick_state))
+                .collect()
+        } else {
+            let mut groups: FxHashMap<(i32, i32, i32), Vec<usize>> = FxHashMap::default();
+            let mut loose: Vec<usize> = Vec::new();
+            for (index, (entity, _, _)) in tick_candidates.iter().enumerate() {
+                match entity_tick_group(entity.as_ref()) {
+                    Some(group) => groups.entry(group).or_default().push(index),
+                    None => loose.push(index),
+                }
+            }
+            let mut ordered: Vec<Vec<usize>> = groups.into_values().collect();
+            ordered.sort_by_key(|indices| indices.first().copied().unwrap_or(usize::MAX));
+
+            // Externally owned entities (players) and anything the grouping cannot
+            // place run on the tick thread, in list order.
+            let mut collected: Vec<ParallelEntityResult> = loose
+                .into_iter()
+                .map(|index| self.tick_one_candidate(&tick_candidates[index], tick_state))
+                .collect();
+            let per_group: Vec<Vec<ParallelEntityResult>> = self.parallel_entity_pool.install(|| {
+                use rayon::prelude::*;
+                ordered
+                    .par_iter()
+                    .map(|indices| {
+                        indices
+                            .iter()
+                            .map(|&index| {
+                                self.tick_one_candidate(&tick_candidates[index], tick_state)
+                            })
+                            .collect()
+                    })
                     .collect()
-            } else {
-                self.parallel_entity_pool.install(|| {
-                    use rayon::prelude::*;
-                    tick_candidates
-                        .par_iter()
-                        .map(|candidate| self.tick_one_candidate(candidate, tick_state))
-                        .collect()
-                })
-            };
+            });
+            collected.extend(per_group.into_iter().flatten());
+            collected
+        };
 
         // Fold the per-candidate output back: dirty chunks, then profile batches.
         // Both are small vectors per candidate and this is a plain iteration, so it
