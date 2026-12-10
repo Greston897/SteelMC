@@ -2346,8 +2346,8 @@ impl WorldEntityManager {
         // contact may observe each other at a slightly different point of their
         // ticks; vanilla's guarantee there is only "same tick", which still holds.
         let phases_enabled = profiler.is_some();
-        let par_results: Vec<ParallelEntityResult> = if tick_candidates.len() < PARALLEL_ENTITY_MIN_COUNT
-        {
+        let par_results: Vec<ParallelEntityResult> =
+            if tick_candidates.len() < PARALLEL_ENTITY_MIN_COUNT {
             tick_candidates
                 .iter()
                 .map(|(entity, entity_chunk, decision)| {
@@ -2672,10 +2672,6 @@ impl WorldEntityManager {
     /// hold for long. Phase profiling is opt-in per call because the profiler's
     /// phase gate is thread-local and a pool thread may have run a different
     /// world's entities before.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the parallel tick unit carries exactly the tick parameters it needs"
-    )]
     fn tick_one_candidate(
         entity: &SharedEntity,
         entity_chunk: Option<ChunkPos>,
@@ -2718,9 +2714,9 @@ impl WorldEntityManager {
         let entity_start = phases_enabled.then(Instant::now);
         if decision == EntityTickDecision::DabAiSkipped {
             let _dab_guard = DabAiSkipGuard::enter();
-            Self::tick_entity_body(entity, &mut result.dirty_chunks);
+            Self::tick_entity_body(entity);
         } else {
-            Self::tick_entity_body(entity, &mut result.dirty_chunks);
+            Self::tick_entity_body(entity);
         }
         if let Some(chunk) = entity_chunk
             && entity.vehicle().is_none()
@@ -2743,10 +2739,9 @@ impl WorldEntityManager {
 
     /// The part of the tick that only needs the entity itself.
     ///
-    /// `manager_owned` comes from the candidate snapshot rather than a manager
-    /// lookup, because this runs on a pool thread and must not take the state
-    /// lock that the tick thread owns for the rest of the pass.
-    fn tick_entity_body(entity: &SharedEntity, dirty_chunks: &mut FxHashSet<ChunkPos>) {
+    /// Runs on a pool thread, so it must not touch manager state: ownership and
+    /// chunk bookkeeping are decided by the caller from the candidate snapshot.
+    fn tick_entity_body(entity: &SharedEntity) {
         entity.base().begin_tick_snapshot();
         Arc::clone(entity).tick_entity_only();
     }
@@ -2754,25 +2749,6 @@ impl WorldEntityManager {
     /// Returns the pool used for the parallel entity phase.
     fn parallel_pool(&self) -> &ThreadPool {
         &self.parallel_entity_pool
-    }
-
-    fn tick_non_passenger(
-        &self,
-        entity: &SharedEntity,
-        entity_chunk: Option<ChunkPos>,
-        dirty_chunks: &mut FxHashSet<ChunkPos>,
-    ) {
-        Self::tick_entity_body(entity, dirty_chunks);
-        if entity_chunk.is_some() {
-            if entity.is_removed() || entity.is_world_change_pending() {
-                self.mark_dirty_after_tick(entity, dirty_chunks);
-            } else {
-                dirty_chunks.insert(ChunkPos::from_entity_pos(entity.position()));
-            }
-        }
-        if entity.has_passengers() {
-            self.tick_vehicle_passengers(entity.as_ref(), dirty_chunks);
-        }
     }
 
     fn tick_vehicle_passengers(
