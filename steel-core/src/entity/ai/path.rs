@@ -224,20 +224,17 @@ impl PathType {
     }
 
     /// Inverse of [`Self::index`]; `None` for values that are not a `PathType`.
+    ///
+    /// `ALL` is in declaration order and the discriminants are contiguous, so the
+    /// discriminant is the table index. This runs on every path-cache hit, which
+    /// is the single hottest lookup in pathfinding; keep it a bounds check.
     #[must_use]
     pub const fn from_index(index: usize) -> Option<Self> {
-        if index >= Self::COUNT {
-            return None;
+        if index < Self::COUNT {
+            Some(Self::ALL[index])
+        } else {
+            None
         }
-        let mut candidate = 0;
-        while candidate < Self::ALL.len() {
-            let path_type = Self::ALL[candidate];
-            if path_type.index() == index {
-                return Some(path_type);
-            }
-            candidate += 1;
-        }
-        None
     }
 
     #[must_use]
