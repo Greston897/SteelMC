@@ -13,7 +13,7 @@ use crate::fluid::collision::{
 use crate::fluid::spread_context::SpreadContext;
 use crate::world::World;
 use steel_registry::blocks::block_state_ext::BlockStateExt;
-use steel_registry::blocks::properties::{BlockStateProperties, Direction};
+use steel_registry::blocks::properties::Direction;
 use steel_registry::fluid::{FluidRef, FluidState};
 use steel_utils::{BlockPos, BlockStateId};
 
