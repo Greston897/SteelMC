@@ -1,5 +1,5 @@
 use std::mem;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::*;
 use crate::chunk::{Chunk, gameplay_chunk_lookup_cache::LocalFullChunkHolderCache};
@@ -289,6 +289,9 @@ impl World {
             return false;
         }
 
+        // One relaxed load: resolving the profiler would clone an `Arc` per write.
+        let write_start = self.is_profiling().then(Instant::now);
+
         let chunk_pos = Self::chunk_pos_for_block(pos);
         let Some(old_state) = self
             .chunk_map
@@ -301,6 +304,13 @@ impl World {
         };
 
         self.finish_block_set(pos, old_state, block_state, flags, update_limit);
+
+        if let Some(start) = write_start {
+            // Only atomics here; `flush_set_block_phases` publishes them once per tick.
+            self.block_set_profile_nanos
+                .fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            self.block_set_profile_writes.fetch_add(1, Ordering::Relaxed);
+        }
         true
     }
 
@@ -438,6 +448,19 @@ impl World {
         let Some(prof) = profiler else {
             return;
         };
+        let write_nanos = self.block_set_profile_nanos.swap(0, Ordering::Relaxed);
+        let writes = self.block_set_profile_writes.swap(0, Ordering::Relaxed);
+        if writes > 0 {
+            prof.record_world_span(
+                MsptCategory::Chunk,
+                self.profiler_world_tag(),
+                "world.set_block.total",
+                Duration::from_nanos(write_nanos),
+                writes,
+                "steel-core/src/world/block_updates/mod.rs (set_block_with_limit)",
+                "Palette write, broadcast marking, mob fixup, neighbors, shapes and POI.",
+            );
+        }
         for phase in SetBlockPhase::ALL {
             let index = phase.index();
             let nanos = self.set_block_phase_nanos[index].swap(0, Ordering::Relaxed);
@@ -465,12 +488,12 @@ impl World {
         flags: UpdateFlags,
         update_limit: i32,
     ) {
-        let profiler = self.mspt_profiler();
+        let profiling = self.is_profiling();
         let new_state = self.get_block_state(pos);
         if new_state != block_state {
             return;
         }
-        let chunk_start = profiler.as_ref().map(|_| Instant::now());
+        let chunk_start = profiling.then(Instant::now);
 
         let chunk_pos = Self::chunk_pos_for_block(pos);
         // One readiness lookup for both halves of the client-side notification.
@@ -481,7 +504,7 @@ impl World {
         }
 
         self.record_set_block_span(chunk_start, SetBlockPhase::ChunkNotify);
-        let fixup_start = profiler.as_ref().map(|_| Instant::now());
+        let fixup_start = profiling.then(Instant::now);
         if client_visible {
             // Queue the fixup only when a blast is running *and* some mob is
             // actually pathing; with no navigating mobs the plain path is a
@@ -500,7 +523,7 @@ impl World {
         }
 
         self.record_set_block_span(fixup_start, SetBlockPhase::MobFixup);
-        let neighbor_start = profiler.as_ref().map(|_| Instant::now());
+        let neighbor_start = profiling.then(Instant::now);
         let block_behaviors = &*BLOCK_BEHAVIORS;
         if flags.contains(UpdateFlags::UPDATE_NEIGHBORS) {
             self.update_neighbors_at(pos, old_state.get_block());
@@ -515,7 +538,7 @@ impl World {
         }
 
         self.record_set_block_span(neighbor_start, SetBlockPhase::Neighbors);
-        let shape_start = profiler.as_ref().map(|_| Instant::now());
+        let shape_start = profiling.then(Instant::now);
         if !flags.contains(UpdateFlags::UPDATE_KNOWN_SHAPE) && update_limit > 0 {
             let neighbor_flags =
                 flags & !(UpdateFlags::UPDATE_NEIGHBORS | UpdateFlags::UPDATE_SUPPRESS_DROPS);

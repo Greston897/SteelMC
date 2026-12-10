@@ -350,6 +350,8 @@ pub struct World {
     pub server: OnceLock<Weak<Server>>,
     /// Lock-free reference to the server-wide MSPT profiler (or a test profiler).
     mspt_profiler: ArcSwapOption<MsptProfiler>,
+    /// Mirror of `mspt_profiler` being attached and enabled, read without an `ArcSwap` load.
+    profiling_enabled: AtomicBool,
     /// Pre-interned `"domain:world"` scope string for zero-alloc profiler samples.
     profiler_world_tag: Arc<str>,
     /// Smart proximity ticking, DAB, EAR, and predictive wake-up settings.
@@ -666,6 +668,7 @@ impl World {
                 player_area_map: PlayerAreaMap::new(),
                 server: OnceLock::new(),
                 mspt_profiler: ArcSwapOption::empty(),
+                profiling_enabled: AtomicBool::new(false),
                 profiler_world_tag,
                 performance_config: ArcSwap::from_pointee(PerformanceConfig::default()),
                 motion_tracker: SyncMutex::new(PlayerMotionTracker::new()),
@@ -886,12 +889,13 @@ impl World {
     /// link is filled once during startup; callers must tolerate `None` in tests.
     pub fn attach_server(&self, server: &Arc<Server>) {
         let _ = self.server.set(Arc::downgrade(server));
-        self.mspt_profiler
-            .store(Some(Arc::clone(&server.mspt_profiler)));
+        self.attach_mspt_profiler(Arc::clone(&server.mspt_profiler));
     }
 
     /// Attaches a standalone MSPT profiler (for benchmarks and unit tests without a full `Server`).
     pub fn attach_mspt_profiler(&self, profiler: Arc<MsptProfiler>) {
+        self.profiling_enabled
+            .store(profiler.is_enabled(), Ordering::Relaxed);
         self.mspt_profiler.store(Some(profiler));
     }
 
@@ -901,6 +905,16 @@ impl World {
         self.mspt_profiler
             .load_full()
             .filter(|profiler| profiler.is_enabled())
+    }
+
+    /// Lock-free check for whether a profiler is attached and enabled.
+    ///
+    /// Hot paths such as `set_block` run thousands of times per tick, so they test
+    /// this relaxed flag instead of [`Self::mspt_profiler`], which clones an `Arc`
+    /// and goes through the `ArcSwap` load on every call.
+    #[must_use]
+    pub fn is_profiling(&self) -> bool {
+        self.profiling_enabled.load(Ordering::Relaxed)
     }
 
     /// Pre-interned world key tag used for profiler spans.
