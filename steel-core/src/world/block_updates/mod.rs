@@ -15,27 +15,37 @@ static LARGE_BLOCK_REGION_WARNING_EMITTED: AtomicBool = AtomicBool::new(false);
 /// Phases of one finished block write, recorded only while the profiler runs.
 #[derive(Clone, Copy)]
 enum SetBlockPhase {
+    /// Marking the chunk for broadcast.
     ChunkNotify,
+    /// The navigating-mob collision fixup of the changed position.
+    MobFixup,
     Neighbors,
     Shapes,
 }
 
 impl SetBlockPhase {
     /// Every phase, in the order the write runs them.
-    const ALL: [Self; 3] = [Self::ChunkNotify, Self::Neighbors, Self::Shapes];
+    const ALL: [Self; 4] = [
+        Self::ChunkNotify,
+        Self::MobFixup,
+        Self::Neighbors,
+        Self::Shapes,
+    ];
 
     /// Index of this phase inside the world's per-phase accumulators.
     const fn index(self) -> usize {
         match self {
             Self::ChunkNotify => 0,
-            Self::Neighbors => 1,
-            Self::Shapes => 2,
+            Self::MobFixup => 1,
+            Self::Neighbors => 2,
+            Self::Shapes => 3,
         }
     }
 
     const fn name(self) -> &'static str {
         match self {
             Self::ChunkNotify => "world.set_block.chunk_notify",
+            Self::MobFixup => "world.set_block.mob_fixup",
             Self::Neighbors => "world.set_block.neighbors",
             Self::Shapes => "world.set_block.shapes",
         }
@@ -43,7 +53,8 @@ impl SetBlockPhase {
 
     const fn hint(self) -> &'static str {
         match self {
-            Self::ChunkNotify => "Chunk dirty marking plus the navigating-mob collision fixup.",
+            Self::ChunkNotify => "Chunk broadcast marking of the changed position.",
+            Self::MobFixup => "Navigating-mob collision fixup of the changed position.",
             Self::Neighbors => "Direct neighbor notification of the changed block.",
             Self::Shapes => "Recursive shape propagation through the neighbor updater.",
         }
@@ -402,13 +413,17 @@ impl World {
                 &self.set_block_phase_nanos[0],
                 &self.set_block_phase_counts[0],
             ),
-            SetBlockPhase::Neighbors => (
+            SetBlockPhase::MobFixup => (
                 &self.set_block_phase_nanos[1],
                 &self.set_block_phase_counts[1],
             ),
-            SetBlockPhase::Shapes => (
+            SetBlockPhase::Neighbors => (
                 &self.set_block_phase_nanos[2],
                 &self.set_block_phase_counts[2],
+            ),
+            SetBlockPhase::Shapes => (
+                &self.set_block_phase_nanos[3],
+                &self.set_block_phase_counts[3],
             ),
         };
         total.fetch_add(nanos, Ordering::Relaxed);
@@ -458,10 +473,16 @@ impl World {
         let chunk_start = profiler.as_ref().map(|_| Instant::now());
 
         let chunk_pos = Self::chunk_pos_for_block(pos);
-        if flags.contains(UpdateFlags::UPDATE_CLIENTS)
-            && self.chunk_map.is_block_ticking_full_chunk_loaded(chunk_pos)
-        {
+        // One readiness lookup for both halves of the client-side notification.
+        let client_visible = flags.contains(UpdateFlags::UPDATE_CLIENTS)
+            && self.chunk_map.is_block_ticking_full_chunk_loaded(chunk_pos);
+        if client_visible {
             self.chunk_map.block_changed(pos);
+        }
+
+        self.record_set_block_span(chunk_start, SetBlockPhase::ChunkNotify);
+        let fixup_start = profiler.as_ref().map(|_| Instant::now());
+        if client_visible {
             // Queue the fixup only when a blast is running *and* some mob is
             // actually pathing; with no navigating mobs the plain path is a
             // couple of atomics, cheaper than a queue push.
@@ -478,7 +499,7 @@ impl World {
             }
         }
 
-        self.record_set_block_span(chunk_start, SetBlockPhase::ChunkNotify);
+        self.record_set_block_span(fixup_start, SetBlockPhase::MobFixup);
         let neighbor_start = profiler.as_ref().map(|_| Instant::now());
         let block_behaviors = &*BLOCK_BEHAVIORS;
         if flags.contains(UpdateFlags::UPDATE_NEIGHBORS) {

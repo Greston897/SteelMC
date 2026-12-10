@@ -429,9 +429,9 @@ pub struct World {
     /// contributed. Kept as relaxed atomics so a blast recording thousands of
     /// writes never builds a profile sample per write; `flush_set_block_phases`
     /// publishes them once per tick.
-    set_block_phase_nanos: [AtomicU64; 3],
+    set_block_phase_nanos: [AtomicU64; 4],
     /// Write count per `set_block_phase_nanos` entry.
-    set_block_phase_counts: [AtomicU64; 3],
+    set_block_phase_counts: [AtomicU64; 4],
     /// World-shared path-type cache (vanilla `ServerLevel.pathTypesByPosCache`) and reusable
     /// walk node evaluator scratch buffers shared across mob pathfinding calls.
     pathfinding_scratch: WorldPathfindingScratch,
@@ -700,8 +700,8 @@ impl World {
                 navigating_mobs: NavigatingMobTracker::new(),
                 deferred_block_changes: SyncMutex::new(Vec::new()),
                 deferred_navigating_mob_depth: AtomicI32::new(0),
-                set_block_phase_nanos: [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)],
-                set_block_phase_counts: [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)],
+                set_block_phase_nanos: [AtomicU64::new(0); 4],
+                set_block_phase_counts: [AtomicU64::new(0); 4],
                 pathfinding_scratch: WorldPathfindingScratch::new(),
                 has_path_type_cache_entries: AtomicBool::new(false),
                 weather: SyncMutex::new(weather),
