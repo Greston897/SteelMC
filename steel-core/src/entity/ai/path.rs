@@ -754,6 +754,15 @@ mod tests {
     }
 
     #[test]
+    fn path_type_index_round_trips_through_the_declaration_order() {
+        for (position, path_type) in PathType::ALL.into_iter().enumerate() {
+            assert_eq!(path_type.index(), position, "ALL must follow the discriminants");
+            assert_eq!(PathType::from_index(position), Some(path_type));
+        }
+        assert_eq!(PathType::from_index(PathType::COUNT), None);
+    }
+
+    #[test]
     fn path_type_cache_invalidates_matching_position() {
         init_vanilla_registry();
 
