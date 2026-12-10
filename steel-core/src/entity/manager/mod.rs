@@ -33,14 +33,15 @@ use self::entries::{EntityEntries, EntitySlot};
 use self::spatial_query::EntityQueryEntries;
 use super::ticking::VehicleChain;
 use super::{
-    Entity, EntitySpawnReason, NavigatingMobTracker, NullEntityCallback, RemovalReason,
-    SharedEntity, tick_vehicle_passengers_if,
+    Entity, EntitySpawnReason, NullEntityCallback, RemovalReason, SharedEntity,
+    tick_vehicle_passengers_if,
 };
 use crate::entity::mob_tick_profiler::{
     MobTickPhaseSample, MobTickPhases, flush_mob_tick_phases, flush_sample, take_phases,
 };
 use crate::server::mspt_profiler::{BatchAccum, MsptCategory, MsptProfiler};
 use crate::world::activation::{DabAiSkipGuard, EntityTickDecision, WorldActivationSnapshot};
+use crate::world::entity_management::NavigatingMobTracker;
 
 /// Below this many candidates the pool hop costs more than the tick.
 ///
@@ -1600,9 +1601,7 @@ impl WorldEntityManager {
             .get(entity_id)
             .map(|entry| entry.entity.position());
         drop(state);
-        if section_changed
-            && let Some(position) = position
-        {
+        if section_changed && let Some(position) = position {
             self.update_navigating_mob_section(entity_id, position);
         }
 

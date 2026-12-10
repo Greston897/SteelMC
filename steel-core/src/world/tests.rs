@@ -719,7 +719,11 @@ fn navigating_mob_index_tracks_sections() {
 
     tracker.untrack(1);
     tracker.untrack(2);
-    assert_eq!(tracker.section_buckets(), (0, 0), "untracking clears buckets");
+    assert_eq!(
+        tracker.section_buckets(),
+        (0, 0),
+        "untracking clears buckets"
+    );
 }
 
 #[test]

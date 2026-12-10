@@ -96,7 +96,9 @@ impl NavigatingMobTracker {
             self.count.store(mobs.len(), Ordering::Release);
             drop(mobs);
             let mut sections = self.sections.lock();
-            let bucket = sections.entry(section_key_of(entity.position())).or_default();
+            let bucket = sections
+                .entry(section_key_of(entity.position()))
+                .or_default();
             if !bucket.contains(&entity.id()) {
                 bucket.push(entity.id());
             }

@@ -155,7 +155,7 @@ pub(crate) mod broadcasts;
 pub(crate) mod clock;
 mod domain_entity_directory;
 pub mod dragon_fight;
-mod entity_management;
+pub(crate) mod entity_management;
 mod environment;
 mod events;
 pub mod explosion;
