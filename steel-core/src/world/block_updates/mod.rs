@@ -1,8 +1,10 @@
 use std::mem;
+use std::time::Instant;
 
 use super::*;
 use crate::chunk::{Chunk, gameplay_chunk_lookup_cache::LocalFullChunkHolderCache};
 use crate::physics::{StaticCollisionKind, static_collision_kind};
+use crate::server::mspt_profiler::MsptCategory;
 
 mod neighbor_updater;
 
@@ -342,10 +344,12 @@ impl World {
         flags: UpdateFlags,
         update_limit: i32,
     ) {
+        let profiler = self.mspt_profiler();
         let new_state = self.get_block_state(pos);
         if new_state != block_state {
             return;
         }
+        let chunk_start = profiler.as_ref().map(|_| Instant::now());
 
         let chunk_pos = Self::chunk_pos_for_block(pos);
         if flags.contains(UpdateFlags::UPDATE_CLIENTS)
@@ -368,6 +372,18 @@ impl World {
             }
         }
 
+        if let (Some(prof), Some(start)) = (profiler.as_deref(), chunk_start) {
+            prof.record_world_span(
+                MsptCategory::Chunk,
+                self.profiler_world_tag(),
+                "world.set_block.chunk_notify",
+                start.elapsed(),
+                1,
+                "steel-core/src/world/block_updates/mod.rs (finish_block_set)",
+                "Chunk dirty marking plus the navigating-mob collision fixup per write.",
+            );
+        }
+        let neighbor_start = profiler.as_ref().map(|_| Instant::now());
         let block_behaviors = &*BLOCK_BEHAVIORS;
         if flags.contains(UpdateFlags::UPDATE_NEIGHBORS) {
             self.update_neighbors_at(pos, old_state.get_block());
@@ -381,6 +397,18 @@ impl World {
             }
         }
 
+        if let (Some(prof), Some(start)) = (profiler.as_deref(), neighbor_start) {
+            prof.record_world_span(
+                MsptCategory::Chunk,
+                self.profiler_world_tag(),
+                "world.set_block.neighbors",
+                start.elapsed(),
+                1,
+                "steel-core/src/world/block_updates/mod.rs (finish_block_set)",
+                "Direct neighbor notification of the changed block.",
+            );
+        }
+        let shape_start = profiler.as_ref().map(|_| Instant::now());
         if !flags.contains(UpdateFlags::UPDATE_KNOWN_SHAPE) && update_limit > 0 {
             let neighbor_flags =
                 flags & !(UpdateFlags::UPDATE_NEIGHBORS | UpdateFlags::UPDATE_SUPPRESS_DROPS);
@@ -411,8 +439,21 @@ impl World {
             }
         }
 
-        if REGISTRY.poi_types.type_id_for_state(old_state)
-            != REGISTRY.poi_types.type_id_for_state(new_state)
+        if let (Some(prof), Some(start)) = (profiler.as_deref(), shape_start) {
+            prof.record_world_span(
+                MsptCategory::Chunk,
+                self.profiler_world_tag(),
+                "world.set_block.shapes",
+                start.elapsed(),
+                1,
+                "steel-core/src/world/block_updates/mod.rs (finish_block_set)",
+                "Recursive shape propagation through the neighbor updater.",
+            );
+        }
+        // `on_block_state_change` performs the same state -> POI type comparison
+        // itself, so repeating it here only doubled the lookup and always took the
+        // storage lock. Every block write in a blast or a water wave pays this.
+        if REGISTRY.poi_types.is_poi_state(old_state) || REGISTRY.poi_types.is_poi_state(new_state)
         {
             self.poi_storage
                 .lock()

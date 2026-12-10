@@ -41,6 +41,14 @@ pub struct PoiTypeRegistry {
     types_by_key: FxHashMap<Identifier, usize>,
     /// O(1) block state -> POI type ID lookup.
     state_to_type: FxHashMap<BlockStateId, usize>,
+    /// Dense `state -> POI type` table indexed by block state, filled by
+    /// [`Self::build_state_index`] once the block registry is frozen.
+    ///
+    /// The map lookup above hashes a `BlockStateId` on every block write, and a
+    /// blast or a water wave writes thousands of blocks per tick. The dense table
+    /// makes the per-write check two indexed reads, and it also answers the common
+    /// "neither state is a POI" case without touching any lock.
+    dense_state_to_type: Vec<Option<usize>>,
     tags: RegistryTags,
     allows_registering: bool,
 }
@@ -58,6 +66,7 @@ impl PoiTypeRegistry {
             types_by_id: Vec::new(),
             types_by_key: FxHashMap::default(),
             state_to_type: FxHashMap::default(),
+            dense_state_to_type: Vec::new(),
             tags: RegistryTags::default(),
             allows_registering: true,
         }
@@ -87,6 +96,18 @@ impl PoiTypeRegistry {
                 }
             }
         }
+        let highest = self
+            .state_to_type
+            .keys()
+            .map(|state| state.0 as usize)
+            .max()
+            .map_or(0, |state| state + 1);
+        self.dense_state_to_type = vec![None; highest];
+        for (&state, &type_id) in &self.state_to_type {
+            if let Some(slot) = self.dense_state_to_type.get_mut(state.0 as usize) {
+                *slot = Some(type_id);
+            }
+        }
     }
 
     #[must_use]
@@ -99,12 +120,15 @@ impl PoiTypeRegistry {
 
     #[must_use]
     pub fn type_id_for_state(&self, state_id: BlockStateId) -> Option<usize> {
-        self.state_to_type.get(&state_id).copied()
+        match self.dense_state_to_type.get(state_id.0 as usize) {
+            Some(entry) => *entry,
+            None => self.state_to_type.get(&state_id).copied(),
+        }
     }
 
     #[must_use]
     pub fn is_poi_state(&self, state_id: BlockStateId) -> bool {
-        self.state_to_type.contains_key(&state_id)
+        self.type_id_for_state(state_id).is_some()
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (usize, PoiTypeRef)> + '_ {
