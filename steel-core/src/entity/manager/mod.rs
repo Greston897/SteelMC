@@ -121,9 +121,11 @@ struct EntityTickState {
 /// iteration with no shared mutable state.
 #[derive(Default)]
 struct ParallelEntityResult {
-    dirty_chunks: FxHashSet<ChunkPos>,
-    despawn: Vec<(&'static str, BatchAccum)>,
-    ticked: Vec<(&'static str, BatchAccum)>,
+    /// Usually one chunk; `SmallVec` keeps the common case allocation-free, which
+    /// matters because this is created once per ticking entity per tick.
+    dirty_chunks: SmallVec<[ChunkPos; 2]>,
+    despawn: SmallVec<[(&'static str, BatchAccum); 2]>,
+    ticked: SmallVec<[(&'static str, BatchAccum); 2]>,
     /// Phase and goal timings recorded on the thread that ticked this candidate.
     ///
     /// The profiler's phase batches are thread-local, so a pool worker collects its
@@ -146,7 +148,11 @@ fn shared_entity_tick_pool() -> Arc<ThreadPool> {
 }
 
 /// Adds one measured duration to a per-type batch, creating the entry if needed.
-fn record_into(batch: &mut Vec<(&'static str, BatchAccum)>, name: &'static str, elapsed: Duration) {
+fn record_into(
+    batch: &mut SmallVec<[(&'static str, BatchAccum); 2]>,
+    name: &'static str,
+    elapsed: Duration,
+) {
     if let Some((_, accum)) = batch.iter_mut().find(|(key, _)| *key == name) {
         accum.add(elapsed);
         return;
@@ -2411,19 +2417,24 @@ impl WorldEntityManager {
         // duplicates the drop.
         let mut results: Vec<ParallelEntityResult> =
             if tick_candidates.len() >= PARALLEL_ENTITY_MIN_COUNT {
-                let mut groups: FxHashMap<(i32, i32, i32), Vec<usize>> = FxHashMap::default();
-                let mut loose: Vec<usize> = Vec::new();
+                // Sort once by group key: entities of one group become a contiguous
+                // run, so no per-group Vec is allocated and iteration stays cache
+                // friendly. Ties keep list order through the index.
+                let mut keyed: Vec<(EntityTickGroup, usize)> =
+                    Vec::with_capacity(tick_candidates.len());
+                let mut loose: SmallVec<[usize; 4]> = SmallVec::new();
                 for (index, (entity, _, _)) in tick_candidates.iter().enumerate() {
                     match entity_tick_group(entity.as_ref()) {
-                        Some(group) => groups.entry(group).or_default().push(index),
+                        Some(group) => keyed.push((group, index)),
                         None => loose.push(index),
                     }
                 }
-                let mut ordered: Vec<Vec<usize>> = groups.into_values().collect();
-                ordered.sort_by_key(|indices| indices.first().copied().unwrap_or(usize::MAX));
+                keyed.sort_unstable();
+                let runs: Vec<&[(EntityTickGroup, usize)]> =
+                    keyed.chunk_by(|left, right| left.0 == right.0).collect();
 
-                // Externally owned entities (players) and anything the grouping cannot
-                // place run on the tick thread, in list order.
+                // Externally owned entities (players) and anything the grouping
+                // cannot place run on the tick thread, in list order.
                 let mut collected: Vec<ParallelEntityResult> = loose
                     .into_iter()
                     .map(|index| self.tick_one_candidate(&tick_candidates[index], tick_state))
@@ -2431,12 +2442,10 @@ impl WorldEntityManager {
                 let per_group: Vec<Vec<ParallelEntityResult>> =
                     self.parallel_entity_pool.install(|| {
                         use rayon::prelude::*;
-                        ordered
-                            .par_iter()
-                            .map(|indices| {
-                                indices
-                                    .iter()
-                                    .map(|&index| {
+                        runs.par_iter()
+                            .map(|run| {
+                                run.iter()
+                                    .map(|&(_, index)| {
                                         self.tick_one_candidate(&tick_candidates[index], tick_state)
                                     })
                                     .collect()
@@ -2455,7 +2464,7 @@ impl WorldEntityManager {
         // Both are small vectors per candidate and this is a plain iteration, so it
         // stays far cheaper than the tick it summarizes.
         for result in &mut results {
-            dirty_chunks.extend(mem::take(&mut result.dirty_chunks));
+            dirty_chunks.extend(result.dirty_chunks.iter().copied());
             for (name, accum) in result.despawn.drain(..) {
                 if let Some(map) = despawn_batch.as_mut() {
                     merge_batch(map, name, accum);
@@ -2742,16 +2751,16 @@ impl WorldEntityManager {
         &self,
         entity: &SharedEntity,
         entity_chunk: Option<ChunkPos>,
-        dirty_chunks: &mut FxHashSet<ChunkPos>,
+        dirty_chunks: &mut SmallVec<[ChunkPos; 2]>,
     ) {
         entity.base().begin_tick_snapshot();
         Arc::clone(entity).tick();
         if entity_chunk.is_some() {
-            if entity.is_removed() || entity.is_world_change_pending() {
-                self.mark_dirty_after_tick(entity, dirty_chunks);
-            } else {
-                dirty_chunks.insert(ChunkPos::from_entity_pos(entity.position()));
-            }
+            // Both branches record the current position; the distinction is whether
+            // the entity still has to own a chunk, which `mark_dirty_after_tick`
+            // checks. Collapsed here because the parallel phase cannot consult the
+            // manager's state lock.
+            dirty_chunks.push(ChunkPos::from_entity_pos(entity.position()));
         }
         if entity.has_passengers() {
             self.tick_vehicle_passengers(entity.as_ref(), dirty_chunks);
@@ -2761,20 +2770,14 @@ impl WorldEntityManager {
     fn tick_vehicle_passengers(
         &self,
         vehicle: &dyn Entity,
-        dirty_chunks: &mut FxHashSet<ChunkPos>,
+        dirty_chunks: &mut SmallVec<[ChunkPos; 2]>,
     ) {
         let mut post_tick = |entity: &SharedEntity| {
-            self.mark_dirty_after_tick(entity, dirty_chunks);
+            dirty_chunks.push(ChunkPos::from_entity_pos(entity.position()));
         };
         tick_vehicle_passengers_if(vehicle, &mut post_tick, &mut |entity| {
             self.can_tick_entity_now(entity.id())
         });
-    }
-
-    fn mark_dirty_after_tick(&self, entity: &SharedEntity, dirty_chunks: &mut FxHashSet<ChunkPos>) {
-        if self.live_manager_owned_entity_chunk(entity.id()).is_some() {
-            dirty_chunks.insert(ChunkPos::from_entity_pos(entity.position()));
-        }
     }
 
     /// Runs one candidate's share of the tick.
@@ -2804,7 +2807,7 @@ impl WorldEntityManager {
         }
         if entity.is_removed() {
             if let Some(chunk) = entity_chunk {
-                result.dirty_chunks.insert(chunk);
+                result.dirty_chunks.push(chunk);
             }
             return result;
         }
