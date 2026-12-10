@@ -20,9 +20,9 @@ use std::{
 
 use glam::DVec3;
 use rayon::ThreadPool;
-use steel_math::fast_floor;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use smallvec::SmallVec;
+use steel_math::fast_floor;
 use steel_registry::entity_type::{EntityTypeRef, MobCategory};
 use steel_registry::vanilla_entities;
 use steel_utils::locks::{SyncMutex, SyncRwLock};

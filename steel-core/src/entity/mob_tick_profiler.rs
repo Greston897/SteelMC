@@ -342,11 +342,7 @@ pub(crate) fn flush_mob_tick_phases(profiler: &MsptProfiler, scope: &Arc<str>) {
 }
 
 /// Records a sample collected by [`take_phases`].
-pub(crate) fn flush_sample(
-    profiler: &MsptProfiler,
-    scope: &Arc<str>,
-    sample: &MobTickPhaseSample,
-) {
+pub(crate) fn flush_sample(profiler: &MsptProfiler, scope: &Arc<str>, sample: &MobTickPhaseSample) {
     let mut map: FxHashMap<&'static str, BatchAccum> =
         FxHashMap::with_capacity_and_hasher(PHASE_COUNT, FxBuildHasher);
     for (name, accum) in &sample.phases {
