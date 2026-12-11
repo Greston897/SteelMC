@@ -125,6 +125,7 @@ fn path_job_pool(worker_count: usize) -> &'static ThreadPool {
 }
 
 fn resolve_worker_count(configured: u8) -> usize {
+    static AUTO_WORKERS: OnceLock<usize> = OnceLock::new();
     if configured > 0 {
         return usize::from(configured);
     }
@@ -134,7 +135,6 @@ fn resolve_worker_count(configured: u8) -> usize {
     // `available_worker_threads()` probes several cgroup control files per
     // call, so the auto size resolves exactly once and is cached: a per-job
     // probe would cost more than the short searches this pool exists to save.
-    static AUTO_WORKERS: OnceLock<usize> = OnceLock::new();
     *AUTO_WORKERS.get_or_init(|| (available_worker_threads() / 4).clamp(1, 4))
 }
 
