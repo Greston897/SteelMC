@@ -313,17 +313,15 @@ impl ChunkMap {
 
         let dirty = {
             let mut neighborhood = self.full_neighborhood.lock();
-            // `change_counts` marks every centre whose counts cross a readiness
-            // threshold, and this call is normally preceded by
-            // `prepare_ticking_readiness_demotions`, which marks the positions
-            // whose ticking band changed. That marking is skipped when the callers
-            // pass no `changed_positions` at all (index rebuilds, publication
-            // sweeps), so the whole contributor set marks itself here and the
-            // reconcile stays exhaustive instead of depending on a neighbour.
+            // Readiness follows two things only: the position's own ticking band
+            // (`prepare_ticking_readiness_demotions` marks exactly the positions
+            // whose band changed, earlier in this same pass) and the neighbourhood
+            // counts (`change_counts` marks every centre that crosses a readiness
+            // threshold, including a centre moved by its own contributor). So
+            // reconciling the contributors is enough; a blanket mark of every
+            // changed position only re-examined positions the same tick had already
+            // covered, which is what made a 2209-chunk ramp spend 66 ms here.
             for (pos, holder) in &contributor_updates {
-                if changed_positions.is_empty() {
-                    neighborhood.mark_dirty(*pos);
-                }
                 neighborhood.reconcile_contributor(*pos, holder.as_ref())?;
             }
             neighborhood.take_dirty_counts()
