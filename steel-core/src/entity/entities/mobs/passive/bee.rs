@@ -386,7 +386,7 @@ impl BeeEntity {
     /// Vanilla `NeutralMob.isAngry`.
     #[must_use]
     pub fn is_angry(&self) -> bool {
-        self.level().is_some_and(|world| self.anger.is_angry(world))
+        self.level().is_some_and(|world| self.anger.is_angry(&world))
     }
 
     /// Vanilla `NeutralMob.startPersistentAngerTimer`: the anger runs for
