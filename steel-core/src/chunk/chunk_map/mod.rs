@@ -1377,7 +1377,7 @@ impl ChunkMap {
         world_tag: &Arc<str>,
         scheduling: &ChunkMapSchedulingTimings,
     ) {
-        let rows: [(&'static str, Duration, &'static str, &'static str); 9] = [
+        let rows: [(&'static str, Duration, &'static str, &'static str); 11] = [
             (
                 "chunk.ticket_updates",
                 scheduling.ticket_updates,
