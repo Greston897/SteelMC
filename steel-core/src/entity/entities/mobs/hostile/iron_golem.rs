@@ -387,7 +387,7 @@ impl Mob for IronGolemEntity {
             .lock()
             .required_value(vanilla_attributes::ATTACK_DAMAGE) as f32;
         let damage = if attack_damage as i32 > 0 {
-            attack_damage / 2.0 + f32::from(rand::random_range(0..attack_damage as i32))
+            attack_damage / 2.0 + f32::from(rand::random_range(0..attack_damage as u8))
         } else {
             attack_damage
         };

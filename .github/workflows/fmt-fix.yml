@@ -3,6 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches:
+      - arena/03b327d7-steelmc
       - arena/b3a39197-steelmc
 permissions:
   contents: write
@@ -11,8 +12,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: arena/b3a39197-steelmc
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly-2026-10-14
@@ -24,4 +23,4 @@ jobs:
           git add -A
           if git diff --cached --quiet; then echo "no fmt changes"; exit 0; fi
           git commit -m "fmt: cargo fmt --all"
-          git push origin HEAD:arena/b3a39197-steelmc
+          git push origin HEAD:${GITHUB_REF_NAME}
