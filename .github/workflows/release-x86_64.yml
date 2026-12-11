@@ -5,6 +5,7 @@ on:
     branches:
       - arena/4abf3571-steelmc
       - arena/9700f1c1-steelmc
+      - arena/03b327d7-steelmc
   workflow_dispatch:
     inputs:
       release_tag:
@@ -128,18 +129,22 @@ jobs:
           8. **`ResolvableInt` / `ResolvableFloat` (`compostable`, `cooking_fuel`, `brewing_fuel`)**: переведены на ванильный формат 26.3 `ByteBufCodecs.either(Constant, Reference)` (`bool` + значение или ключ провайдера).
           EOF
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --title "$TITLE" --notes-file /tmp/release-notes.md --latest
+          {
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release edit "$TAG" --title "$TITLE" --notes-file /tmp/release-notes.md --latest
+            else
+              gh release create "$TAG" --target "$GITHUB_SHA" --title "$TITLE" --notes-file /tmp/release-notes.md --latest
+            fi
             gh release upload "$TAG" \
               steel-x86_64-unknown-linux-gnu \
               steel-x86_64-unknown-linux-gnu.sha256 \
               --clobber
-          else
-            gh release create "$TAG" \
-              steel-x86_64-unknown-linux-gnu \
-              steel-x86_64-unknown-linux-gnu.sha256 \
-              --target "$GITHUB_SHA" \
-              --title "$TITLE" \
-              --notes-file /tmp/release-notes.md \
-              --latest
-          fi
+          } > /tmp/release-publish.log 2>&1 || {
+            status=$?
+            cat /tmp/release-publish.log
+            while IFS= read -r line; do
+              echo "::error::release: ${line}"
+            done < /tmp/release-publish.log
+            exit "$status"
+          }
+          cat /tmp/release-publish.log
