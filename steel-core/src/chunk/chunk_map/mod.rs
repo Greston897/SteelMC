@@ -304,25 +304,6 @@ pub struct ChunkMap {
     generation_refill_started: AtomicBool,
     /// Persistent vanilla `Level.randValue` LCG state for uniform random block ticks.
     random_tick_lcg: AtomicI32,
-    /// Fingerprint of the entries in the last published ticking snapshot.
-    ///
-    /// A rebuild derives `block` from this map's own iteration order, so an unchanged
-    /// fingerprint means a fresh pass would reproduce the published slice exactly: the same
-    /// holders at the same ranks, in the same index classes. Such a pass is skipped.
-    ///
-    /// Only fingerprint-invisible changes are meant to be skipped this way — readiness or
-    /// level movements that leave an entry's class alone, which is what a view-distance
-    /// ramp produces on every chunk it touches. A collision would skip a rebuild that was
-    /// needed, so the comparison is over a full 64-bit mix of every input the building pass
-    /// branches on, not a cheap id.
-    ticking_snapshot_fingerprint: AtomicU64,
-    /// Fingerprint of the positions and order last handed to the scheduled-tick scheduler.
-    ///
-    /// The scheduler's reconciliation recomputes every chunk's rank and rebuilds both
-    /// deadline indexes, which is the most expensive part of publishing a snapshot. It
-    /// only reads positions, so a rebuild that produces the same sequence does not need to
-    /// repeat it.
-    active_scheduled_tick_fingerprint: AtomicU64,
     /// Whether `random_tick_lcg` and `weather_rng` have been initialized from world seed.
     random_tick_lcg_seeded: AtomicBool,
     /// Persistent deterministic PRNG state for per-chunk 1/48 precipitation rolls.
@@ -482,8 +463,6 @@ impl ChunkMap {
             generation_refill_stopped: AtomicBool::new(false),
             generation_refill_started: AtomicBool::new(false),
             random_tick_lcg: AtomicI32::new(0),
-            ticking_snapshot_fingerprint: AtomicU64::new(0),
-            active_scheduled_tick_fingerprint: AtomicU64::new(0),
             random_tick_lcg_seeded: AtomicBool::new(false),
             weather_rng: AtomicU64::new(0),
             cancel_token: CancellationToken::new(),
