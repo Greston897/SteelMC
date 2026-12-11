@@ -16,6 +16,9 @@ pub(crate) struct HurtByTargetGoal {
     ignore_damage_types: Vec<DowncastTypeKey>,
     alert_same_type: bool,
     ignore_alert_types: Vec<DowncastTypeKey>,
+    /// Vanilla `BeeHurtByOtherGoal.alertOther`: only call for help when this
+    /// mob can see its attacker (bees never alert through walls).
+    alert_line_of_sight_only: bool,
 }
 
 impl HurtByTargetGoal {
@@ -30,6 +33,7 @@ impl HurtByTargetGoal {
             ignore_damage_types: Vec::new(),
             alert_same_type: false,
             ignore_alert_types: Vec::new(),
+            alert_line_of_sight_only: false,
         }
     }
 
@@ -49,6 +53,14 @@ impl HurtByTargetGoal {
     ) -> Self {
         self.alert_same_type = true;
         self.ignore_alert_types = except_types.into_iter().collect();
+        self
+    }
+
+    /// Restricts the alert to mobs that can see the attacker, mirroring
+    /// `alertOther` overrides such as vanilla `BeeHurtByOtherGoal`.
+    #[must_use]
+    pub(crate) const fn set_alert_line_of_sight_only(mut self) -> Self {
+        self.alert_line_of_sight_only = true;
         self
     }
 
@@ -79,6 +91,12 @@ impl HurtByTargetGoal {
         let Some(world) = mob.level() else {
             return;
         };
+
+        // Vanilla `alertOther` overrides (bee) only call for help when the
+        // victim can see its attacker.
+        if self.alert_line_of_sight_only && !mob.has_line_of_sight(hurt_by_mob.as_ref()) {
+            return;
+        }
 
         let within = follow_distance(mob);
         let position = mob.position();
