@@ -356,20 +356,35 @@ impl ChunkMap {
     /// bookkeeping. The published snapshot owns holders but never component guards,
     /// so callbacks cannot retain section or chunk-component locks.
     pub(crate) fn rebuild_ticking_chunk_snapshot(&self) -> TickingSnapshotRebuild {
-        // Size the buffers by the number of loaded chunks instead of a fixed guess.
-        // At a big view distance most chunks are loaded and many of them tick, so a
-        // fixed 512-element start grew by repeated reallocation and copied the whole
-        // `TickableChunk` array (24 bytes each) several times per rebuild. Rebuilds
-        // happen on readiness changes, which cluster during chunk streaming, so this
-        // was showing up as the largest single chunk-map cost at view distance 23.
+        // Size the buffers from the last published snapshot: the ticking sets are
+        // stable between membership changes, so an exact hint lets
+        // `into_boxed_slice` publish without a shrink-realloc. At a big view
+        // distance most chunks are loaded and many of them tick, so the old fixed
+        // 512-element start grew by repeated reallocation and copied the whole
+        // `TickableChunk` array (24 bytes each) several times per rebuild, while a
+        // blanket `chunks.len()` hint paid a shrink-realloc on every publish.
         //
-        // `len()` is only a hint: the loop below can push fewer, and the extra
-        // capacity is released when the vectors are converted into boxed slices.
+        // Each hint is only a hint: the loop below can push fewer (or, on a
+        // membership change, more) entries, and the extra capacity is released
+        // when the vectors are converted into boxed slices. The very first
+        // rebuild has no previous snapshot and falls back to the loaded count.
         let build_start = Instant::now();
-        let expected = self.chunks.len();
-        let mut block = Vec::with_capacity(expected);
-        let mut random_chunk_indices = Vec::with_capacity(expected);
-        let mut entity_indices = Vec::with_capacity(expected);
+        let previous = self.ticking_chunks.load();
+        let (previous_block, previous_random, previous_entity) = (
+            previous.block.len(),
+            previous.random_chunk_indices.len(),
+            previous.entity_indices.len(),
+        );
+        drop(previous);
+        let (block_hint, random_hint, entity_hint) = if previous_block == 0 {
+            let expected = self.chunks.len();
+            (expected, expected, expected)
+        } else {
+            (previous_block, previous_random, previous_entity)
+        };
+        let mut block = Vec::with_capacity(block_hint);
+        let mut random_chunk_indices = Vec::with_capacity(random_hint);
+        let mut entity_indices = Vec::with_capacity(entity_hint);
 
         self.chunks.iter_sync(|pos, holder| {
             let Some(simulation_level) = holder.simulation_level() else {
