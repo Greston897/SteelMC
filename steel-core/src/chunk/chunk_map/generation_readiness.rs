@@ -229,7 +229,7 @@ impl ChunkMap {
                 continue;
             };
             // Only a change of ticking band can move a chunk's desired
-            // readiness. Neighbourhood counts are unaffected by a pure level
+            // readiness. Neighborhood counts are unaffected by a pure level
             // change, and `change_counts` marks every centre whose counts cross
             // a readiness threshold, so flagging all changed positions made one
             // ramp evaluate every level change instead of only real transitions.
