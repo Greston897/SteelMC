@@ -155,7 +155,7 @@ vanilla-совместимом профиле такие вещи либо не 
 | 0089 | `0089-Akarin-Save-Json-list-asynchronously.patch` | Ожидает анализа. |
 | 0090 | `0090-Slice-Smooth-Teleports.patch` | Ожидает анализа. |
 | 0091 | `0091-Parchment-Make-FixLight-use-action-bar.patch` | Ожидает анализа. |
-| 0092 | `0092-Petal-Async-Pathfinding.patch` | Ожидает анализа. |
+| 0092 | `0092-Petal-Async-Pathfinding.patch` | **Реализовано (по мотивам Petal).** `entity/ai/path_jobs.rs`: A* выполняется на выделенном пуле `steel-pathfinding-N` (авто 1 воркер на 4 ядра, кламп 1..=4; `[server.performance] async_pathfinding_threads`). Задача несёт только владеемые данные (мир, снапшот `EntityContextFacts`, настройки, лимиты поиска) — воркер не заимствует моба и не берёт лок навигации; поиск — тот же ванильный A*. Заявки ставятся из `recompute_path` и `move_to_pos_with_reach`, результат кладётся в слот навигации и применяется на тике (задержка ≤2 тиков; цель не «отваливается» — `PathNavigation::is_done()` учитывает in-flight задачу, просроченные задачи истекают через 20 тиков). Синхронный путь — безусловный фолбэк. Ноб `[server.performance] async_pathfinding` (по умолчанию `true`, в пресете `vanilla()` — `false`). |
 | 0093 | `0093-Petal-reduce-work-done-by-game-event-system.patch` | Ожидает анализа. |
 | 0094 | `0094-Reduce-canSee-work.patch` | Ожидает анализа. |
 | 0095 | `0095-Fix-sprint-glitch.patch` | Ожидает анализа. |

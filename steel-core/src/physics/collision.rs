@@ -178,10 +178,40 @@ pub trait CollisionWorld {
     }
 }
 
+/// Scalar snapshot of the source-entity facts [`WorldCollisionProvider::entity_collision_context`]
+/// reads from a borrowed `&dyn Entity`.
+///
+/// An off-thread path job cannot borrow the mob it plans for, so it captures
+/// these three values at request time and builds the same vanilla
+/// `PathNavigationRegion` collision context without a live entity reference.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EntityContextFacts {
+    /// `Entity::fall_distance` at capture time.
+    pub fall_distance: f64,
+    /// Whether the entity may stand on powder snow at capture time.
+    pub can_walk_on_powder_snow: bool,
+    /// Whether the entity is a falling block at capture time.
+    pub is_falling_block: bool,
+}
+
+/// Captures [`EntityContextFacts`] from a live source entity.
+///
+/// Mirrors the per-query reads `entity_collision_context` performs so callers
+/// that only need a frozen context (async path jobs) can snapshot them once.
+#[must_use]
+pub fn entity_context_facts(source: &dyn Entity) -> EntityContextFacts {
+    EntityContextFacts {
+        fall_distance: source.fall_distance(),
+        can_walk_on_powder_snow: PowderSnowBlock::can_entity_walk_on_powder_snow(source),
+        is_falling_block: source.entity_type() == &vanilla_entities::FALLING_BLOCK,
+    }
+}
+
 /// Implements `CollisionWorld` for the Steel World struct.
 pub struct WorldCollisionProvider<'a> {
     world: &'a Arc<World>,
     source: Option<&'a dyn Entity>,
+    source_facts: Option<EntityContextFacts>,
     include_entity_collisions: bool,
 }
 
@@ -338,6 +368,7 @@ impl<'a> WorldCollisionProvider<'a> {
         Self {
             world,
             source: None,
+            source_facts: None,
             include_entity_collisions: true,
         }
     }
@@ -347,6 +378,7 @@ impl<'a> WorldCollisionProvider<'a> {
         Self {
             world,
             source: Some(source),
+            source_facts: None,
             include_entity_collisions: true,
         }
     }
@@ -356,6 +388,24 @@ impl<'a> WorldCollisionProvider<'a> {
         Self {
             world,
             source: Some(source),
+            source_facts: None,
+            include_entity_collisions: false,
+        }
+    }
+
+    /// Creates a path-navigation provider from snapshot [`EntityContextFacts`].
+    ///
+    /// Matches [`Self::for_path_navigation`] exactly except that the collision
+    /// context reads the captured facts instead of a live entity, so an async
+    /// path job can run without borrowing the mob.
+    pub const fn for_path_navigation_with_facts(
+        world: &'a Arc<World>,
+        facts: EntityContextFacts,
+    ) -> Self {
+        Self {
+            world,
+            source: None,
+            source_facts: Some(facts),
             include_entity_collisions: false,
         }
     }
@@ -497,13 +547,16 @@ impl<'a> WorldCollisionProvider<'a> {
             BlockCollisionContext::entity(entity_bottom, descending)
         };
 
-        if let Some(source) = self.source {
+        let facts = if let Some(source) = self.source {
+            Some(entity_context_facts(source))
+        } else {
+            self.source_facts
+        };
+        if let Some(facts) = facts {
             context
-                .with_fall_distance(source.fall_distance())
-                .with_can_walk_on_powder_snow(PowderSnowBlock::can_entity_walk_on_powder_snow(
-                    source,
-                ))
-                .with_falling_block(source.entity_type() == &vanilla_entities::FALLING_BLOCK)
+                .with_fall_distance(facts.fall_distance)
+                .with_can_walk_on_powder_snow(facts.can_walk_on_powder_snow)
+                .with_falling_block(facts.is_falling_block)
         } else {
             context
         }

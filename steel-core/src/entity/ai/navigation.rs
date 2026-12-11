@@ -10,8 +10,10 @@ use steel_math::fast_floor;
 use steel_registry::REGISTRY;
 use steel_registry::vanilla_block_tags::BlockTag;
 use steel_utils::BlockPos;
+use steel_utils::locks::SyncMutex;
 
 use crate::entity::ai::path::{Path, PathType, PathTypeCache, PathfindingContext};
+use crate::entity::ai::path_jobs::{AsyncPathCompletion, AsyncSearchParams};
 use crate::entity::ai::pathfinder::{PathFinder, PathRequest};
 use crate::entity::ai::walk::{WalkNodeCollision, WalkNodeEvaluator};
 use crate::world::LevelReader;
@@ -22,6 +24,8 @@ const MAX_TIME_RECOMPUTE: i64 = 20;
 const MAX_VISITED_NODES_SCALE: f32 = 16.0;
 const STUCK_CHECK_INTERVAL: i32 = 100;
 const STUCK_THRESHOLD_DISTANCE_FACTOR: f32 = 0.25;
+/// Ticks after which an off-thread path job that never reported is abandoned.
+const ASYNC_JOB_EXPIRE_TICKS: i64 = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NavigationPathRequest<'a> {
@@ -58,6 +62,78 @@ impl PartialEq for NavRecomputeFlag {
     }
 }
 
+/// Why the navigation started an off-thread path search.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum AsyncJobIntent {
+    /// A delayed recompute request (vanilla `PathNavigation` recompute flow).
+    Recompute(NavigationRecomputeRequest),
+    /// A goal `move_to` request that starts walking once the path lands.
+    MoveTo {
+        /// The speed modifier the goal asked for.
+        speed_modifier: f64,
+    },
+}
+
+/// What the tick thread should do with a completed off-thread search.
+#[derive(Debug)]
+pub(crate) enum AsyncPathApplication {
+    /// Land a delayed navigation recomputation.
+    Recompute {
+        /// The original recompute request.
+        request: NavigationRecomputeRequest,
+        /// The finished search result, `None` when no path exists.
+        path: Option<Path>,
+    },
+    /// Land a goal `move_to` request.
+    MoveTo {
+        /// The speed modifier the goal asked for.
+        speed_modifier: f64,
+        /// The finished search result, `None` when no path exists.
+        path: Option<Path>,
+    },
+}
+
+/// In-flight off-thread search bookkeeping.
+///
+/// Like [`NavRecomputeFlag`] this is transient worker state, so it always
+/// compares equal: two navigations that differ only in a running job are the
+/// same navigation.
+#[derive(Debug, Clone)]
+struct AsyncJobState {
+    /// Sequence number of the current job; bumped whenever it is superseded.
+    seq: u64,
+    /// Whether a job is currently computing.
+    in_flight: bool,
+    /// What the current job was started for.
+    intent: AsyncJobIntent,
+    /// Game time the current job was submitted at (expiry clock).
+    submit_game_time: i64,
+    /// Result slot shared with the worker.
+    slot: Option<Arc<SyncMutex<Option<AsyncPathCompletion>>>>,
+}
+
+impl PartialEq for AsyncJobState {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl AsyncJobState {
+    const fn new() -> Self {
+        Self {
+            seq: 0,
+            in_flight: false,
+            intent: AsyncJobIntent::Recompute(NavigationRecomputeRequest {
+                target_pos: BlockPos::ZERO,
+                reach_range: 0,
+                game_time: 0,
+            }),
+            submit_game_time: 0,
+            slot: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PathNavigation {
     path: Option<Path>,
@@ -86,6 +162,7 @@ pub struct PathNavigation {
     avoid_sun: bool,
     can_path_to_targets_below_surface: bool,
     recompute_flag: NavRecomputeFlag,
+    async_job: AsyncJobState,
 }
 
 impl PathNavigation {
@@ -118,6 +195,7 @@ impl PathNavigation {
             avoid_sun: false,
             can_path_to_targets_below_surface: false,
             recompute_flag: NavRecomputeFlag(None),
+            async_job: AsyncJobState::new(),
         }
     }
 
@@ -135,6 +213,7 @@ impl PathNavigation {
         if let Some(flag) = &self.recompute_flag.0 {
             let eligible = !self.done
                 && !self.has_delayed_recomputation
+                && !self.async_job.in_flight
                 && self
                     .path
                     .as_ref()
@@ -190,9 +269,14 @@ impl PathNavigation {
         self.max_visited_nodes_multiplier = max_visited_nodes_multiplier;
     }
 
+    /// Whether the mob has no path work pending.
+    ///
+    /// Returns `false` while an off-thread search is in flight so goals that
+    /// gate on `is_done` (vanilla `!navigation.isDone()`) hold across the
+    /// one-to-two tick async gap instead of stopping the moment they start.
     #[must_use]
     pub const fn is_done(&self) -> bool {
-        self.done
+        self.done && !self.async_job.in_flight
     }
 
     #[must_use]
@@ -269,6 +353,7 @@ impl PathNavigation {
     }
 
     pub fn stop(&mut self) {
+        self.invalidate_async_job();
         self.path = None;
         self.done = true;
         self.sync_recompute_flag();
@@ -436,6 +521,7 @@ impl PathNavigation {
         speed_modifier: f64,
         mob_position: DVec3,
     ) -> bool {
+        self.invalidate_async_job();
         self.direct_target = None;
         if path.node_count() == 0 {
             self.path = None;
@@ -506,11 +592,13 @@ impl PathNavigation {
         self.last_stuck_check = self.tick;
         self.last_stuck_check_pos = mob_position;
         self.done = false;
+        self.invalidate_async_job();
         self.sync_recompute_flag();
         true
     }
 
     pub fn set_direct_target(&mut self, target: DVec3, speed_modifier: f64) {
+        self.invalidate_async_job();
         self.path = None;
         self.direct_target = Some(target);
         self.target_pos = Some(BlockPos::new(
@@ -579,6 +667,14 @@ impl PathNavigation {
         game_time: i64,
         can_update_path: bool,
     ) -> Option<NavigationRecomputeRequest> {
+        if self.async_job.in_flight {
+            // An off-thread search is already computing against fresher blocks
+            // than this event saw; remember the demand so a follow-up recompute
+            // runs once the job lands.
+            self.has_delayed_recomputation = true;
+            self.sync_recompute_flag();
+            return None;
+        }
         if game_time - self.time_last_recompute <= MAX_TIME_RECOMPUTE || !can_update_path {
             self.has_delayed_recomputation = true;
             self.sync_recompute_flag();
@@ -608,6 +704,7 @@ impl PathNavigation {
     }
 
     pub fn complete_recompute_path(&mut self, path: Option<Path>, game_time: i64) {
+        self.invalidate_async_job();
         self.direct_target = None;
         self.path = path;
         self.done = self.path.as_ref().is_none_or(Path::is_done);
@@ -616,9 +713,112 @@ impl PathNavigation {
         self.sync_recompute_flag();
     }
 
+    /// Captures search limits for one off-thread A* run.
+    ///
+    /// Mirrors the synchronous `create_path_to_targets` prologue exactly (same
+    /// `update_pathfinder_max_visited_nodes` + `max_path_length` calls under the
+    /// navigation lock) so async and sync runs visit the same node budget.
+    pub(crate) fn async_search_params(&mut self, follow_range: f64) -> AsyncSearchParams {
+        self.update_pathfinder_max_visited_nodes(follow_range);
+        AsyncSearchParams {
+            max_path_length: self.max_path_length(follow_range),
+            max_visited_nodes: self.path_finder.max_visited_nodes(),
+            max_visited_nodes_multiplier: self.max_visited_nodes_multiplier,
+        }
+    }
+
+    /// Starts an off-thread search, abandoning any in-flight job.
+    ///
+    /// Returns the job sequence number and the result slot to hand to
+    /// [`crate::entity::ai::path_jobs::submit_path_job`].
+    pub(crate) fn begin_async_job(
+        &mut self,
+        intent: AsyncJobIntent,
+        submit_game_time: i64,
+    ) -> (u64, Arc<SyncMutex<Option<AsyncPathCompletion>>>) {
+        self.invalidate_async_job();
+        let seq = self.async_job.seq;
+        let slot = Arc::new(SyncMutex::new(None));
+        self.async_job.slot = Some(Arc::clone(&slot));
+        self.async_job.in_flight = true;
+        self.async_job.intent = intent;
+        self.async_job.submit_game_time = submit_game_time;
+        self.sync_recompute_flag();
+        (seq, slot)
+    }
+
+    /// Drains a finished off-thread search, or expires a job that never
+    /// reported within [`ASYNC_JOB_EXPIRE_TICKS`].
+    #[must_use]
+    pub(crate) fn take_async_completion(&mut self, game_time: i64) -> Option<AsyncPathApplication> {
+        if !self.async_job.in_flight {
+            return None;
+        }
+        let Some(slot) = self.async_job.slot.clone() else {
+            self.invalidate_async_job();
+            return None;
+        };
+        let Some(completion) = slot.lock().take() else {
+            // A panicked worker or a shut-down pool must not park the
+            // navigation forever; expire and let goals re-request.
+            if game_time - self.async_job.submit_game_time > ASYNC_JOB_EXPIRE_TICKS {
+                self.invalidate_async_job();
+            }
+            return None;
+        };
+        debug_assert_eq!(
+            completion.seq, self.async_job.seq,
+            "async result slot delivered a stale job"
+        );
+        if completion.seq != self.async_job.seq {
+            return None;
+        }
+        self.async_job.in_flight = false;
+        self.async_job.slot = None;
+        Some(match self.async_job.intent {
+            AsyncJobIntent::Recompute(request) => AsyncPathApplication::Recompute {
+                request,
+                path: completion.path,
+            },
+            AsyncJobIntent::MoveTo { speed_modifier } => AsyncPathApplication::MoveTo {
+                speed_modifier,
+                path: completion.path,
+            },
+        })
+    }
+
+    /// Lands a completed recompute search exactly like the synchronous
+    /// `complete_recompute_path` flow, except that `has_delayed_recomputation`
+    /// keeps its value: a block-change event that fired while the job was in
+    /// flight still deserves a follow-up search against the landed path.
+    pub(crate) fn complete_async_recompute(
+        &mut self,
+        path: Option<Path>,
+        request: NavigationRecomputeRequest,
+    ) {
+        if let Some(path) = &path {
+            self.target_pos = Some(path.target());
+            self.reach_range = request.reach_range;
+            self.reset_stuck_timeout();
+        }
+        self.direct_target = None;
+        self.path = path;
+        self.done = self.path.as_ref().is_none_or(Path::is_done);
+        self.time_last_recompute = request.game_time;
+        self.sync_recompute_flag();
+    }
+
+    /// Cancels any in-flight off-thread search; its result is discarded when
+    /// the worker finally reports into the orphaned slot.
+    fn invalidate_async_job(&mut self) {
+        self.async_job.seq = self.async_job.seq.wrapping_add(1);
+        self.async_job.in_flight = false;
+        self.async_job.slot = None;
+    }
+
     #[must_use]
     pub fn should_recompute_path(&self, pos: BlockPos, mob_position: DVec3) -> bool {
-        if self.has_delayed_recomputation {
+        if self.has_delayed_recomputation || self.async_job.in_flight {
             return false;
         }
 
@@ -833,10 +1033,14 @@ mod tests {
     use steel_utils::{BlockPos, BlockStateId, WorldAabb};
     use steel_worldgen::density_functions::overworld::OverworldNoiseSettings;
 
-    use super::{NavigationPathRequest, NavigationTickContext, PathNavigation};
+    use super::{
+        AsyncJobIntent, AsyncPathApplication, NavigationPathRequest, NavigationRecomputeRequest,
+        NavigationTickContext, PathNavigation,
+    };
     use crate::behavior::init_behaviors;
     use crate::entity::ai::node::Node;
     use crate::entity::ai::path::{Path, PathType, PathfindingMalus};
+    use crate::entity::ai::path_jobs::AsyncPathCompletion;
     use crate::entity::ai::walk::{MobPathSettings, WalkNodeEvaluator};
     use crate::world::LevelReader;
 
@@ -1642,5 +1846,130 @@ mod tests {
         assert!(path.can_reach());
         assert_eq!(navigation.target_pos(), Some(BlockPos::new(2, 64, 0)));
         assert_eq!(navigation.reach_range(), 0);
+    }
+
+    #[test]
+    fn async_job_lands_recompute_result() {
+        let mut navigation = PathNavigation::new();
+        let request = NavigationRecomputeRequest {
+            target_pos: BlockPos::new(2, 64, 0),
+            reach_range: 0,
+            game_time: 30,
+        };
+        let (seq, slot) = navigation.begin_async_job(AsyncJobIntent::Recompute(request), 30);
+        assert!(
+            !navigation.is_done(),
+            "in-flight jobs keep goals alive across the async gap"
+        );
+
+        *slot.lock() = Some(AsyncPathCompletion {
+            seq,
+            path: Some(Path::new(
+                vec![Node::new(1, 64, 0), Node::new(2, 64, 0)],
+                BlockPos::new(2, 64, 0),
+                true,
+            )),
+        });
+
+        let Some(AsyncPathApplication::Recompute {
+            request: landed,
+            path,
+        }) = navigation.take_async_completion(31)
+        else {
+            panic!("completion should land");
+        };
+        assert_eq!(landed, request);
+        navigation.complete_async_recompute(path, landed);
+
+        assert!(!navigation.is_done());
+        assert_eq!(navigation.target_pos(), Some(BlockPos::new(2, 64, 0)));
+        assert_eq!(navigation.path().map(Path::node_count), Some(2));
+    }
+
+    #[test]
+    fn async_job_expires_when_worker_never_reports() {
+        let mut navigation = PathNavigation::new();
+        let request = NavigationRecomputeRequest {
+            target_pos: BlockPos::new(2, 64, 0),
+            reach_range: 0,
+            game_time: 0,
+        };
+        let _ = navigation.begin_async_job(AsyncJobIntent::Recompute(request), 0);
+        assert!(!navigation.is_done());
+
+        assert!(navigation.take_async_completion(5).is_none());
+        assert!(!navigation.is_done(), "still inside the expiry window");
+
+        assert!(navigation.take_async_completion(25).is_none());
+        assert!(
+            navigation.is_done(),
+            "an expired job must not park the navigation"
+        );
+    }
+
+    #[test]
+    fn async_job_is_cancelled_by_stop() {
+        let mut navigation = PathNavigation::new();
+        let (seq, slot) =
+            navigation.begin_async_job(AsyncJobIntent::MoveTo { speed_modifier: 1.0 }, 0);
+        navigation.stop();
+        assert!(navigation.is_done());
+
+        // The orphaned worker still reports; the stale result must be ignored.
+        *slot.lock() = Some(AsyncPathCompletion {
+            seq,
+            path: Some(Path::new(
+                vec![Node::new(1, 64, 0)],
+                BlockPos::new(1, 64, 0),
+                true,
+            )),
+        });
+        assert!(navigation.take_async_completion(1).is_none());
+        assert!(navigation.is_done());
+    }
+
+    #[test]
+    fn async_job_superseded_by_move_to_discards_old_result() {
+        let mut navigation = PathNavigation::new();
+        let (old_seq, old_slot) =
+            navigation.begin_async_job(AsyncJobIntent::MoveTo { speed_modifier: 1.0 }, 0);
+        let (new_seq, new_slot) =
+            navigation.begin_async_job(AsyncJobIntent::MoveTo { speed_modifier: 1.0 }, 1);
+        assert_ne!(old_seq, new_seq);
+
+        // The superseded worker reports late into its orphaned slot; the new
+        // job is still the one the navigation is waiting for.
+        *old_slot.lock() = Some(AsyncPathCompletion {
+            seq: old_seq,
+            path: None,
+        });
+        assert!(
+            navigation.take_async_completion(2).is_none(),
+            "the replacement job is still in flight"
+        );
+
+        *new_slot.lock() = Some(AsyncPathCompletion {
+            seq: new_seq,
+            path: Some(Path::new(
+                vec![Node::new(1, 64, 0)],
+                BlockPos::new(1, 64, 0),
+                true,
+            )),
+        });
+        let Some(AsyncPathApplication::MoveTo {
+            speed_modifier,
+            path,
+        }) = navigation.take_async_completion(2)
+        else {
+            panic!("replacement job completion should land");
+        };
+        assert_eq!(speed_modifier.to_bits(), 1.0_f64.to_bits());
+        assert!(move_to(
+            &mut navigation,
+            path.expect("replacement job found a path"),
+            speed_modifier,
+            DVec3::new(0.5, 64.0, 0.5)
+        ));
+        assert!(!navigation.is_done());
     }
 }

@@ -10,6 +10,7 @@ pub mod goal;
 pub mod navigation;
 pub mod node;
 pub mod path;
+pub(crate) mod path_jobs;
 pub mod pathfinder;
 pub(crate) mod sensing;
 pub(crate) mod targeting;
