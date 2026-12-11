@@ -204,7 +204,7 @@ pub(crate) fn insert_full_chunk(
     world
         .chunk_map
         .activate_block_entities(slice::from_ref(&holder));
-    world.chunk_map.rebuild_ticking_chunk_snapshot();
+    let _ = world.chunk_map.rebuild_ticking_chunk_snapshot();
     holder
 }
 

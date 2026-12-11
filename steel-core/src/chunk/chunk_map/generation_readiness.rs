@@ -1,12 +1,25 @@
 use super::{
     Arc, ChunkGenerationTask, ChunkHolder, ChunkMap, ChunkPos, ChunkStatus, ChunkTicketLevel,
-    FullNeighborhoodCounts, FullNeighborhoodError, FullNeighborhoodIndex, FullPublication,
-    FxHashMap, GENERATION_THREAD_MULTIPLE, GenerationTaskPriority, Instant, LoadLevelChange,
-    Ordering, PackedChunkPos, PostProcessGenerationError, ReadinessReconcileResult,
+    Duration, FullNeighborhoodCounts, FullNeighborhoodError, FullNeighborhoodIndex,
+    FullPublication, FxHashMap, GENERATION_THREAD_MULTIPLE, GenerationTaskPriority, Instant,
+    LoadLevelChange, Ordering, PackedChunkPos, PostProcessGenerationError, ReadinessReconcileResult,
     RunningGenerationTaskPermit, TickableChunk, TickingChunkSnapshot, TickingReadiness,
     TickingReadinessCandidate, TickingReadinessChanger, instrument, is_block_ticking,
     is_entity_ticking, is_full,
 };
+
+/// What one ticking-snapshot rebuild produced, and how its time split.
+///
+/// The split exists only so the profiler can attribute a rebuild to either walking the map
+/// or reconciling the scheduled-tick index. Nothing in the rebuild depends on it.
+pub(crate) struct TickingSnapshotRebuild {
+    /// Number of block-ticking chunks in the published slice.
+    pub(crate) chunk_count: usize,
+    /// Time spent walking the map into the new slice.
+    pub(crate) build: Duration,
+    /// Time spent reconciling the scheduled-tick index against that slice.
+    pub(crate) scheduler: Duration,
+}
 
 impl ChunkMap {
     /// Schedules a new generation task.
@@ -342,7 +355,7 @@ impl ChunkMap {
     /// This runs only after lifecycle/readiness changes, never as fixed per-tick
     /// bookkeeping. The published snapshot owns holders but never component guards,
     /// so callbacks cannot retain section or chunk-component locks.
-    pub(crate) fn rebuild_ticking_chunk_snapshot(&self) -> usize {
+    pub(crate) fn rebuild_ticking_chunk_snapshot(&self) -> TickingSnapshotRebuild {
         // Size the buffers by the number of loaded chunks instead of a fixed guess.
         // At a big view distance most chunks are loaded and many of them tick, so a
         // fixed 512-element start grew by repeated reallocation and copied the whole
@@ -352,6 +365,7 @@ impl ChunkMap {
         //
         // `len()` is only a hint: the loop below can push fewer, and the extra
         // capacity is released when the vectors are converted into boxed slices.
+        let build_start = Instant::now();
         let expected = self.chunks.len();
         let mut block = Vec::with_capacity(expected);
         let mut random_chunk_indices = Vec::with_capacity(expected);
@@ -386,6 +400,8 @@ impl ChunkMap {
             true
         });
 
+        let build = build_start.elapsed();
+        let scheduler_start = Instant::now();
         if let Err(error) = self
             .world_gen_context
             .world()
@@ -395,6 +411,7 @@ impl ChunkMap {
                 "Full chunk scheduled-tick ownership invariant failed during ticking snapshot rebuild: {error:?}"
             );
         }
+        let scheduler = scheduler_start.elapsed();
 
         let ticking_chunk_count = block.len();
         self.ticking_chunks.store(Arc::new(TickingChunkSnapshot {
@@ -402,7 +419,11 @@ impl ChunkMap {
             random_chunk_indices: random_chunk_indices.into_boxed_slice(),
             entity_indices: entity_indices.into_boxed_slice(),
         }));
-        ticking_chunk_count
+        TickingSnapshotRebuild {
+            chunk_count: ticking_chunk_count,
+            build,
+            scheduler,
+        }
     }
 
     pub(super) fn ticking_snapshot_membership(

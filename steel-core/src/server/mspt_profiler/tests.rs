@@ -278,7 +278,7 @@ fn build_terrain_floor(world: &Arc<World>, radius_chunks: i32) {
             let _ = insert_entity_ticking_chunk(world, ChunkPos::new(cx, cz));
         }
     }
-    world.chunk_map.rebuild_ticking_chunk_snapshot();
+    let _ = world.chunk_map.rebuild_ticking_chunk_snapshot();
 
     let stone = vanilla_blocks::STONE.default_state();
     let dirt = vanilla_blocks::DIRT.default_state();
@@ -1123,7 +1123,7 @@ fn mspt_probe_single_player_survival() {
             let _ = insert_entity_ticking_chunk_with_floor(world, ChunkPos::new(cx, cz), true);
         }
     }
-    world.chunk_map.rebuild_ticking_chunk_snapshot();
+    let _ = world.chunk_map.rebuild_ticking_chunk_snapshot();
 
     // Realistic survival mob distribution: a few close, some in DAB ring, most distant (EAR).
     let mob_types: &[EntityTypeRef] = &[
@@ -1254,7 +1254,7 @@ fn mspt_probe_hundred_players_scale() {
             chunk_count += 1;
         }
     }
-    world.chunk_map.rebuild_ticking_chunk_snapshot();
+    let _ = world.chunk_map.rebuild_ticking_chunk_snapshot();
 
     let mob_types: &[EntityTypeRef] = &[
         &vanilla_entities::COW,
@@ -1363,7 +1363,7 @@ fn smart_activation_wakes_entities_predictively_on_player_movement() {
             let _ = insert_entity_ticking_chunk_with_floor(world, ChunkPos::new(cx, cz), true);
         }
     }
-    world.chunk_map.rebuild_ticking_chunk_snapshot();
+    let _ = world.chunk_map.rebuild_ticking_chunk_snapshot();
 
     // Spawn a cow 40 blocks east (outside animal activation range 24, inside predictive reach 48).
     let cow = spawn_entity(

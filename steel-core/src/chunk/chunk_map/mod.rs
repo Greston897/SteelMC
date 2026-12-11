@@ -1421,6 +1421,18 @@ impl ChunkMap {
                 "Only rebuild ticking snapshot on actual membership changes.",
             ),
             (
+                "chunk.ticking_snapshot_build",
+                scheduling.ticking_snapshot_build,
+                "steel-core/src/chunk/chunk_map/generation_readiness.rs",
+                "Walk the chunk map into the new ticking slice.",
+            ),
+            (
+                "chunk.ticking_snapshot_scheduler",
+                scheduling.ticking_snapshot_scheduler,
+                "steel-core/src/world/tick_scheduler/scheduler.rs (reconcile_active_chunks)",
+                "Rebuild the active scheduled-tick index for the new slice.",
+            ),
+            (
                 "chunk.schedule_generation",
                 scheduling.schedule_generation,
                 "steel-core/src/chunk/chunk_map/mod.rs (schedule_generation)",
@@ -1635,8 +1647,11 @@ impl ChunkMap {
         if rebuild_ticking_snapshot {
             let _span = tracing::trace_span!("ticking_snapshot_rebuild").entered();
             let start = Instant::now();
-            timings.rebuilt_ticking_chunk_count = self.rebuild_ticking_chunk_snapshot();
+            let rebuild = self.rebuild_ticking_chunk_snapshot();
+            timings.rebuilt_ticking_chunk_count = rebuild.chunk_count;
             timings.ticking_snapshot_rebuild = start.elapsed();
+            timings.ticking_snapshot_build = rebuild.build;
+            timings.ticking_snapshot_scheduler = rebuild.scheduler;
         }
 
         {

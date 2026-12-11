@@ -367,7 +367,7 @@ fn powered_dispenser_initializes_firework_lifetime_source_and_straight_angled_fl
         holder.set_simulation_level(Some(ChunkTicketLevel::ENTITY_TICKING_CHUNK));
         holder.transition_ticking_readiness(EntityTicking);
         world.update_entity_chunk_visibility(chunk_pos, holder.entity_visibility());
-        world.chunk_map.rebuild_ticking_chunk_snapshot();
+        let _ = world.chunk_map.rebuild_ticking_chunk_snapshot();
         world.set_block(
             SOURCE,
             vanilla_blocks::DISPENSER
