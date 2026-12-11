@@ -2782,36 +2782,20 @@ fn a_partial_block_counters_with_the_vanilla_half_strength_knockback() {
     let defender = test_player(Arc::clone(world));
     let attacker = TestPlayerBuilder::new(Arc::clone(world), "Attacker", 2).build();
 
-    defender
-        .base
-        .set_position_local(DVec3::new(0.0, 64.0, 0.0));
-    attacker
-        .base
-        .set_position_local(DVec3::new(0.0, 64.0, 2.0));
+    defender.base.set_position_local(DVec3::new(0.0, 64.0, 0.0));
+    attacker.base.set_position_local(DVec3::new(0.0, 64.0, 2.0));
     let source = DamageSource::environment(&vanilla_damage_types::MOB_ATTACK)
         .with_source_position(attacker.position());
 
     // A full block stands its ground.
-    LivingEntity::blocked_by_item(
-        attacker.as_ref(),
-        defender.as_ref(),
-        &source,
-        40.0,
-        true,
-    );
+    LivingEntity::blocked_by_item(attacker.as_ref(), defender.as_ref(), &source, 40.0, true);
     assert!(
         defender.velocity().length_squared() < 1e-12,
         "a full block must not knock anyone"
     );
 
     // A partial block counters along `defender - attacker` with strength 0.5.
-    LivingEntity::blocked_by_item(
-        attacker.as_ref(),
-        defender.as_ref(),
-        &source,
-        40.0,
-        false,
-    );
+    LivingEntity::blocked_by_item(attacker.as_ref(), defender.as_ref(), &source, 40.0, false);
     let velocity = defender.velocity();
     assert!(
         (velocity.z - 0.5).abs() < 1e-9,
