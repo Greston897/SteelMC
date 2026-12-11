@@ -98,6 +98,16 @@ async_pathfinding = true
 async_pathfinding_threads = 0
 
 # Optional worker counts for server thread pools. 0 or omitted uses each pool's automatic default.
+#
+# Core allocation strategy: CPU-bound pools (tick loop, chunk generation, chunk
+# encoding) are sized so their total never exceeds `cores`, so no pool starves
+# another and no core idles. The tick loop gets the largest single share because
+# it owns MSPT; chunk generation absorbs the remainder. I/O-bound pools (chunk
+# runtime, packet workers) may exceed the budget on purpose: they mostly wait.
+# The async pathfinding pool (`async_pathfinding_threads` above) is bursty and
+# cgroup-aware: on a small container it stays at one worker so it accelerates
+# pathfinding without stealing tick-loop cores. To pin work away from the tick
+# loop, lower `main_runtime`/`chunk_generation` and let `cores` cover the rest.
 [server.threads]
 # CPU cores this server may use. 0 detects the real limit: the smaller of the
 # OS affinity mask and any cgroup quota, so a Pterodactyl/Docker container
