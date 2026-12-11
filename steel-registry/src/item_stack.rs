@@ -1561,10 +1561,7 @@ impl ItemStack {
         // below cannot find a difference. Menus compare dozens of slots per
         // player per tick and almost every comparison lands here, so skipping
         // the walk is what keeps container sync cheap on crowded servers.
-        if self.patch.is_empty()
-            && other.patch.is_empty()
-            && self.item().key == other.item().key
-        {
+        if self.patch.is_empty() && other.patch.is_empty() && self.item().key == other.item().key {
             return true;
         }
         for key in self.prototype().keys() {
