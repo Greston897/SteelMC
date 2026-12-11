@@ -217,7 +217,7 @@ struct TickingReadinessCandidate {
 struct TickingReadinessChanger {
     /// Whether the change moves the chunk into another ticking band.
     band_changed: bool,
-    /// The holder to drop from the Full-neighbourhood index, when the change
+    /// The holder to drop from the Full-neighborhood index, when the change
     /// leaves the Full band.
     removal: Option<Arc<ChunkHolder>>,
     /// New load level, or `None` when the chunk is being unloaded.

@@ -315,7 +315,7 @@ impl ChunkMap {
             let mut neighborhood = self.full_neighborhood.lock();
             // Readiness follows two things only: the position's own ticking band
             // (`prepare_ticking_readiness_demotions` marks exactly the positions
-            // whose band changed, earlier in this same pass) and the neighbourhood
+            // whose band changed, earlier in this same pass) and the neighborhood
             // counts (`change_counts` marks every centre that crosses a readiness
             // threshold, including a centre moved by its own contributor). So
             // reconciling the contributors is enough; a blanket mark of every
