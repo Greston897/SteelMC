@@ -12,7 +12,7 @@
 use glam::DVec3;
 
 use super::selector::{Goal, GoalControls};
-use crate::entity::{LivingEntity, PathfinderMob, SharedEntity};
+use crate::entity::{PathfinderMob, SharedEntity};
 use crate::inventory::equipment::EquipmentSlot;
 use steel_registry::vanilla_items;
 use steel_utils::types::{Difficulty, InteractionHand};

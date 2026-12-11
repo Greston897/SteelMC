@@ -708,8 +708,8 @@ impl Mob for BeeEntity {
     fn custom_server_ai_step(&self) {
         Animal::custom_server_ai_step_animal(self);
         if let Some(world) = self.level() {
-            self.tick_sting_death(world);
-            self.update_persistent_anger(world);
+            self.tick_sting_death(&world);
+            self.update_persistent_anger(&world);
         }
     }
 
