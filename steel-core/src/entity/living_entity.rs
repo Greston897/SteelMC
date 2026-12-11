@@ -761,11 +761,24 @@ pub trait LivingEntity: Entity {
             damage = 0.0;
         }
 
-        // Vanilla `LivingEntity.blockUsingItem`: a blocking entity facing the
-        // damage source reduces the damage by the `blocks_attacks` rule.
+        // Vanilla `LivingEntity.applyItemBlocking`: a blocking entity facing
+        // the damage source absorbs damage through the `blocks_attacks` rule.
+        // A successful melee block runs `blockUsingItem`: the attacker takes
+        // the shield counter-knockback (only on partial blocks) and an
+        // axe-wielding attacker disables the defender's block.
+        let mut damage_after_block = damage;
         if !source.is(&vanilla_damage_type_tags::DamageTypeTag::BYPASSES_SHIELD) {
-            self.apply_weapon_shield_disable(source);
-            damage = self.block_using_item(world, source, damage);
+            damage_after_block = self.block_using_item(world, source, damage);
+        }
+        let damage_blocked = damage - damage_after_block;
+        let blocked = damage_blocked > 0.0;
+        damage = damage_after_block;
+        if blocked
+            && !source.is(&vanilla_damage_type_tags::DamageTypeTag::IS_PROJECTILE)
+            && let Some(attacker) = source.direct_entity().and_then(|e| e.as_living_entity())
+        {
+            // Vanilla passes `damageBlocked >= damage` as `fullyBlocked`.
+            self.block_using_item_attacker(attacker, source, amount, damage_blocked >= amount);
         }
         if source.is(&vanilla_damage_type_tags::DamageTypeTag::IS_FREEZING)
             && REGISTRY
@@ -774,9 +787,14 @@ pub trait LivingEntity: Entity {
         {
             damage *= 5.0;
         }
-        // Vanilla `LivingEntity.hurtServer` → `damageHelmet`: a damaging hit
-        // wears down the helmet in the head slot.
-        self.damage_helmet(source, damage);
+        // Vanilla `LivingEntity.hurtServer`: a `DAMAGES_HELMET` hit with a
+        // non-empty head slot damages the helmet and is reduced by 25%.
+        if source.is(&vanilla_damage_type_tags::DamageTypeTag::DAMAGES_HELMET)
+            && self.has_item_in_slot(EquipmentSlot::Head)
+        {
+            self.damage_helmet(source, damage);
+            damage *= 0.75;
+        }
         if !damage.is_finite() {
             damage = f32::MAX;
         }
@@ -802,7 +820,10 @@ pub trait LivingEntity: Entity {
 
         self.before_actually_hurt(source, effective_amount);
         self.actually_hurt(world, source, effective_amount);
-        self.run_mob_hurt_effect_hooks(source);
+        // Vanilla `MobEffect.onMobHurt` runs only when the hit counts.
+        if !blocked || damage > 0.0 {
+            self.run_mob_hurt_effect_hooks(source);
+        }
         if took_full_damage {
             self.living_base().begin_hurt_animation();
         }
@@ -810,11 +831,17 @@ pub trait LivingEntity: Entity {
         self.resolve_player_responsible_for_damage(source);
 
         if took_full_damage {
-            self.broadcast_damage_event(world, source);
-            if !source.is(&vanilla_damage_type_tags::DamageTypeTag::NO_IMPACT) {
+            // Vanilla: a blocked hit plays the block effects instead of the
+            // damage event, so the client shows no red flash or hurt sound.
+            if !blocked {
+                self.broadcast_damage_event(world, source);
+            }
+            if !source.is(&vanilla_damage_type_tags::DamageTypeTag::NO_IMPACT)
+                && (!blocked || damage > 0.0)
+            {
                 self.mark_hurt();
             }
-            self.apply_damage_knockback(source);
+            self.apply_damage_knockback(source, blocked);
         }
 
         if self.is_dead_or_dying() {
@@ -834,9 +861,14 @@ pub trait LivingEntity: Entity {
             self.play_secondary_hurt_sound(source);
         }
 
-        self.record_last_damage_source(source);
+        // Vanilla: a fully absorbed hit reports `success == false` to callers
+        // (arrows deflect off the shield, attackers get no combat credit).
+        let success = !blocked || damage > 0.0;
+        if success {
+            self.record_last_damage_source(source);
+        }
 
-        true
+        success
     }
 
     /// Hook before applying damage after vanilla reductions.
@@ -1057,14 +1089,20 @@ pub trait LivingEntity: Entity {
     }
 
     /// Applies vanilla hurt knockback for a damage source.
-    fn apply_damage_knockback(&self, source: &DamageSource) {
+    ///
+    /// Vanilla always applies the 0.4 knockback (unless `NO_KNOCKBACK`), but
+    /// calls `indicateDamage` — the client hurt tilt — only when the hit was
+    /// not blocked; a full block must look like a clean guard, not a hit.
+    fn apply_damage_knockback(&self, source: &DamageSource, blocked: bool) {
         if source.is(&vanilla_damage_type_tags::DamageTypeTag::NO_KNOCKBACK) {
             return;
         }
 
         let (xd, zd) = self.damage_knockback_direction(source);
         self.knockback(DAMAGE_KNOCKBACK_POWER, xd, zd);
-        self.indicate_damage(xd, zd);
+        if !blocked {
+            self.indicate_damage(xd, zd);
+        }
     }
 
     /// Returns the horizontal direction used by vanilla damage knockback.
@@ -1150,25 +1188,57 @@ pub trait LivingEntity: Entity {
         );
     }
 
-    /// Vanilla `LivingEntity.hurtServer` shield-disable step: a hit from a
+    /// Vanilla `LivingEntity.blockUsingItem(level, attacker)`: runs when a
+    /// melee hit is (partially) blocked. The attacker takes the shield
+    /// counter-knockback, and a disabling weapon turns the defender's block
+    /// off (vanilla puts the second step in `Player.blockUsingItem`).
+    fn block_using_item_attacker(
+        &self,
+        attacker: &dyn LivingEntity,
+        source: &DamageSource,
+        damage: f32,
+        fully_blocked: bool,
+    ) {
+        if let Some(defender) = self.as_living_entity() {
+            attacker.blocked_by_item(defender, source, damage, fully_blocked);
+        }
+        self.apply_weapon_shield_disable(attacker);
+    }
+
+    /// Vanilla `LivingEntity.blockedByItem`: a melee attacker whose hit is
+    /// only partially blocked knocks the defender back 0.5; a full block
+    /// leaves the defender standing (vanilla gates the knockback on
+    /// `!fullyBlocked`).
+    fn blocked_by_item(
+        &self,
+        defender: &dyn LivingEntity,
+        _source: &DamageSource,
+        _damage: f32,
+        fully_blocked: bool,
+    ) {
+        if !fully_blocked {
+            defender.knockback(
+                0.5,
+                defender.position().x - self.position().x,
+                defender.position().z - self.position().z,
+            );
+        }
+    }
+
+    /// Vanilla `Player.blockUsingItem` shield-disable step: a hit from a
     /// `minecraft:weapon` whose `disable_blocking_for_seconds` is non-zero (every
     /// vanilla axe, 5 seconds) turns the victim's shield off for that long.
     ///
     /// The weapon is the attacker's main-hand item, reached through the damage
     /// source's causing entity, which matches vanilla's
     /// `getWeaponItem(damageSource)`.
-    fn apply_weapon_shield_disable(&self, source: &DamageSource) {
-        let Some(attacker) = source.causing_entity() else {
-            return;
-        };
+    fn apply_weapon_shield_disable(&self, attacker: &dyn LivingEntity) {
         let mut disable_seconds = 0.0_f32;
-        if let Some(attacker) = attacker.as_living_entity() {
-            attacker.with_equipment_slot(EquipmentSlot::MainHand, &mut |stack| {
-                if let Some(weapon) = stack.get(WEAPON) {
-                    disable_seconds = weapon.disable_blocking_for_seconds;
-                }
-            });
-        }
+        attacker.with_equipment_slot(EquipmentSlot::MainHand, &mut |stack| {
+            if let Some(weapon) = stack.get(WEAPON) {
+                disable_seconds = weapon.disable_blocking_for_seconds;
+            }
+        });
         if disable_seconds <= 0.0 {
             return;
         }
@@ -1230,6 +1300,14 @@ pub trait LivingEntity: Entity {
         {
             return damage;
         }
+        // Vanilla `applyItemBlocking`: piercing arrows pass through the block.
+        if source
+            .direct_entity()
+            .and_then(|entity| entity.as_projectile())
+            .is_some_and(|projectile| projectile.arrow_pierce_level() > 0)
+        {
+            return damage;
+        }
         // Vanilla falls back to the target position when the source has none.
         let source_position = source.source_position().unwrap_or_else(|| self.position());
         let delta = source_position - self.position();
@@ -1237,12 +1315,16 @@ pub trait LivingEntity: Entity {
         if horizontal.length_squared() < f64::EPSILON {
             return damage;
         }
-        let view = DVec3::new(self.look_angle().x, 0.0, self.look_angle().z);
-        if view.length_squared() < f64::EPSILON {
-            return damage;
-        }
+        // Vanilla `calculateViewVector(0.0F, this.getYHeadRot())`: the blocking
+        // arc uses the yaw-only view vector, so a steep look angle never
+        // shrinks it and exactly head-on pitch cannot fail the block.
+        let yaw = self.living_base().y_head_rot().to_radians();
+        let view = DVec3::new(-f64::from(yaw.sin()), 0.0, f64::from(yaw.cos()));
         // `DVec3::angle_between` returns radians in `[0, PI]`.
         let angle_degrees = view.angle_between(horizontal).to_degrees() as f32;
+        // Vanilla `BlocksAttacks.resolveBlockedDamage` sums `base + damage *
+        // factor` across every applicable reduction and clamps to the hit.
+        let mut damage_blocked = 0.0_f32;
         for reduction in blocks_attacks.damage_reductions() {
             let applies = reduction
                 .damage_types()
@@ -1250,19 +1332,15 @@ pub trait LivingEntity: Entity {
             if !applies || angle_degrees > reduction.horizontal_blocking_angle() {
                 continue;
             }
-            // Vanilla `DamageReduction` subtracts `base + damage * factor` from
-            // the hit: `base` is a flat amount and `factor` the fraction of the
-            // damage that is absorbed. The remainder never drops below zero.
-            let blocked = reduction.base() + damage * reduction.factor();
-            let reduced = (damage - blocked).max(0.0);
-            if reduced < damage {
-                // Vanilla plays the shield's own block sound on a successful block.
-                self.play_sound(&sound_events::ITEM_SHIELD_BLOCK, 1.0, 1.0);
-                self.damage_blocking_item(&blocks_attacks, source, damage);
-            }
-            return reduced;
+            damage_blocked += reduction.base() + damage * reduction.factor();
         }
-        damage
+        damage_blocked = damage_blocked.clamp(0.0, damage);
+        if damage_blocked > 0.0 {
+            // Vanilla plays the shield's own block sound on a successful block.
+            self.play_sound(&sound_events::ITEM_SHIELD_BLOCK, 1.0, 1.0);
+            self.damage_blocking_item(&blocks_attacks, source, damage_blocked);
+        }
+        damage - damage_blocked
     }
 
     /// Vanilla `BlocksAttacks.itemDamage`: a blocked hit above the component's
@@ -1275,11 +1353,11 @@ pub trait LivingEntity: Entity {
         damage: f32,
     ) {
         let item_damage = blocks_attacks.item_damage();
-        if damage <= item_damage.threshold() {
+        if damage < item_damage.threshold() {
             return;
         }
-        // Vanilla `Mth.ceil(base + damage * factor)`.
-        let amount = (item_damage.base() + damage * item_damage.factor()).ceil() as i32;
+        // Vanilla `ItemDamageFunction.apply`: `floor(base + damage * factor)`.
+        let amount = (item_damage.base() + damage * item_damage.factor()).floor() as i32;
         if amount <= 0 {
             return;
         }

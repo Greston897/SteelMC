@@ -1,6 +1,7 @@
 //! Vanilla-shaped goal selector and movement goals.
 
 mod avoid_entity;
+mod bow_attack;
 mod breath_air;
 mod breed_goal;
 mod climb_on_top_of_powder_snow;
@@ -42,6 +43,7 @@ mod try_find_liquid;
 mod water_avoiding_random_stroll;
 
 pub(crate) use avoid_entity::AvoidEntityGoal;
+pub(crate) use bow_attack::BowAttackGoal;
 pub(crate) use breath_air::BreathAirGoal;
 pub(crate) use breed_goal::BreedGoal;
 pub(crate) use climb_on_top_of_powder_snow::ClimbOnTopOfPowderSnowGoal;

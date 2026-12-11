@@ -22,8 +22,10 @@ use steel_registry::sound_event::SoundEventRef;
 use steel_registry::vanilla_damage_type_tags::DamageTypeTag;
 use steel_registry::vanilla_entity_data::IronGolemEntityData;
 use steel_registry::vanilla_entity_type_tags::EntityTypeTag;
+use steel_registry::item_stack::ItemStack;
 use steel_registry::vanilla_items::{IRON_INGOT, POPPY};
 use steel_registry::{REGISTRY, sound_events, vanilla_attributes};
+use steel_utils::entity_events::EntityStatus;
 use steel_utils::locks::SyncMutex;
 use steel_utils::types::InteractionHand;
 use steel_utils::{BlockPos, BlockStateId, DowncastType, DowncastTypeKey};
@@ -31,6 +33,7 @@ use steel_utils::{BlockPos, BlockStateId, DowncastType, DowncastTypeKey};
 use crate::behavior::InteractionResult;
 use crate::behavior::InteractionResult::Pass;
 use crate::behavior::InteractionResult::SuccessServer;
+use crate::enchantment_helper::{self, EnchantmentPostAttackContext};
 use crate::entity::ai::goal::{
     FloatGoal, HurtByTargetGoal, LookAtPlayerGoal, MeleeAttackGoal, MoveTowardsTargetGoal,
     NearestAttackableTargetGoal, RandomLookAroundGoal, WaterAvoidingRandomStrollGoal,
@@ -371,6 +374,42 @@ impl Mob for IronGolemEntity {
             player.inventory.lock().shrink_item_in_hand(hand, 1);
         }
         SuccessServer
+    }
+
+    /// Vanilla `IronGolem.doHurtTarget`: a raised-arms smash attack. The pose
+    /// reaches clients as entity event 4 (`StartAttacking`), damage rolls
+    /// `attackDamage / 2 + random(attackDamage)`, and a successful hit
+    /// launches the target 0.4 upward, scaled by knockback resistance.
+    fn do_hurt_target(&self, entity: &SharedEntity, world: &World, target: &SharedEntity) -> bool {
+        self.broadcast_entity_event(EntityStatus::StartAttacking);
+        let attack_damage = self
+            .attributes()
+            .lock()
+            .required_value(vanilla_attributes::ATTACK_DAMAGE) as f32;
+        let damage = if attack_damage as i32 > 0 {
+            attack_damage / 2.0 + f32::from(rand::random_range(0..attack_damage as i32))
+        } else {
+            attack_damage
+        };
+        let damage_source = self.mob_attack_damage_source(&ItemStack::empty(), entity);
+        let was_hurt = target.hurt(world, &damage_source, damage);
+        if was_hurt && let Some(living_target) = target.as_living_entity() {
+            let scale = (1.0 - living_target.knockback_resistance()).max(0.0);
+            living_target.set_velocity(
+                living_target.velocity() + DVec3::new(0.0, 0.4 * scale, 0.0),
+            );
+            living_target.mark_velocity_sync();
+        }
+        if was_hurt {
+            let post_attack_context = EnchantmentPostAttackContext::new(target, &damage_source);
+            enchantment_helper::do_post_attack_effects_from_item(
+                world,
+                &ItemStack::empty(),
+                &post_attack_context,
+            );
+        }
+        self.play_sound(&sound_events::ENTITY_IRON_GOLEM_ATTACK, 1.0, 1.0);
+        was_hurt
     }
 
     fn tick_goal_selectors(&self, entity: &SharedEntity) {
