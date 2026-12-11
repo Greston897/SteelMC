@@ -69,7 +69,7 @@ impl BowAttackGoal {
     /// Vanilla `AbstractSkeleton` varies the hard-difficulty cooldown per
     /// variant (skeleton 20, bogged 50).
     #[must_use]
-    pub(crate) fn with_hard_attack_interval(mut self, hard_attack_interval: i32) -> Self {
+    pub(crate) const fn with_hard_attack_interval(mut self, hard_attack_interval: i32) -> Self {
         self.hard_attack_interval = hard_attack_interval;
         self
     }

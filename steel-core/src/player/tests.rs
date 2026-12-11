@@ -2693,3 +2693,129 @@ fn shield_raise_delay_seconds() -> f32 {
         .expect("the shield declares blocks_attacks")
         .block_delay_seconds()
 }
+
+/// Raises the test player's shield until vanilla's block delay has elapsed.
+fn raise_shield(player: &Player) {
+    let player_entity: SharedEntity = Arc::<Player>::clone(player);
+    player.inventory.lock().set_item_in_hand(
+        InteractionHand::MainHand,
+        ItemStack::new(&vanilla_items::SHIELD),
+    );
+    player.start_using_item(InteractionHand::MainHand);
+    let delay = (shield_raise_delay_seconds() * 20.0).round() as i32;
+    for _ in 0..delay {
+        player.tick_active_item_use(&player_entity);
+    }
+}
+
+/// Vanilla `LivingEntity.hurtServer` reports success as `!blocked ||
+/// damage > 0`: a hit the raised shield fully absorbs leaves health
+/// untouched and reports no success, so arrows deflect instead of landing.
+#[test]
+fn a_full_block_absorbs_the_hit_and_reports_no_success() {
+    init_vanilla_registry();
+    init_behaviors();
+    let world_fixture = fresh_test_world("shield_full_block");
+    let world = &world_fixture.world;
+    insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+    let player = test_player(Arc::clone(world));
+
+    // The shield faces south; the attacker stands in front of it.
+    Entity::set_rotation(player.as_ref(), (0.0, 0.0));
+    raise_shield(&player);
+
+    let attacker_position = player.position() + DVec3::new(0.0, 0.0, 2.0);
+    let source = DamageSource::environment(&vanilla_damage_types::MOB_ATTACK)
+        .with_source_position(attacker_position);
+
+    assert!(
+        LivingEntity::block_using_item(&*player, world, &source, 1.0).abs() < f32::EPSILON,
+        "the raised shield must absorb a light hit completely"
+    );
+    assert!(
+        !player.hurt(world, &source, 1.0),
+        "a fully blocked hit reports no success"
+    );
+    assert!(
+        (player.get_health() - 20.0).abs() < f32::EPSILON,
+        "a full block must leave health untouched"
+    );
+}
+
+/// A hit heavier than the shield can absorb keeps its remainder: the shield
+/// reduces the damage but the rest still lands.
+#[test]
+fn a_partial_block_keeps_the_remainder_of_the_hit() {
+    init_vanilla_registry();
+    init_behaviors();
+    let world_fixture = fresh_test_world("shield_partial_remainder");
+    let world = &world_fixture.world;
+    insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+    let player = test_player(Arc::clone(world));
+
+    Entity::set_rotation(player.as_ref(), (0.0, 0.0));
+    raise_shield(&player);
+
+    let attacker_position = player.position() + DVec3::new(0.0, 0.0, 2.0);
+    let source = DamageSource::environment(&vanilla_damage_types::MOB_ATTACK)
+        .with_source_position(attacker_position);
+
+    let before = player.get_health();
+    assert!(player.hurt(world, &source, 12.0), "the remainder must land");
+    let dealt = before - player.get_health();
+    assert!(
+        dealt > 0.0 && dealt < 12.0,
+        "the shield must absorb part of the blow: dealt {dealt}"
+    );
+}
+
+/// Vanilla `LivingEntity.blockedByItem`: only a partial block counters with the
+/// 0.5-strength knockback, applied along the vanilla literal direction
+/// `defender - attacker`; a full block leaves the defender standing.
+#[test]
+fn a_partial_block_counters_with_the_vanilla_half_strength_knockback() {
+    init_vanilla_registry();
+    init_behaviors();
+    let world_fixture = fresh_test_world("shield_counter_knockback");
+    let world = &world_fixture.world;
+    insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+    let defender = test_player(Arc::clone(world));
+    let attacker = TestPlayerBuilder::new(Arc::clone(world), "Attacker", 2).build();
+
+    defender
+        .base
+        .set_position_local(DVec3::new(0.0, 64.0, 0.0));
+    attacker
+        .base
+        .set_position_local(DVec3::new(0.0, 64.0, 2.0));
+    let source = DamageSource::environment(&vanilla_damage_types::MOB_ATTACK)
+        .with_source_position(attacker.position());
+
+    // A full block stands its ground.
+    LivingEntity::blocked_by_item(
+        attacker.as_ref(),
+        defender.as_ref(),
+        &source,
+        40.0,
+        true,
+    );
+    assert!(
+        defender.velocity().length_squared() < 1e-12,
+        "a full block must not knock anyone"
+    );
+
+    // A partial block counters along `defender - attacker` with strength 0.5.
+    LivingEntity::blocked_by_item(
+        attacker.as_ref(),
+        defender.as_ref(),
+        &source,
+        40.0,
+        false,
+    );
+    let velocity = defender.velocity();
+    assert!(
+        (velocity.z - 0.5).abs() < 1e-9,
+        "vanilla counters along `defender - attacker`: got {velocity}"
+    );
+    assert!(velocity.x.abs() < 1e-9, "the counter is straight along z");
+}
