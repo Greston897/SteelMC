@@ -104,13 +104,16 @@ impl FullNeighborhoodIndex {
         pos: ChunkPos,
         holder: Option<&Arc<ChunkHolder>>,
     ) -> Result<(), FullNeighborhoodError> {
-        let unchanged = match (self.contributors.get(&pos), holder) {
-            (Some(current), Some(holder)) => current.ptr_eq(&Arc::downgrade(holder)),
-            (None, None) => true,
-            (Some(_), None) | (None, Some(_)) => false,
-        };
-        if unchanged {
-            return Ok(());
+        match (self.contributors.get(&pos), holder) {
+            // `Weak::ptr_eq(&Arc::downgrade(holder), ...)` bumps and drops the
+            // weak count on every reconcile. Comparing the data pointers is the
+            // same identity test `ptr_eq` performs, without the refcount traffic
+            // on a path that runs once per changed chunk per tick.
+            (Some(current), Some(holder)) if current.as_ptr() == Arc::as_ptr(holder) => {
+                return Ok(());
+            }
+            (None, None) => return Ok(()),
+            _ => {}
         }
 
         if self.contributors.contains_key(&pos) {
@@ -127,10 +130,13 @@ impl FullNeighborhoodIndex {
         pos: ChunkPos,
         holder: &Arc<ChunkHolder>,
     ) -> Result<(), FullNeighborhoodError> {
-        let expected = Arc::downgrade(holder);
         match self.contributors.get(&pos) {
             None => Ok(()),
-            Some(current) if current.ptr_eq(&expected) => self.remove_contributor(pos),
+            // Data-pointer identity, the same test `Weak::ptr_eq` performs, avoids
+            // the weak refcount bump of an `Arc::downgrade` per removal.
+            Some(current) if current.as_ptr() == Arc::as_ptr(holder) => {
+                self.remove_contributor(pos)
+            }
             Some(_) => Err(FullNeighborhoodError::ContributorIdentityMismatch { pos }),
         }
     }
@@ -150,6 +156,11 @@ impl FullNeighborhoodIndex {
         debug_assert!(self.contributors.contains_key(&pos));
         self.change_counts(pos, false)?;
         self.contributors.remove(&pos);
+        // A pending entry owns a strong `Arc` (through its save dependency), so
+        // it must not outlive the position's Full band: leaving it behind made the
+        // holder un-unloadable, because `ChunkMap::process_unloads` requires a
+        // strong count of one.
+        self.pending_readiness.remove(&pos);
         // Drop centers that no longer have a neighborhood, so the map stays as
         // small as the set of Full chunks rather than growing with history.
         let mut empty: [ChunkPos; 25] = [ChunkPos::new(0, 0); 25];
@@ -200,6 +211,10 @@ impl FullNeighborhoodIndex {
         });
         let centers = &centers[..len];
 
+        // Validation must cover every center before any counter moves, so a
+        // rejected change leaves the index untouched. This is the only reason
+        // the reads happen twice; keeping the validation loop branch-free of
+        // writes is what makes the abort case safe.
         for (center, in_block_square) in centers {
             let counts = self.counts.get(center).copied().unwrap_or_default();
             if increment {
@@ -235,6 +250,17 @@ impl FullNeighborhoodIndex {
 
         for (center, in_block_square) in centers {
             let counts = self.counts.entry(*center).or_default();
+            // Readiness is an exact-threshold predicate (`== 9` block, `== 25`
+            // entity) and the counters are bounds-checked to stay within
+            // `0..=9` / `0..=25`, so a center can only change readiness when it
+            // crosses one of those two exact values.
+            //
+            // Marking every touched center dirty made one bulk ramp (thousands of
+            // level changes in a single tick) enqueue ~25 candidate lookups per
+            // change in `readiness_reconcile` — the multi-millisecond spike this
+            // index exists to avoid. Only the crossing centers are marked.
+            let was_block_ready = counts.block_ticking_ready();
+            let was_entity_ready = counts.entity_ticking_ready();
             if *in_block_square {
                 if increment {
                     counts.block_ticking += 1;
@@ -247,7 +273,11 @@ impl FullNeighborhoodIndex {
             } else {
                 counts.entity_ticking -= 1;
             }
-            self.dirty_centers.insert(*center);
+            if was_block_ready != counts.block_ticking_ready()
+                || was_entity_ready != counts.entity_ticking_ready()
+            {
+                self.dirty_centers.insert(*center);
+            }
         }
         Ok(())
     }
@@ -307,6 +337,12 @@ impl FullNeighborhoodIndex {
                 _save_dependency: holder.add_save_dependency(),
             },
         );
+    }
+
+    /// Whether a pending-readiness entry currently pins this position.
+    #[must_use]
+    pub(crate) fn has_pending_readiness(&self, pos: ChunkPos) -> bool {
+        self.pending_readiness.contains_key(&pos)
     }
 
     pub(crate) fn clear_pending_readiness(&mut self, pos: ChunkPos) {

@@ -108,12 +108,15 @@ impl<T> StaticCache2D<T> {
 
 impl StaticCache2D<Arc<ChunkHolder>> {
     fn pin_holders_for_generation(&mut self) {
+        // Collected straight into a boxed slice: the intermediate `Vec` cost one
+        // extra allocation and a full copy of the radius-8 cache (289 pins for a
+        // `Full` task), and a view-distance ramp builds one cache per scheduled
+        // task — the single largest cost in `chunk.schedule_generation`.
         self.save_dependencies = Some(
             self.cache
                 .iter()
                 .map(ChunkHolder::add_save_dependency)
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
+                .collect::<Box<[_]>>(),
         );
     }
 }

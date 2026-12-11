@@ -187,7 +187,21 @@ pub struct ChunkHolder {
     full_publications: Weak<FullPublicationQueue>,
     /// Per-section sets of changed block positions.
     /// Index is `(block_y - min_y) / 16`.
-    changed_blocks_per_section: Box<[SyncMutex<FxHashSet<PackedSectionBlockPos>>]>,
+    ///
+    /// The inner `Option` keeps a freshly created holder allocation-free: a
+    /// holder is created for every chunk the ticket graph touches (thousands
+    /// during a view-distance ramp), while only full, block-ticking chunks ever
+    /// record a change. Eagerly building 24 (or 25+) hash sets per holder was
+    /// pure allocation churn on the lifecycle-commit path — the section set is
+    /// now materialized on first insert and released again once broadcast.
+    changed_blocks_per_section: Box<[SyncMutex<Option<FxHashSet<PackedSectionBlockPos>>>]>,
+    /// Sparse list of the section indices that currently hold a set.
+    ///
+    /// A bursting edit (flowing water, TNT, a piston chain) touches one or two
+    /// sections of a column that has 24, and the broadcast pass only needs the
+    /// sections that actually changed. Tracking them here turns the drain from
+    /// "lock every section of every queued chunk" into "lock the ones with a set".
+    changed_section_indices: SyncMutex<Vec<usize>>,
     /// Changed light sections grouped by light layer.
     changed_light_sections: SyncMutex<ChangedLightSectionSets>,
 }
@@ -298,14 +312,11 @@ impl ChunkHolder {
             generation_status(Some(load_level)).map_or(STATUS_NONE, |s| s.get_index() as u8);
 
         let section_count = (height / 16) as usize;
-        // RAM/MSPT имба: 8 слотов на секцию — без rehash на каждом блок-апдейте
+        // Sections start empty: the set is allocated on the first block change
+        // of that section, so holders for non-ticking or untouched chunks cost
+        // one `None` per section instead of one hash table per section.
         let changed_blocks_per_section = (0..section_count)
-            .map(|_| {
-                SyncMutex::new(FxHashSet::with_capacity_and_hasher(
-                    8,
-                    rustc_hash::FxBuildHasher,
-                ))
-            })
+            .map(|_| SyncMutex::new(None))
             .collect::<Box<[_]>>();
 
         Self {
@@ -331,6 +342,7 @@ impl ChunkHolder {
             full_status_initialized: AtomicBool::new(false),
             full_publications,
             changed_blocks_per_section,
+            changed_section_indices: SyncMutex::new(Vec::new()),
             changed_light_sections: SyncMutex::new(ChangedLightSectionSets::default()),
         }
     }
@@ -403,9 +415,15 @@ impl ChunkHolder {
         }
 
         let packed = SectionPos::section_relative_pos(pos);
-        self.changed_blocks_per_section[section_index]
-            .lock()
-            .insert(packed);
+        let mut section_changes = self.changed_blocks_per_section[section_index].lock();
+        let section_set = section_changes.get_or_insert_with(|| {
+            // Pre-size for the common burst (a small cluster of edits per
+            // section) so a first insert does not immediately rehash.
+            self.changed_section_indices.lock().push(section_index);
+            FxHashSet::with_capacity_and_hasher(8, rustc_hash::FxBuildHasher)
+        });
+        section_set.insert(packed);
+        drop(section_changes);
         self.mark_packet_content_changed();
         self.has_changed_sections.store(true, Ordering::Release);
 
@@ -482,11 +500,16 @@ impl ChunkHolder {
             return Vec::new();
         }
 
-        let mut result = Vec::new();
-        for (section_index, section_changes) in self.changed_blocks_per_section.iter().enumerate() {
+        // Only the sections that were dirtied since the last drain are visited.
+        let indices = mem::take(&mut *self.changed_section_indices.lock());
+        let mut result = Vec::with_capacity(indices.len());
+        for section_index in indices {
+            let Some(section_changes) = self.changed_blocks_per_section.get(section_index) else {
+                continue;
+            };
             let mut guard = section_changes.lock();
-            if !guard.is_empty() {
-                result.push((section_index, mem::take(&mut *guard)));
+            if let Some(changes) = guard.take() {
+                result.push((section_index, changes));
             }
         }
         result

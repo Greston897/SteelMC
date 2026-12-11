@@ -207,6 +207,23 @@ struct TickingReadinessCandidate {
     target: TickingReadiness,
 }
 
+/// One load-level change that can still move a chunk's ticking readiness.
+///
+/// Only changes that leave the Full band, or that cross a ticking band, are kept,
+/// so a view-distance ramp no longer evaluates a readiness candidate per level
+/// change. A change inside one ticking band cannot move the desired readiness, and
+/// the predicate used to compute the target reads the same band, so falling back to
+/// the holder's current level for those positions is exact.
+struct TickingReadinessChanger {
+    /// Whether the change moves the chunk into another ticking band.
+    band_changed: bool,
+    /// The holder to drop from the Full-neighbourhood index, when the change
+    /// leaves the Full band.
+    removal: Option<Arc<ChunkHolder>>,
+    /// New load level, or `None` when the chunk is being unloaded.
+    new_level: Option<ChunkTicketLevel>,
+}
+
 #[derive(Default)]
 struct ReadinessReconcileResult {
     snapshot_changed: bool,

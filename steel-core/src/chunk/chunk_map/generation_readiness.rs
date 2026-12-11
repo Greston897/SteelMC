@@ -4,7 +4,8 @@ use super::{
     FxHashMap, GENERATION_THREAD_MULTIPLE, GenerationTaskPriority, Instant, LoadLevelChange,
     Ordering, PackedChunkPos, PostProcessGenerationError, ReadinessReconcileResult,
     RunningGenerationTaskPermit, TickableChunk, TickingChunkSnapshot, TickingReadiness,
-    TickingReadinessCandidate, instrument, is_block_ticking, is_entity_ticking, is_full,
+    TickingReadinessCandidate, TickingReadinessChanger, instrument, is_block_ticking,
+    is_entity_ticking, is_full,
 };
 
 impl ChunkMap {
@@ -176,6 +177,11 @@ impl ChunkMap {
 
     /// Tears an active holder down and moves it to `unloading_chunks` for deferred unload.
     fn begin_chunk_unload(&self, pos: ChunkPos, chunk_holder: &Arc<ChunkHolder>) {
+        // A pending-readiness entry owns a save dependency (a strong `Arc` on the
+        // holder), and `process_unloads` only finalizes holders with a strong count
+        // of one. A holder that unloads while it was still waiting for a ticking
+        // band must drop that entry here or it can never leave `unloading_chunks`.
+        self.full_neighborhood.lock().clear_pending_readiness(pos);
         chunk_holder.begin_unloading();
         chunk_holder.cancel_generation_task();
         chunk_holder.clear_load_level();
@@ -208,35 +214,66 @@ impl ChunkMap {
             return Ok(false);
         }
 
-        let new_levels = changes
-            .iter()
-            .map(|change| (change.pos, change.new_level))
-            .collect::<FxHashMap<_, _>>();
-        let active_changes = changes
-            .iter()
-            .filter_map(|change| {
-                self.chunks
-                    .read_sync(&change.pos, |_, holder| Arc::clone(holder))
-                    .map(|holder| (change.pos, holder, change.new_level))
-            })
-            .collect::<Vec<_>>();
+        // One map lookup per changed position, and a holder is cloned only when
+        // the change actually needs work. A view-distance ramp is mostly level
+        // changes *inside* the Full band, which previously cloned every holder in
+        // the batch only to compare its ticking band.
+        let mut changers: Vec<(ChunkPos, TickingReadinessChanger)> = Vec::new();
+        for change in changes {
+            let removing = !change.new_level.is_some_and(is_full);
+            let new_level = change.new_level;
+            let Some(holder) = self
+                .chunks
+                .read_sync(&change.pos, |_, holder| Arc::clone(holder))
+            else {
+                continue;
+            };
+            // Only a change of ticking band can move a chunk's desired
+            // readiness. Neighbourhood counts are unaffected by a pure level
+            // change, and `change_counts` marks every centre whose counts cross
+            // a readiness threshold, so flagging all changed positions made one
+            // ramp evaluate every level change instead of only real transitions.
+            let band_changed = Self::desired_ticking_readiness(holder.load_level())
+                != Self::desired_ticking_readiness(new_level);
+            if !removing && !band_changed {
+                continue;
+            }
+            changers.push((
+                change.pos,
+                TickingReadinessChanger {
+                    band_changed,
+                    removal: removing.then_some(holder),
+                    new_level,
+                },
+            ));
+        }
 
         let dirty = {
             let mut neighborhood = self.full_neighborhood.lock();
-            for (pos, holder, new_level) in &active_changes {
-                if !new_level.is_some_and(is_full) {
+            for (pos, changer) in &changers {
+                // A removal is a level change that leaves the Full band, which by
+                // construction is also a ticking-band change: every Full level
+                // ticks at least blocks.
+                if changer.band_changed {
+                    neighborhood.mark_dirty(*pos);
+                }
+                if let Some(holder) = &changer.removal {
                     neighborhood.remove_contributor_if_matches(*pos, holder)?;
                 }
-            }
-            for change in changes {
-                neighborhood.mark_dirty(change.pos);
             }
             neighborhood.dirty_counts_snapshot()
         };
 
-        let candidates = self.readiness_candidates(&dirty, Some(&new_levels));
+        // Only band-changing positions need their new level injected: for the
+        // others the holder's current level already yields the same band.
+        let overrides = changers
+            .iter()
+            .filter(|(_, changer)| changer.band_changed)
+            .map(|(pos, changer)| (*pos, changer.new_level))
+            .collect::<FxHashMap<_, _>>();
+        let candidates = self.readiness_candidates(&dirty, Some(&overrides));
         let snapshot_changed = self.apply_readiness_demotions(&candidates);
-        self.update_pending_readiness(&candidates);
+        self.settle_pending_readiness(&candidates);
         Ok(snapshot_changed)
     }
 
@@ -276,10 +313,17 @@ impl ChunkMap {
 
         let dirty = {
             let mut neighborhood = self.full_neighborhood.lock();
-            for &pos in changed_positions {
-                neighborhood.mark_dirty(pos);
-            }
+            // `change_counts` marks every centre whose counts cross a readiness
+            // threshold, and this call is normally preceded by
+            // `prepare_ticking_readiness_demotions`, which marks the positions
+            // whose ticking band changed. That marking is skipped when the callers
+            // pass no `changed_positions` at all (index rebuilds, publication
+            // sweeps), so the whole contributor set marks itself here and the
+            // reconcile stays exhaustive instead of depending on a neighbour.
             for (pos, holder) in &contributor_updates {
+                if changed_positions.is_empty() {
+                    neighborhood.mark_dirty(*pos);
+                }
                 neighborhood.reconcile_contributor(*pos, holder.as_ref())?;
             }
             neighborhood.take_dirty_counts()
@@ -506,7 +550,9 @@ impl ChunkMap {
             candidate_count: candidates.len(),
             ..ReadinessReconcileResult::default()
         };
-        self.update_pending_readiness(&candidates);
+        // Pins the save dependency before any post-processing runs, so a holder
+        // that is about to be prepared for ticking cannot be evicted mid-way.
+        self.settle_pending_readiness(&candidates);
 
         let world = self.world_gen_context.world();
         for candidate in &candidates {
@@ -554,17 +600,28 @@ impl ChunkMap {
             );
         }
 
-        self.update_pending_readiness(&candidates);
+        self.settle_pending_readiness(&candidates);
         result
     }
 
-    pub(super) fn update_pending_readiness(&self, candidates: &[TickingReadinessCandidate]) {
+    /// Registers (or drops) the save-pinning pending-readiness entry per candidate.
+    ///
+    /// `FullNeighborhoodIndex` keeps a `save_dependency` on every chunk that is
+    /// still waiting for a ticking band, so this runs before and after the
+    /// transitions in an activation pass. Both calls share this helper, which does
+    /// no hash lookup in the common case: a candidate whose confirmed readiness
+    /// already reached its desired one and which has no pending entry falls
+    /// straight through.
+    pub(super) fn settle_pending_readiness(&self, candidates: &[TickingReadinessCandidate]) {
+        if candidates.is_empty() {
+            return;
+        }
         let mut neighborhood = self.full_neighborhood.lock();
         for candidate in candidates {
             let confirmed = candidate.holder.ticking_readiness_snapshot().readiness();
             if confirmed < candidate.desired {
                 neighborhood.ensure_pending_readiness(candidate.pos, &candidate.holder);
-            } else {
+            } else if neighborhood.has_pending_readiness(candidate.pos) {
                 neighborhood.clear_pending_readiness(candidate.pos);
             }
         }
