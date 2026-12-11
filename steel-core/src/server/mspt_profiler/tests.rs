@@ -218,11 +218,7 @@ fn insert_entity_ticking_chunk(world: &Arc<World>, pos: ChunkPos) -> Arc<ChunkHo
     insert_entity_ticking_chunk_with_floor(world, pos, false)
 }
 
-fn insert_entity_ticking_chunk_with_floor(
-    world: &Arc<World>,
-    pos: ChunkPos,
-    with_floor: bool,
-) -> Arc<ChunkHolder> {
+fn fixture_sections(world: &Arc<World>, with_floor: bool) -> Box<[ChunkSection]> {
     let min_y = world.get_min_y();
     let height = world.get_height();
     let mut sections = (0..height / 16)
@@ -245,8 +241,18 @@ fn insert_entity_ticking_chunk_with_floor(
             }
         }
     }
+    sections
+}
+
+fn insert_entity_ticking_chunk_with_floor(
+    world: &Arc<World>,
+    pos: ChunkPos,
+    with_floor: bool,
+) -> Arc<ChunkHolder> {
+    let min_y = world.get_min_y();
+    let height = world.get_height();
     let proto = Chunk::new(
-        Sections::from_owned(sections),
+        Sections::from_owned(fixture_sections(world, with_floor)),
         pos,
         min_y,
         height,
@@ -272,12 +278,107 @@ fn insert_entity_ticking_chunk_with_floor(
     holder
 }
 
+/// Inserts a full chunk that only completes the ticking-readiness neighborhood
+/// of a fixture square: it is never force-loaded and its readiness is left to
+/// the normal pipeline.
+///
+/// A real world settles its ticket radius before it is measured. The two rings
+/// around an entity-ticking square are part of that settled state: the inner
+/// ring is the block-ticking band that ticket propagation keeps active one
+/// chunk beyond the entity-ticking square, and the outer ring keeps every
+/// ticking chunk's 5x5 full neighborhood complete. Without them the fixture
+/// measures a world still streaming its rings into place — ring publications
+/// drag the edge band across the readiness thresholds and every crossing
+/// rebuilds the ticking snapshot, which dominates the p95 tail these probes
+/// exist to measure.
+fn insert_neighborhood_ring_chunk(
+    world: &Arc<World>,
+    pos: ChunkPos,
+    load_level: ChunkTicketLevel,
+    simulation_level: Option<ChunkTicketLevel>,
+    with_floor: bool,
+) -> Arc<ChunkHolder> {
+    let min_y = world.get_min_y();
+    let height = world.get_height();
+    let proto = Chunk::new(
+        Sections::from_owned(fixture_sections(world, with_floor)),
+        pos,
+        min_y,
+        height,
+        Arc::downgrade(world),
+    );
+    let _ = proto.promote_to_full();
+    let holder = Arc::new(ChunkHolder::new(
+        pos,
+        load_level,
+        simulation_level,
+        min_y,
+        height,
+    ));
+    holder.insert_chunk(proto, ChunkStatus::Full);
+    let _ = world.chunk_map.chunks.insert_sync(pos, Arc::clone(&holder));
+    world.on_entity_chunk_loaded(pos);
+    world.update_entity_chunk_visibility(pos, holder.entity_visibility());
+    world
+        .chunk_map
+        .activate_block_entities(slice::from_ref(&holder));
+    holder
+}
+
+/// Fills the two rings around the chunk rectangle `[min_cx, max_cx] x
+/// [min_cz, max_cz]` with full neighborhood chunks so the fixture square starts
+/// settled: no readiness transitions and no ticking snapshot rebuilds during
+/// the measured window.
+fn insert_neighborhood_rings(
+    world: &Arc<World>,
+    min_cx: i32,
+    max_cx: i32,
+    min_cz: i32,
+    max_cz: i32,
+    with_floor: bool,
+) {
+    let rings = [
+        (
+            1i32,
+            ChunkTicketLevel::BLOCK_TICKING_CHUNK,
+            Some(ChunkTicketLevel::BLOCK_TICKING_CHUNK),
+        ),
+        (2i32, ChunkTicketLevel::FULL_CHUNK, None),
+    ];
+    for (ring, load_level, simulation_level) in rings {
+        let (lo_x, hi_x) = (min_cx - ring, max_cx + ring);
+        let (lo_z, hi_z) = (min_cz - ring, max_cz + ring);
+        for cx in lo_x..=hi_x {
+            for cz in lo_z..=hi_z {
+                if cx > lo_x && cx < hi_x && cz > lo_z && cz < hi_z {
+                    continue;
+                }
+                let _ = insert_neighborhood_ring_chunk(
+                    world,
+                    ChunkPos::new(cx, cz),
+                    load_level,
+                    simulation_level,
+                    with_floor,
+                );
+            }
+        }
+    }
+}
+
 fn build_terrain_floor(world: &Arc<World>, radius_chunks: i32) {
     for cx in -radius_chunks..=radius_chunks {
         for cz in -radius_chunks..=radius_chunks {
             let _ = insert_entity_ticking_chunk(world, ChunkPos::new(cx, cz));
         }
     }
+    insert_neighborhood_rings(
+        world,
+        -radius_chunks,
+        radius_chunks,
+        -radius_chunks,
+        radius_chunks,
+        false,
+    );
     let _ = world.chunk_map.rebuild_ticking_chunk_snapshot();
 
     let stone = vanilla_blocks::STONE.default_state();
@@ -1123,6 +1224,14 @@ fn mspt_probe_single_player_survival() {
             let _ = insert_entity_ticking_chunk_with_floor(world, ChunkPos::new(cx, cz), true);
         }
     }
+    insert_neighborhood_rings(
+        world,
+        -radius_chunks,
+        radius_chunks,
+        -radius_chunks,
+        radius_chunks,
+        true,
+    );
     let _ = world.chunk_map.rebuild_ticking_chunk_snapshot();
 
     // Realistic survival mob distribution: a few close, some in DAB ring, most distant (EAR).
@@ -1254,6 +1363,7 @@ fn mspt_probe_hundred_players_scale() {
             chunk_count += 1;
         }
     }
+    insert_neighborhood_rings(world, min_chunk, max_chunk, min_chunk, max_chunk, true);
     let _ = world.chunk_map.rebuild_ticking_chunk_snapshot();
 
     let mob_types: &[EntityTypeRef] = &[
@@ -1363,6 +1473,7 @@ fn smart_activation_wakes_entities_predictively_on_player_movement() {
             let _ = insert_entity_ticking_chunk_with_floor(world, ChunkPos::new(cx, cz), true);
         }
     }
+    insert_neighborhood_rings(world, -4, 5, -2, 2, true);
     let _ = world.chunk_map.rebuild_ticking_chunk_snapshot();
 
     // Spawn a cow 40 blocks east (outside animal activation range 24, inside predictive reach 48).
