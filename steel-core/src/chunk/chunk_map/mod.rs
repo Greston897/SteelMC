@@ -1567,6 +1567,11 @@ impl ChunkMap {
 
         let simulation_snapshot_changed = self.apply_simulation_changes(&batch.simulation_changes);
 
+        // Which signal asked for a rebuild, attributed in the MSPT rows below.
+        let trigger_simulation = simulation_snapshot_changed;
+        let mut trigger_demotions = false;
+        let mut trigger_readiness = false;
+
         let (changed_positions, mut rebuild_ticking_snapshot, rebuild_readiness) = {
             let _span = tracing::trace_span!("readiness_demotions").entered();
             let start = Instant::now();
@@ -1581,6 +1586,7 @@ impl ChunkMap {
             {
                 Ok(changed) => {
                     rebuild_ticking_snapshot |= changed;
+                    trigger_demotions |= changed;
                     false
                 }
                 Err(error) => {
@@ -1590,6 +1596,7 @@ impl ChunkMap {
                     );
                     self.clear_all_ticking_readiness();
                     *self.full_neighborhood.lock() = FullNeighborhoodIndex::default();
+                    trigger_demotions = true;
                     true
                 }
             };
@@ -1622,6 +1629,7 @@ impl ChunkMap {
             let start = Instant::now();
             let result = if rebuild_readiness {
                 rebuild_ticking_snapshot = true;
+                trigger_readiness = true;
                 match self.rebuild_ticking_readiness() {
                     Ok(result) => result,
                     Err(error) => self.recover_ticking_readiness_index(error),
@@ -1630,10 +1638,12 @@ impl ChunkMap {
                 match self.reconcile_ticking_readiness_measured(&changed_positions) {
                     Ok(result) => {
                         rebuild_ticking_snapshot |= result.snapshot_changed;
+                        trigger_readiness |= result.snapshot_changed;
                         result
                     }
                     Err(error) => {
                         rebuild_ticking_snapshot = true;
+                        trigger_readiness = true;
                         self.recover_ticking_readiness_index(error)
                     }
                 }
@@ -1655,6 +1665,27 @@ impl ChunkMap {
             timings.ticking_snapshot_rebuild = start.elapsed();
             timings.ticking_snapshot_build = rebuild.build;
             timings.ticking_snapshot_scheduler = rebuild.scheduler;
+            if let Some(prof) = self.world_gen_context.world().mspt_profiler() {
+                let world_tag = self.world_gen_context.world().profiler_world_tag();
+                for (name, fired) in [
+                    ("chunk.rebuild_trigger.simulation", trigger_simulation),
+                    ("chunk.rebuild_trigger.demotions", trigger_demotions),
+                    ("chunk.rebuild_trigger.readiness", trigger_readiness),
+                ] {
+                    if fired {
+                        prof.record_world_span(
+                            MsptCategory::Chunk,
+                            world_tag,
+                            name,
+                            Duration::from_nanos(1),
+                            1,
+                            "steel-core/src/chunk/chunk_map/mod.rs (run_chunk_source_updates)",
+                            "Attribution counter for ticking snapshot rebuilds; duration is \
+                             synthetic, read the calls/t column.",
+                        );
+                    }
+                }
+            }
         }
 
         {
