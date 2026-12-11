@@ -2,6 +2,7 @@ use std::env;
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Cursor, Write as _};
+use std::ops::RangeInclusive;
 use std::path::Path;
 use std::slice;
 use std::sync::Arc;
@@ -325,16 +326,13 @@ fn insert_neighborhood_ring_chunk(
     holder
 }
 
-/// Fills the two rings around the chunk rectangle `[min_cx, max_cx] x
-/// [min_cz, max_cz]` with full neighborhood chunks so the fixture square starts
-/// settled: no readiness transitions and no ticking snapshot rebuilds during
-/// the measured window.
+/// Fills the two rings around the chunk rectangle `cx x cz` with full
+/// neighborhood chunks so the fixture square starts settled: no readiness
+/// transitions and no ticking snapshot rebuilds during the measured window.
 fn insert_neighborhood_rings(
     world: &Arc<World>,
-    min_cx: i32,
-    max_cx: i32,
-    min_cz: i32,
-    max_cz: i32,
+    cx: RangeInclusive<i32>,
+    cz: RangeInclusive<i32>,
     with_floor: bool,
 ) {
     let rings = [
@@ -346,8 +344,10 @@ fn insert_neighborhood_rings(
         (2i32, ChunkTicketLevel::FULL_CHUNK, None),
     ];
     for (ring, load_level, simulation_level) in rings {
-        let (lo_x, hi_x) = (min_cx - ring, max_cx + ring);
-        let (lo_z, hi_z) = (min_cz - ring, max_cz + ring);
+        let lo_x = *cx.start() - ring;
+        let hi_x = *cx.end() + ring;
+        let lo_z = *cz.start() - ring;
+        let hi_z = *cz.end() + ring;
         for cx in lo_x..=hi_x {
             for cz in lo_z..=hi_z {
                 if cx > lo_x && cx < hi_x && cz > lo_z && cz < hi_z {
@@ -373,10 +373,8 @@ fn build_terrain_floor(world: &Arc<World>, radius_chunks: i32) {
     }
     insert_neighborhood_rings(
         world,
-        -radius_chunks,
-        radius_chunks,
-        -radius_chunks,
-        radius_chunks,
+        -radius_chunks..=radius_chunks,
+        -radius_chunks..=radius_chunks,
         false,
     );
     let _ = world.chunk_map.rebuild_ticking_chunk_snapshot();
@@ -1226,10 +1224,8 @@ fn mspt_probe_single_player_survival() {
     }
     insert_neighborhood_rings(
         world,
-        -radius_chunks,
-        radius_chunks,
-        -radius_chunks,
-        radius_chunks,
+        -radius_chunks..=radius_chunks,
+        -radius_chunks..=radius_chunks,
         true,
     );
     let _ = world.chunk_map.rebuild_ticking_chunk_snapshot();
@@ -1363,7 +1359,7 @@ fn mspt_probe_hundred_players_scale() {
             chunk_count += 1;
         }
     }
-    insert_neighborhood_rings(world, min_chunk, max_chunk, min_chunk, max_chunk, true);
+    insert_neighborhood_rings(world, min_chunk..=max_chunk, min_chunk..=max_chunk, true);
     let _ = world.chunk_map.rebuild_ticking_chunk_snapshot();
 
     let mob_types: &[EntityTypeRef] = &[
@@ -1473,7 +1469,7 @@ fn smart_activation_wakes_entities_predictively_on_player_movement() {
             let _ = insert_entity_ticking_chunk_with_floor(world, ChunkPos::new(cx, cz), true);
         }
     }
-    insert_neighborhood_rings(world, -4, 5, -2, 2, true);
+    insert_neighborhood_rings(world, -4..=5, -2..=2, true);
     let _ = world.chunk_map.rebuild_ticking_chunk_snapshot();
 
     // Spawn a cow 40 blocks east (outside animal activation range 24, inside predictive reach 48).

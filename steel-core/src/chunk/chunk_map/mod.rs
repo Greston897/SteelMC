@@ -1665,8 +1665,9 @@ impl ChunkMap {
             timings.ticking_snapshot_rebuild = start.elapsed();
             timings.ticking_snapshot_build = rebuild.build;
             timings.ticking_snapshot_scheduler = rebuild.scheduler;
-            if let Some(prof) = self.world_gen_context.world().mspt_profiler() {
-                let world_tag = self.world_gen_context.world().profiler_world_tag();
+            let world = self.world_gen_context.world();
+            if let Some(prof) = world.mspt_profiler() {
+                let world_tag = world.profiler_world_tag();
                 for (name, fired) in [
                     ("chunk.rebuild_trigger.simulation", trigger_simulation),
                     ("chunk.rebuild_trigger.demotions", trigger_demotions),
