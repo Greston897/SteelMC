@@ -130,7 +130,12 @@ fn resolve_worker_count(configured: u8) -> usize {
     }
     // Auto: one worker per four container-aware cores, clamped to 1..=4 —
     // path jobs must add throughput without stealing tick-loop cores.
-    (available_worker_threads() / 4).clamp(1, 4)
+    //
+    // `available_worker_threads()` probes several cgroup control files per
+    // call, so the auto size resolves exactly once and is cached: a per-job
+    // probe would cost more than the short searches this pool exists to save.
+    static AUTO_WORKERS: OnceLock<usize> = OnceLock::new();
+    *AUTO_WORKERS.get_or_init(|| (available_worker_threads() / 4).clamp(1, 4))
 }
 
 /// Queues one async path job on the pathfinding pool.

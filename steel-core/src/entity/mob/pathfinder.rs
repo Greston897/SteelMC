@@ -502,10 +502,30 @@ fn build_path_search_inputs<M: PathfinderMob + ?Sized>(
     })
 }
 
+/// Squared-distance floor for handing a search to the pathfinding pool.
+///
+/// The submit pipeline (settings capture, job allocation, pool spawn) and the
+/// delayed drain together cost more than a short vanilla A* run, so nearby
+/// goals keep the synchronous inline search — identical to vanilla — and only
+/// searches long enough to move the MSPT tail run off-thread.
+const ASYNC_PATHFINDING_MIN_DISTANCE_SQR: f64 = 144.0;
+
+/// Whether any target is far enough from `origin` for off-thread A* to pay for
+/// its submit pipeline.
+fn async_offload_worthwhile(origin: DVec3, targets: &[BlockPos]) -> bool {
+    targets.iter().any(|target| {
+        let dx = f64::from(target.x()) + 0.5 - origin.x;
+        let dy = f64::from(target.y()) + 0.5 - origin.y;
+        let dz = f64::from(target.z()) + 0.5 - origin.z;
+        dx * dx + dy * dy + dz * dz >= ASYNC_PATHFINDING_MIN_DISTANCE_SQR
+    })
+}
+
 /// Submits a delayed-recompute search to the pathfinding pool.
 ///
-/// Returns `false` when async pathfinding is off or the job cannot be built;
-/// the caller then runs the vanilla synchronous search.
+/// Returns `false` when async pathfinding is off, the search is below the
+/// offload distance, or the job cannot be built; the caller then runs the
+/// vanilla synchronous search.
 fn try_submit_async_recompute<M: PathfinderMob + ?Sized>(
     mob: &M,
     request: NavigationRecomputeRequest,
@@ -513,10 +533,16 @@ fn try_submit_async_recompute<M: PathfinderMob + ?Sized>(
     let Some(world) = mob.level() else {
         return false;
     };
-    if !world.performance_config().async_pathfinding {
+    // One settings read gates the whole attempt: the switch and, through it,
+    // the configured worker count for the pool submission below.
+    let performance = world.performance_config();
+    if !performance.async_pathfinding {
         return false;
     }
     if !world.has_full_chunk(ChunkPos::from_block_pos(request.target_pos)) {
+        return false;
+    }
+    if !async_offload_worthwhile(mob.position(), &[request.target_pos]) {
         return false;
     }
 
@@ -529,19 +555,15 @@ fn try_submit_async_recompute<M: PathfinderMob + ?Sized>(
         .navigation()
         .lock()
         .begin_async_job(AsyncJobIntent::Recompute(request), request.game_time);
-    submit_path_job(
-        world.performance_config().async_pathfinding_threads,
-        seq,
-        inputs,
-        slot,
-    );
+    submit_path_job(performance.async_pathfinding_threads, seq, inputs, slot);
     true
 }
 
 /// Submits a goal `move_to` search to the pathfinding pool.
 ///
-/// Returns `false` when async pathfinding is off or the job cannot be built;
-/// the caller then runs the vanilla synchronous search.
+/// Returns `false` when async pathfinding is off, the search is below the
+/// offload distance, or the job cannot be built; the caller then runs the
+/// vanilla synchronous search.
 fn try_submit_async_move_to<M: PathfinderMob + ?Sized>(
     mob: &M,
     world: &Arc<World>,
@@ -549,7 +571,13 @@ fn try_submit_async_move_to<M: PathfinderMob + ?Sized>(
     reach_range: i32,
     speed_modifier: f64,
 ) -> bool {
-    if !world.performance_config().async_pathfinding {
+    // One settings read gates the whole attempt: the switch and, through it,
+    // the configured worker count for the pool submission below.
+    let performance = world.performance_config();
+    if !performance.async_pathfinding {
+        return false;
+    }
+    if !async_offload_worthwhile(mob.position(), targets) {
         return false;
     }
 
@@ -561,12 +589,7 @@ fn try_submit_async_move_to<M: PathfinderMob + ?Sized>(
         .navigation()
         .lock()
         .begin_async_job(AsyncJobIntent::MoveTo { speed_modifier }, world.game_time());
-    submit_path_job(
-        world.performance_config().async_pathfinding_threads,
-        seq,
-        inputs,
-        slot,
-    );
+    submit_path_job(performance.async_pathfinding_threads, seq, inputs, slot);
     true
 }
 
