@@ -8,7 +8,49 @@ use super::{
     is_entity_ticking, is_full,
 };
 
+/// Seed of the ticking-snapshot fingerprint; the standard FNV-1a 64-bit basis.
+const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+/// FNV-1a 64-bit prime; every folded word is multiplied by it.
+const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+/// One published snapshot entry, as the fingerprint pass sees it.
+///
+/// It carries everything an entry contributes to the snapshot: its position (identity and
+/// order), the two class bits, and the holder's identity. Two entries that agree on all of
+/// those are interchangeable for every consumer, and the two that differ build different
+/// slices.
+struct TickingFingerprintEntry {
+    pos: ChunkPos,
+    class: u64,
+    holder_identity: u64,
+}
+
+impl TickingFingerprintEntry {
+    fn mix(self, fingerprint: u64) -> u64 {
+        let packed = PackedChunkPos::from(self.pos).as_raw() as u64;
+        [packed, self.class, self.holder_identity]
+            .into_iter()
+            .fold(fingerprint, |accumulated, word| {
+                (accumulated ^ word).wrapping_mul(FNV_PRIME)
+            })
+    }
+}
+
 impl ChunkMap {
+    /// The index classes of one map entry, or `None` when it does not block tick.
+    ///
+    /// This is the single place that decides snapshot membership, so the fingerprint pass
+    /// and the building pass cannot disagree about which entries belong in the slice.
+    fn ticking_class(holder: &ChunkHolder) -> Option<(bool, bool)> {
+        let simulation_level = holder.simulation_level()?;
+        let readiness = holder.ticking_readiness_snapshot();
+        if !simulation_level.is_block_ticking() || !readiness.is_block_ticking() {
+            return None;
+        }
+        let random = simulation_level.is_entity_ticking();
+        Some((random, random && readiness.is_entity_ticking()))
+    }
+
     /// Schedules a new generation task.
     #[inline]
     #[instrument(level = "trace", skip(self), fields(chunk = ?pos, target = ?target_status))]
@@ -353,52 +395,124 @@ impl ChunkMap {
         // `len()` is only a hint: the loop below can push fewer, and the extra
         // capacity is released when the vectors are converted into boxed slices.
         let expected = self.chunks.len();
+
+        // The slack is part of the fingerprint: the random-tick loop walks the whole boxed
+        // slice rather than a used prefix, so a rebuild that only differs in capacity still
+        // has to be published. The map length stands in for that capacity here, which keeps
+        // the check exact for any number of rebuilds.
+        let slack = expected.wrapping_sub(self.ticking_chunks.load().block.len());
+        let mut fingerprint = FNV_OFFSET_BASIS ^ (slack as u64);
+
+        // What the published snapshot contains, and everything derived from it, depends on
+        // exactly three things per entry: whether it block ticks at all, its position and
+        // which of the two index classes it lands in. Mixing those three in walk order gives
+        // a fingerprint of the slice the pass below would build, and the scheduler's ranks
+        // are a function of that same sequence. An unchanged fingerprint therefore proves
+        // that both the publication and the reconciliation would reproduce what is already
+        // there, without cloning a holder or allocating.
+        //
+        // Movements that leave an entry's class alone do not shift the fingerprint, which is
+        // the case this exists for: a view-distance ramp changes readiness constantly while
+        // the ticking set stays as it is.
+        self.chunks.iter_sync(|pos, holder| {
+            if let Some((random, entity)) = Self::ticking_class(holder) {
+                // The holder's identity matters as well: a chunk can be replaced in the
+                // map at the same position, and the published slice would then keep
+                // reading the stale holder if the position alone decided the fingerprint.
+                let entry = TickingFingerprintEntry {
+                    pos: *pos,
+                    class: u64::from(random) | (u64::from(entity) << 1),
+                    holder_identity: Arc::as_ptr(holder) as usize as u64,
+                };
+                fingerprint = entry.mix(fingerprint);
+            }
+            true
+        });
+        if fingerprint == self.ticking_snapshot_fingerprint.load(Ordering::Acquire) {
+            return self.ticking_chunks.load().block.len();
+        }
+
         let mut block = Vec::with_capacity(expected);
+        // Class bits per entry, kept beside `block` so the published fingerprint is a
+        // single pass over what was actually built instead of a search per entry.
+        let mut classes = Vec::with_capacity(expected);
         let mut random_chunk_indices = Vec::with_capacity(expected);
         let mut entity_indices = Vec::with_capacity(expected);
-
         self.chunks.iter_sync(|pos, holder| {
-            let Some(simulation_level) = holder.simulation_level() else {
+            let Some((random, entity)) = Self::ticking_class(holder) else {
                 return true;
             };
-            let readiness = holder.ticking_readiness_snapshot();
-            if !simulation_level.is_block_ticking() || !readiness.is_block_ticking() {
-                return true;
-            }
             let Some(full) = holder.try_full_chunk() else {
                 return true;
             };
             let randomly_ticking_sections =
                 Arc::clone(full.common().sections.random_tick_sections());
-
             let index = block.len();
+            classes.push(u64::from(random) | (u64::from(entity) << 1));
             block.push(TickableChunk {
                 pos: *pos,
                 holder: Arc::clone(holder),
                 randomly_ticking_sections,
             });
-            if simulation_level.is_entity_ticking() {
+            if random {
                 random_chunk_indices.push(index);
-                if readiness.is_entity_ticking() {
+                if entity {
                     entity_indices.push(index);
                 }
             }
             true
         });
 
-        if let Err(error) = self
-            .world_gen_context
-            .world()
-            .reconcile_active_scheduled_tick_chunks(block.iter().map(|chunk| chunk.pos))
-        {
-            panic!(
-                "Full chunk scheduled-tick ownership invariant failed during ticking snapshot rebuild: {error:?}"
-            );
+        let ticking_chunk_count = block.len();
+
+        // Reconciliation rewrites every chunk's active rank in the scheduler and its two
+        // deadline indexes. It is a function of the positions and their order alone, so it
+        // is skipped whenever that sequence is the one already reconciled. The snapshot
+        // fingerprint intentionally is not used here: it also covers entry membership and
+        // capacities, which reconciliation does not depend on.
+        let active_fingerprint = block.iter().fold(
+            FNV_OFFSET_BASIS ^ (block.len() as u64),
+            |accumulated, chunk| {
+                (accumulated ^ PackedChunkPos::from(chunk.pos).as_raw() as u64)
+                    .wrapping_mul(FNV_PRIME)
+            },
+        );
+        if active_fingerprint != self.active_scheduled_tick_fingerprint.load(Ordering::Acquire) {
+            if let Err(error) = self
+                .world_gen_context
+                .world()
+                .reconcile_active_scheduled_tick_chunks(block.iter().map(|chunk| chunk.pos))
+            {
+                panic!(
+                    "Full chunk scheduled-tick ownership invariant failed during ticking snapshot rebuild: {error:?}"
+                );
+            }
+            self.active_scheduled_tick_fingerprint
+                .store(active_fingerprint, Ordering::Release);
         }
 
-        let ticking_chunk_count = block.len();
+        // The published fingerprint is taken over the slice as it was actually built
+        // rather than over the pre-pass, so a holder that changed between the two passes
+        // cannot leave the fingerprint describing a snapshot that was never published.
+        let block = block.into_boxed_slice();
+        let fingerprint = block
+            .iter()
+            .zip(classes)
+            .fold(
+                FNV_OFFSET_BASIS ^ (expected.wrapping_sub(block.len()) as u64),
+                |accumulated, (chunk, class)| {
+                    TickingFingerprintEntry {
+                        pos: chunk.pos,
+                        class,
+                        holder_identity: Arc::as_ptr(&chunk.holder) as usize as u64,
+                    }
+                    .mix(accumulated)
+                },
+            );
+        self.ticking_snapshot_fingerprint
+            .store(fingerprint, Ordering::Release);
         self.ticking_chunks.store(Arc::new(TickingChunkSnapshot {
-            block: block.into_boxed_slice(),
+            block,
             random_chunk_indices: random_chunk_indices.into_boxed_slice(),
             entity_indices: entity_indices.into_boxed_slice(),
         }));
