@@ -5,6 +5,7 @@ on:
     branches:
       - arena/4abf3571-steelmc
       - arena/9700f1c1-steelmc
+      - arena/03b327d7-steelmc
   workflow_dispatch:
     inputs:
       release_tag:
@@ -95,14 +96,27 @@ jobs:
           RELEASE_TAG_INPUT: ${{ inputs.release_tag }}
         run: |
           SHORT_SHA="${GITHUB_SHA::7}"
-          TAG="${RELEASE_TAG_INPUT:-mc26.3-protocol-fix-x86_64-${SHORT_SHA}}"
+          TAG="${RELEASE_TAG_INPUT:-mc26.3-linux-x86_64-${SHORT_SHA}}"
           if [[ ! "$TAG" =~ ^[A-Za-z0-9._-]+$ ]]; then
             echo "Invalid release tag: $TAG"
             exit 1
           fi
-          TITLE="SteelMC 26.3 Protocol Fix (x86_64-unknown-linux-gnu, ${SHORT_SHA})"
+          TITLE="SteelMC 26.3 Optimized (x86_64-unknown-linux-gnu, ${SHORT_SHA})"
           cat <<'EOF' > /tmp/release-notes.md
-          Отдельный релиз SteelMC для Minecraft 26.3 (protocol 777), собранный только для `x86_64-unknown-linux-gnu` (`cargo build --release -p steel --features stand-alone --target x86_64-unknown-linux-gnu`). Существующий релиз `v26.3` не затрагивался.
+          Релиз SteelMC для Minecraft 26.3 (protocol 777), собранный только для `x86_64-unknown-linux-gnu` (`cargo build --release -p steel --features stand-alone --target x86_64-unknown-linux-gnu`).
+
+          ### Производительность (MSPT)
+          - **Async pathfinding** (аналог Petal/Leaf `0092`): A* выполняется на выделенном пуле `steel-pathfinding-N`, результат применяется на тике дренажом; короткие пути (до 12 блоков) остаются синхронными — ванильное поведение без задержек. Парный A/B на одном раннере (48 зомби, погоня): **p99 −30%, max −53%** (1.49 → 0.71 мс), `mob_tick.ai.goals.running` вдвое дешевле, спайков 2x — ноль против одного.
+          - **Распределение ядер**: `[server.threads]` (`cores`, `main_runtime`, `chunk_runtime`, `packet_workers`, `chunk_generation`, `chunk_encoding`) + `async_pathfinding_threads`; CPU-bound пулы суммарно не превышают `cores`, авто-размер cgroup-aware (Docker/Pterodactyl `--cpus`).
+          - **Инвентарь**: fast-path сравнения компонентов для немодифицированных стаков — `broadcast_inventory_changes` больше не гуляет по всем ключам прототипа на каждый слот.
+          - Ускоренный chunk-encoding пул, параллельный свет, EAR/DAB/предсказывающее пробуждение, scratch-буферы трекера.
+
+          ### Проверка и запуск
+          ```bash
+          sha256sum -c steel-x86_64-unknown-linux-gnu.sha256
+          chmod +x steel-x86_64-unknown-linux-gnu
+          ./steel-x86_64-unknown-linux-gnu
+          ```
 
           ### Исправленные ошибки протокола и кодеков MC 26.3
           1. **`clientbound/minecraft:update_recipes` — двойной префикс `minecraft:minecraft:*`**: исправлены ключи `RecipePropertySet` (передаются без лишнего `minecraft:`), добавлены все 9 ванильных наборов 26.3 (`furnace_input`, `blast_furnace_input`, `smoker_input`, `campfire_input`, `stonecutter_input`, `smithing_base`, `smithing_template`, `smithing_addition`, `brewing_reagent`).
@@ -113,17 +127,10 @@ jobs:
           6. **`CPlayerChat` (`FilterMask::PartiallyFiltered`)**: добавлена запись битовой маски `BitSet` для `FilterType::PartiallyFiltered`.
           7. **`Instrument` (`InstrumentValue`)**: добавлено поле `durability_damage: i32` в сетевой кодек (`VarInt` между `range` и `description`), NBT, хеш-компонент и кодогенерацию; `use_duration` разрешает `>= 0.0`.
           8. **`ResolvableInt` / `ResolvableFloat` (`compostable`, `cooking_fuel`, `brewing_fuel`)**: переведены на ванильный формат 26.3 `ByteBufCodecs.either(Constant, Reference)` (`bool` + значение или ключ провайдера).
-
-          ### Проверка и запуск
-          ```bash
-          sha256sum -c steel-x86_64-unknown-linux-gnu.sha256
-          chmod +x steel-x86_64-unknown-linux-gnu
-          ./steel-x86_64-unknown-linux-gnu
-          ```
           EOF
 
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --title "$TITLE" --notes-file /tmp/release-notes.md --latest=false
+            gh release edit "$TAG" --title "$TITLE" --notes-file /tmp/release-notes.md --latest
             gh release upload "$TAG" \
               steel-x86_64-unknown-linux-gnu \
               steel-x86_64-unknown-linux-gnu.sha256 \
@@ -135,5 +142,5 @@ jobs:
               --target "$GITHUB_SHA" \
               --title "$TITLE" \
               --notes-file /tmp/release-notes.md \
-              --latest=false
+              --latest
           fi
