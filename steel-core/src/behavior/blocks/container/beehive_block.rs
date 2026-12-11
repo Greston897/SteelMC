@@ -327,7 +327,12 @@ impl BlockBehavior for BeehiveBlock {
             // breaker (unless the hive is smoked).
             let harvester = world.get_entity_by_id(player.id());
             if let Some(harvester) = harvester {
-                hive.empty_all_living_from_hive(world, &harvester, pos, Self::is_smoked(world, pos));
+                hive.empty_all_living_from_hive(
+                    world,
+                    &harvester,
+                    pos,
+                    Self::is_smoked(world, pos),
+                );
             } else {
                 hive.release_all_bees(world, pos);
             }
@@ -510,7 +515,11 @@ mod tests {
         let lit = vanilla_blocks::CAMPFIRE
             .default_state()
             .set_value(&BlockStateProperties::LIT, true);
-        world.set_block(pos.below().below().below(), lit, UpdateFlags::UPDATE_CLIENTS);
+        world.set_block(
+            pos.below().below().below(),
+            lit,
+            UpdateFlags::UPDATE_CLIENTS,
+        );
         let player = TestPlayerBuilder::new(Arc::clone(world), "HiveBreaker", 1).build();
         assert!(world.add_player(Arc::clone(&player), ResetReason::InitialJoin));
         let behavior = BeehiveBlock::new(&vanilla_blocks::BEE_NEST);
@@ -537,7 +546,13 @@ mod tests {
             |candidate| candidate.entity_type() == &vanilla_entities::BEE,
         );
         assert_eq!(bees.len(), 1, "the occupant must be released");
-        assert!(bees[0].as_mob().expect("released bee is a mob").target().is_none());
+        assert!(
+            bees[0]
+                .as_mob()
+                .expect("released bee is a mob")
+                .target()
+                .is_none()
+        );
     }
 
     #[test]

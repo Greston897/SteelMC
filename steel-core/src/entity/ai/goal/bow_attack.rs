@@ -268,7 +268,7 @@ impl Goal for BowAttackGoal {
 
 #[cfg(test)]
 mod tests {
-    use super::{BowAttackGoal, BOW_CHARGE_TICKS};
+    use super::{BOW_CHARGE_TICKS, BowAttackGoal};
     use crate::entity::ai::goal::selector::{Goal, GoalControl};
 
     #[test]
@@ -295,10 +295,12 @@ mod tests {
     fn hard_difficulty_halves_the_post_shot_cooldown() {
         let goal = BowAttackGoal::new(1.0, 40, 15.0);
         assert_eq!(goal.normal_attack_interval, 40);
-        assert_eq!(goal.hard_attack_interval, 20, "vanilla getHardAttackInterval");
+        assert_eq!(
+            goal.hard_attack_interval, 20,
+            "vanilla getHardAttackInterval"
+        );
 
-        let bogged_style = BowAttackGoal::new(1.0, 70, 12.0)
-            .with_hard_attack_interval(50);
+        let bogged_style = BowAttackGoal::new(1.0, 70, 12.0).with_hard_attack_interval(50);
         assert_eq!(bogged_style.normal_attack_interval, 70);
         assert_eq!(bogged_style.hard_attack_interval, 50);
     }

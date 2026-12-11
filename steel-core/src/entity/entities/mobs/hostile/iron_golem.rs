@@ -17,12 +17,12 @@ use simdnbt::owned::NbtCompound;
 use steel_macros::entity_behavior;
 use steel_protocol::packets::game::SoundSource;
 use steel_registry::entity_type::{EntityDimensions, EntityTypeRef};
+use steel_registry::item_stack::ItemStack;
 use steel_registry::registry::TaggedRegistryExt as _;
 use steel_registry::sound_event::SoundEventRef;
 use steel_registry::vanilla_damage_type_tags::DamageTypeTag;
 use steel_registry::vanilla_entity_data::IronGolemEntityData;
 use steel_registry::vanilla_entity_type_tags::EntityTypeTag;
-use steel_registry::item_stack::ItemStack;
 use steel_registry::vanilla_items::{IRON_INGOT, POPPY};
 use steel_registry::{REGISTRY, sound_events, vanilla_attributes};
 use steel_utils::entity_events::EntityStatus;
@@ -395,9 +395,8 @@ impl Mob for IronGolemEntity {
         let was_hurt = target.hurt(world, &damage_source, damage);
         if was_hurt && let Some(living_target) = target.as_living_entity() {
             let scale = (1.0 - living_target.knockback_resistance()).max(0.0);
-            living_target.set_velocity(
-                living_target.velocity() + DVec3::new(0.0, 0.4 * scale, 0.0),
-            );
+            living_target
+                .set_velocity(living_target.velocity() + DVec3::new(0.0, 0.4 * scale, 0.0));
             living_target.mark_velocity_sync();
         }
         if was_hurt {

@@ -177,9 +177,8 @@ struct BeeBecomeAngryTargetGoal {
 
 impl BeeBecomeAngryTargetGoal {
     fn new(anger: Arc<BeeAngerState>) -> Self {
-        let selector = move |target: &dyn LivingEntity, world: &World| {
-            anger.is_angry_at(target, world)
-        };
+        let selector =
+            move |target: &dyn LivingEntity, world: &World| anger.is_angry_at(target, world);
         Self {
             inner: NearestAttackableTargetGoal::new_for_players_with_interval(
                 10, true, false, selector,
@@ -387,8 +386,7 @@ impl BeeEntity {
     /// Vanilla `NeutralMob.isAngry`.
     #[must_use]
     pub fn is_angry(&self) -> bool {
-        self.level()
-            .is_some_and(|world| self.anger.is_angry(world))
+        self.level().is_some_and(|world| self.anger.is_angry(world))
     }
 
     /// Vanilla `NeutralMob.startPersistentAngerTimer`: the anger runs for
