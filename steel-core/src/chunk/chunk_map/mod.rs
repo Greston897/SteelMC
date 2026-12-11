@@ -65,7 +65,6 @@ use crate::chunk::{
     Chunk,
     chunk_generation_task::ChunkGenerationTask,
     full_chunk::{BlockRandomPositionGenerator, FullChunkRef},
-    section::RandomTickSectionBits,
     status::ChunkStatus,
 };
 use crate::chunk_saver::ChunkStorage;
@@ -122,7 +121,6 @@ pub struct ChunkMapGameTickTimings {
 struct TickableChunk {
     pos: ChunkPos,
     holder: Arc<ChunkHolder>,
-    randomly_ticking_sections: Arc<RandomTickSectionBits>,
 }
 
 /// Immutable views of the chunk sets consumed during a game tick.
@@ -1287,7 +1285,15 @@ impl ChunkMap {
                                 precip_calls += 1;
                             }
                         }
-                        if !tickable_chunk.randomly_ticking_sections.is_empty() {
+                        // The random-tick index is already published by the chunk's own
+                        // section holder, so the snapshot does not keep a second `Arc` of
+                        // it. Reading it here costs one pointer dereference and avoids an
+                        // `Arc` per entry on every rebuild.
+                        let has_random_ticks = !chunk
+                            .sections()
+                            .random_tick_sections()
+                            .is_empty();
+                        if has_random_ticks {
                             let r_start = profiler.as_ref().map(|_| Instant::now());
                             chunk.tick_random_blocks(
                                 world,

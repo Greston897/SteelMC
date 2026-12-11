@@ -379,17 +379,13 @@ impl ChunkMap {
             if !simulation_level.is_block_ticking() || !readiness.is_block_ticking() {
                 return true;
             }
-            let Some(full) = holder.try_full_chunk() else {
+            if holder.try_full_chunk().is_none() {
                 return true;
-            };
-            let randomly_ticking_sections =
-                Arc::clone(full.common().sections.random_tick_sections());
-
+            }
             let index = block.len();
             block.push(TickableChunk {
                 pos: *pos,
                 holder: Arc::clone(holder),
-                randomly_ticking_sections,
             });
             if simulation_level.is_entity_ticking() {
                 random_chunk_indices.push(index);
