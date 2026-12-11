@@ -218,7 +218,7 @@ impl ChunkMap {
         // the change actually needs work. A view-distance ramp is mostly level
         // changes *inside* the Full band, which previously cloned every holder in
         // the batch only to compare its ticking band.
-        let mut changers: Vec<(ChunkPos, TickingReadinessChanger)> = Vec::new();
+        let mut band_moves: Vec<(ChunkPos, TickingReadinessChanger)> = Vec::new();
         for change in changes {
             let removing = !change.new_level.is_some_and(is_full);
             let new_level = change.new_level;
@@ -238,7 +238,7 @@ impl ChunkMap {
             if !removing && !band_changed {
                 continue;
             }
-            changers.push((
+            band_moves.push((
                 change.pos,
                 TickingReadinessChanger {
                     band_changed,
@@ -250,7 +250,7 @@ impl ChunkMap {
 
         let dirty = {
             let mut neighborhood = self.full_neighborhood.lock();
-            for (pos, changer) in &changers {
+            for (pos, changer) in &band_moves {
                 // A removal is a level change that leaves the Full band, which by
                 // construction is also a ticking-band change: every Full level
                 // ticks at least blocks.
@@ -266,7 +266,7 @@ impl ChunkMap {
 
         // Only band-changing positions need their new level injected: for the
         // others the holder's current level already yields the same band.
-        let overrides = changers
+        let overrides = band_moves
             .iter()
             .filter(|(_, changer)| changer.band_changed)
             .map(|(pos, changer)| (*pos, changer.new_level))
