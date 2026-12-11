@@ -106,7 +106,17 @@ pub trait LivingEntitySyncedData: EntitySyncedData {
 
     /// Clears synchronized vanilla sleeping position.
     fn clear_sleeping_pos(&self);
+
+    /// Sets the vanilla living-entity use-item flags: bit 0 marks an active
+    /// item use and bit 1 selects the off hand. Clients render bow draws and
+    /// other mob item use from these flags.
+    fn set_using_item_state(&self, using: bool, offhand: bool);
 }
+
+/// Vanilla `LivingEntity.DATA_LIVING_ENTITY_FLAGS` bit for an active item use.
+const USING_ITEM_FLAG: i8 = 1;
+/// Vanilla `LivingEntity.DATA_LIVING_ENTITY_FLAGS` bit selecting the off hand.
+const OFF_HAND_ACTIVE_ITEM_FLAG: i8 = 1 << 1;
 
 impl<T> LivingEntitySyncedData for SyncMutex<T>
 where
@@ -121,6 +131,22 @@ where
 
     fn clear_sleeping_pos(&self) {
         self.lock().living_entity_mut().sleeping_pos.set(None);
+    }
+
+    fn set_using_item_state(&self, using: bool, offhand: bool) {
+        let mut data = self.lock();
+        let mut flags = *data.living_entity().living_entity_flags.get();
+        if using {
+            flags |= USING_ITEM_FLAG;
+        } else {
+            flags &= !USING_ITEM_FLAG;
+        }
+        if offhand {
+            flags |= OFF_HAND_ACTIVE_ITEM_FLAG;
+        } else {
+            flags &= !OFF_HAND_ACTIVE_ITEM_FLAG;
+        }
+        data.living_entity_mut().living_entity_flags.set(flags);
     }
 }
 

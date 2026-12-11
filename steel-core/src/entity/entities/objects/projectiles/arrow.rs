@@ -27,6 +27,7 @@ use steel_utils::nbt::NbtValueInput as _;
 use steel_utils::{DowncastType, DowncastTypeKey};
 
 use crate::behavior::MOB_EFFECT_BEHAVIORS;
+use crate::enchantment_helper::{self, EnchantmentDamageContext};
 use crate::entity::LivingEntity;
 use crate::entity::damage::DamageSource;
 use crate::entity::potion_contents::to_runtime_instance_icon_from_visibility;
@@ -269,14 +270,33 @@ pub trait AbstractArrow: Projectile + Sized {
         }
     }
 
-    /// Vanilla `AbstractArrow#knockback`: pushes the hit living entity away.
-    fn arrow_knockback(&self, living: &dyn LivingEntity) {
-        let velocity = self.velocity();
-        let horizontal = (velocity.x * velocity.x + velocity.z * velocity.z).sqrt();
-        if horizontal < 1.0e-6 {
+    /// Mirrors vanilla `AbstractArrow.doKnockback`: applies the `knockback`
+    /// enchantment to the hit mob by pushing it along the arrow's flight, at
+    /// strength `level * 0.6 * (1 - knockback resistance)` with a 0.1 vertical
+    /// boost. Without the enchantment there is no projectile knockback — the
+    /// victim's ordinary hurt knockback already provides the base push, and the
+    /// old unconditional counter-push dragged the victim toward the shooter.
+    fn do_knockback(&self, living: &dyn LivingEntity, damage_source: &DamageSource) {
+        let Some(weapon) = self.weapon() else {
+            return;
+        };
+        let victim_type = living.entity_type();
+        let context = EnchantmentDamageContext::from_damage_source(victim_type, damage_source);
+        let knockback = enchantment_helper::modify_knockback(&weapon, &context, 0.0);
+        if knockback <= 0.0 {
             return;
         }
-        living.knockback(0.6, velocity.x / horizontal, velocity.z / horizontal);
+        let velocity = self.velocity();
+        let horizontal = (velocity.x * velocity.x + velocity.z * velocity.z).sqrt();
+        if horizontal <= 0.0 {
+            return;
+        }
+        let resistance = (1.0 - living.knockback_resistance()).max(0.0);
+        let scale = f64::from(knockback) * 0.6 * resistance / horizontal;
+        living.set_velocity(
+            living.velocity() + DVec3::new(velocity.x * scale, 0.1, velocity.z * scale),
+        );
+        living.mark_velocity_sync();
     }
 
     /// Vanilla `AbstractArrow#tick`.
@@ -378,10 +398,8 @@ pub trait AbstractArrow: Projectile + Sized {
             entity.base().set_glowing(true);
         }
 
-        if let Some(living) = entity.as_living_entity()
-            && self.pierce_level() == 0
-        {
-            self.arrow_knockback(living);
+        if let Some(living) = entity.as_living_entity() {
+            self.do_knockback(living, &damage);
         }
 
         // Vanilla `ShootArrowTrigger` (the `killed_by_arrow` criterion) fires
@@ -642,6 +660,10 @@ macro_rules! arrow_entity_impl {
                 // Vanilla `AbstractArrow.getPickupItemStackOrigin`, used by TNT's
                 // `getCloneItemStack` so Adventure-mode arrows cannot light TNT.
                 Some(self.pickup_item())
+            }
+
+            fn arrow_pierce_level(&self) -> u8 {
+                AbstractArrow::pierce_level(self)
             }
 
             fn on_hit_entity(self: Arc<Self>, entity: &SharedEntity, _location: DVec3) {

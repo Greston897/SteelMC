@@ -197,6 +197,19 @@ pub struct PerformanceConfig {
     /// like Leaf it defaults to `1`, because noticing a creeper a fraction later is a
     /// gameplay change, not a free win.
     pub goal_recheck_interval_ticks: u16,
+    /// Compute mob A* path searches on a dedicated worker pool instead of the
+    /// tick thread (Petal/Leaf `0092` async pathfinding).
+    ///
+    /// The search itself is the unchanged vanilla-shaped A*; only its timing
+    /// moves: a requested path lands one to two ticks later, and a mob that
+    /// just started a walk goal stands still for that gap. In exchange every
+    /// A* run leaves the tick critical path, which cuts the MSPT tail under mob
+    /// pressure. `false` restores strictly synchronous, tick-of-request
+    /// pathfinding.
+    pub async_pathfinding: bool,
+    /// Worker threads for async pathfinding (`0` = auto: one per four cores,
+    /// clamped to `1..=4`).
+    pub async_pathfinding_threads: u8,
 }
 
 impl Default for PerformanceConfig {
@@ -222,6 +235,8 @@ impl Default for PerformanceConfig {
             natural_monster_type_limit_per_chunk: 8,
             natural_animal_type_limit_per_chunk: 8,
             goal_recheck_interval_ticks: 1,
+            async_pathfinding: true,
+            async_pathfinding_threads: 0,
         }
     }
 }
@@ -251,6 +266,10 @@ impl PerformanceConfig {
             natural_monster_type_limit_per_chunk: 0,
             natural_animal_type_limit_per_chunk: 0,
             goal_recheck_interval_ticks: 1,
+            // `vanilla()` is byte-for-byte vanilla timing: paths must land on
+            // the tick they were requested.
+            async_pathfinding: false,
+            async_pathfinding_threads: 0,
         }
     }
 }

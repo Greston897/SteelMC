@@ -32,8 +32,8 @@ pub mod shapes;
 
 // Public API
 pub use collision::{
-    CollisionWorld, WorldCollisionProvider, has_block_collision, has_collision,
-    is_colliding_with_new_shapes,
+    CollisionWorld, EntityContextFacts, WorldCollisionProvider, entity_context_facts,
+    has_block_collision, has_collision, is_colliding_with_new_shapes,
 };
 pub(crate) use entity_move::move_entity;
 pub use entity_move::{MoveResult, MoverType};

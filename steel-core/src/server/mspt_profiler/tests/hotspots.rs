@@ -6,14 +6,27 @@ use crate::entity::spawn::spawn_entity;
 use steel_registry::item_stack::ItemStack;
 use steel_registry::vanilla_items;
 
-#[test]
+/// Summary of one hostile-pursuit run, for probe reporting.
+struct PursuitOutcome {
+    ticks: usize,
+    mob_count: usize,
+    active_paths: usize,
+    report: String,
+}
+
+/// One run of the hostile-pursuit workload. `async_pathfinding` selects the
+/// configuration under test so the paired A/B probe can flip the switch on the
+/// same runner; the standalone probe pins the default (`on`) explicitly.
 #[expect(
     clippy::too_many_lines,
     reason = "pathfinding workload setup, controlled pursuit, and measurement belong together"
 )]
-fn mspt_probe_pathfinding_pursuit() {
+fn run_pathfinding_pursuit(async_pathfinding: bool) -> PursuitOutcome {
     let (runtime, server, overworld, _nether, _end) = build_three_dimension_server();
     let world = &overworld.world;
+    let mut config = world.performance_config();
+    config.async_pathfinding = async_pathfinding;
+    world.set_performance_config(config);
     build_terrain_floor(world, 4);
 
     // Break line-of-sight from a ring of hostile mobs to the player. This forces
@@ -125,13 +138,6 @@ fn mspt_probe_pathfinding_pursuit() {
     let report = server
         .mspt_profiler
         .format_full_report(MsptSortBy::Avg, Some(&server.mspt_server_context()));
-    emit_ci_report_section(
-        "07_pathfinding_pursuit",
-        &format!(
-            "Hostile pathfinding pursuit ({active_paths}/{mob_count} active paths, {ticks} ticks)"
-        ),
-        &report,
-    );
     assert!(
         server
             .mspt_profiler
@@ -151,6 +157,63 @@ fn mspt_probe_pathfinding_pursuit() {
         assert!(
             entries.iter().any(|entry| entry.name == name),
             "player profiler should record {name}"
+        );
+    }
+
+    PursuitOutcome {
+        ticks,
+        mob_count,
+        active_paths,
+        report,
+    }
+}
+
+#[test]
+fn mspt_probe_pathfinding_pursuit() {
+    let outcome = run_pathfinding_pursuit(true);
+    let active_paths = outcome.active_paths;
+    let mob_count = outcome.mob_count;
+    let ticks = outcome.ticks;
+    emit_ci_report_section(
+        "07_pathfinding_pursuit",
+        &format!(
+            "Hostile pathfinding pursuit ({active_paths}/{mob_count} active paths, {ticks} ticks)"
+        ),
+        &outcome.report,
+    );
+}
+
+/// Paired A/B for the async pathfinding switch: the identical pursuit workload
+/// runs with `async_pathfinding` off and then on inside one test process on one
+/// runner, so runner-class variance cannot pollute the comparison. The fixed
+/// order slightly favors the second run, so a win for the first is the
+/// conservative direction.
+#[test]
+fn mspt_probe_pathfinding_pursuit_async_ab() {
+    let off = run_pathfinding_pursuit(false);
+    let on = run_pathfinding_pursuit(true);
+    {
+        let active_paths = off.active_paths;
+        let mob_count = off.mob_count;
+        let ticks = off.ticks;
+        emit_ci_report_section(
+            "pathfinding_pursuit_async_off",
+            &format!(
+                "Pursuit A/B async_pathfinding=off ({active_paths}/{mob_count} active paths, {ticks} ticks)"
+            ),
+            &off.report,
+        );
+    }
+    {
+        let active_paths = on.active_paths;
+        let mob_count = on.mob_count;
+        let ticks = on.ticks;
+        emit_ci_report_section(
+            "pathfinding_pursuit_async_on",
+            &format!(
+                "Pursuit A/B async_pathfinding=on ({active_paths}/{mob_count} active paths, {ticks} ticks)"
+            ),
+            &on.report,
         );
     }
 }

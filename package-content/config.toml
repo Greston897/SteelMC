@@ -87,7 +87,27 @@ mob_spawn_interval_ticks = 400
 natural_monster_type_limit_per_chunk = 8
 natural_animal_type_limit_per_chunk = 8
 
+# Async pathfinding (Petal/Leaf 0092): compute mob A* searches on a dedicated
+# worker pool instead of the tick thread. The search itself is unchanged
+# vanilla A*; only its timing moves — a requested path lands one to two ticks
+# later. In exchange every A* run leaves the tick critical path, which cuts
+# the MSPT tail under mob pressure. Set false for tick-of-request paths.
+async_pathfinding = true
+# Worker threads for async pathfinding. 0 = automatic (one per four cores,
+# clamped 1..=4). The pool is shared by all worlds and sized on first use.
+async_pathfinding_threads = 0
+
 # Optional worker counts for server thread pools. 0 or omitted uses each pool's automatic default.
+#
+# Core allocation strategy: CPU-bound pools (tick loop, chunk generation, chunk
+# encoding) are sized so their total never exceeds `cores`, so no pool starves
+# another and no core idles. The tick loop gets the largest single share because
+# it owns MSPT; chunk generation absorbs the remainder. I/O-bound pools (chunk
+# runtime, packet workers) may exceed the budget on purpose: they mostly wait.
+# The async pathfinding pool (`async_pathfinding_threads` above) is bursty and
+# cgroup-aware: on a small container it stays at one worker so it accelerates
+# pathfinding without stealing tick-loop cores. To pin work away from the tick
+# loop, lower `main_runtime`/`chunk_generation` and let `cores` cover the rest.
 [server.threads]
 # CPU cores this server may use. 0 detects the real limit: the smaller of the
 # OS affinity mask and any cgroup quota, so a Pterodactyl/Docker container

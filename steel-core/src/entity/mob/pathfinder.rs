@@ -10,12 +10,14 @@ use super::{Mob, TARGET_REACH_DISTANCE_SQR};
 use crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache;
 use crate::entity::ai::goal::{Goal, GoalControl};
 use crate::entity::ai::navigation::{
-    NavigationPathRequest, NavigationRecomputeRequest, NavigationTickContext,
+    AsyncJobIntent, AsyncPathApplication, NavigationPathRequest, NavigationRecomputeRequest,
+    NavigationTickContext,
 };
 use crate::entity::ai::path::Path;
+use crate::entity::ai::path_jobs::{PathSearchInputs, submit_path_job};
 use crate::entity::ai::walk::{MobPathSettings, WalkNodeEvaluator};
 use crate::entity::{Entity, LivingEntity, SharedEntity};
-use crate::physics::WorldCollisionProvider;
+use crate::physics::{WorldCollisionProvider, entity_context_facts};
 use crate::world::{LevelReader, World};
 
 pub(super) const LEASH_CLOSE_RANGE_WANTED_DISTANCE: f64 = 2.0;
@@ -160,11 +162,34 @@ pub trait PathfinderMob: Mob {
             return;
         };
         let game_time = world.game_time();
-        let recompute_request = {
+        let (recompute_request, async_completed) = {
             let mut navigation = self.mob_base().navigation().lock();
             navigation.tick();
-            navigation.take_delayed_recompute_request(game_time, self.can_update_path())
+            // Order matters: while a job is still marked in flight the delayed
+            // recompute demand is folded into `has_delayed_recomputation`, so
+            // a follow-up search is throttled against the landed path instead
+            // of firing a redundant search in the same tick.
+            let recompute_request =
+                navigation.take_delayed_recompute_request(game_time, self.can_update_path());
+            let completed = navigation.take_async_completion(game_time);
+            (recompute_request, completed)
         };
+        if let Some(completed) = async_completed {
+            match completed {
+                AsyncPathApplication::Recompute { request, path } => {
+                    self.mob_base()
+                        .navigation()
+                        .lock()
+                        .complete_async_recompute(path, request);
+                }
+                AsyncPathApplication::MoveTo {
+                    speed_modifier,
+                    path,
+                } => {
+                    self.move_to_path(path, speed_modifier);
+                }
+            }
+        }
         if let Some(request) = recompute_request {
             self.recompute_path(request);
         }
@@ -218,6 +243,13 @@ pub trait PathfinderMob: Mob {
             return;
         }
 
+        // Async pathfinding (Petal/Leaf `0092`): compute the search on the
+        // pathfinding pool and land it on a later tick. The synchronous body
+        // below stays the fallback for every case the job cannot cover.
+        if try_submit_async_recompute(self, request) {
+            return;
+        }
+
         let path = self.create_path_to(request.target_pos, request.reach_range);
         self.mob_base()
             .navigation()
@@ -259,6 +291,13 @@ pub trait PathfinderMob: Mob {
                 self.position(),
             )
         {
+            return true;
+        }
+
+        // Async pathfinding (Petal/Leaf `0092`): goals stay alive across the
+        // gap because `PathNavigation::is_done` reports the in-flight job, and
+        // the landed path starts walking one to two ticks later.
+        if try_submit_async_move_to(self, &world, &targets, reach_range, speed_modifier) {
             return true;
         }
 
@@ -424,6 +463,134 @@ pub(super) fn path_end_node_can_reach_target(path: &Path, target: BlockPos) -> b
     let dx = end_node.x - target.x();
     let dz = end_node.z - target.z();
     f64::from(dx * dx + dz * dz) <= TARGET_REACH_DISTANCE_SQR
+}
+
+/// Builds the owned inputs one off-thread A* run needs.
+///
+/// Mirrors the synchronous `create_path_to_targets` prologue exactly (same
+/// early-outs, follow-range read, and navigation search limits) so async and
+/// sync runs make the same decisions up to the search itself.
+fn build_path_search_inputs<M: PathfinderMob + ?Sized>(
+    mob: &M,
+    world: &Arc<World>,
+    targets: &[BlockPos],
+    reach_range: i32,
+) -> Option<PathSearchInputs> {
+    if targets.is_empty() || mob.position().y < f64::from(world.min_y()) || !mob.can_update_path() {
+        return None;
+    }
+
+    let follow_range = mob
+        .attributes()
+        .lock()
+        .required_value(vanilla_attributes::FOLLOW_RANGE);
+    let params = {
+        let mut navigation = mob.mob_base().navigation().lock();
+        navigation.async_search_params(follow_range)
+    };
+
+    Some(PathSearchInputs {
+        world: Arc::clone(world),
+        facts: entity_context_facts(mob.as_entity_event_source()),
+        settings: MobPathSettings::from_mob(mob),
+        targets: targets.into(),
+        reach_range,
+        params,
+        search_origin: mob.block_position(),
+        collision_y: mob.position().y,
+        descending: mob.is_descending(),
+    })
+}
+
+/// Squared-distance floor for handing a search to the pathfinding pool.
+///
+/// The submit pipeline (settings capture, job allocation, pool spawn) and the
+/// delayed drain together cost more than a short vanilla A* run, so nearby
+/// goals keep the synchronous inline search — identical to vanilla — and only
+/// searches long enough to move the MSPT tail run off-thread.
+const ASYNC_PATHFINDING_MIN_DISTANCE_SQR: f64 = 144.0;
+
+/// Whether any target is far enough from `origin` for off-thread A* to pay for
+/// its submit pipeline.
+fn async_offload_worthwhile(origin: DVec3, targets: &[BlockPos]) -> bool {
+    targets.iter().any(|target| {
+        let dx = f64::from(target.x()) + 0.5 - origin.x;
+        let dy = f64::from(target.y()) + 0.5 - origin.y;
+        let dz = f64::from(target.z()) + 0.5 - origin.z;
+        dx * dx + dy * dy + dz * dz >= ASYNC_PATHFINDING_MIN_DISTANCE_SQR
+    })
+}
+
+/// Submits a delayed-recompute search to the pathfinding pool.
+///
+/// Returns `false` when async pathfinding is off, the search is below the
+/// offload distance, or the job cannot be built; the caller then runs the
+/// vanilla synchronous search.
+fn try_submit_async_recompute<M: PathfinderMob + ?Sized>(
+    mob: &M,
+    request: NavigationRecomputeRequest,
+) -> bool {
+    let Some(world) = mob.level() else {
+        return false;
+    };
+    // One settings read gates the whole attempt: the switch and, through it,
+    // the configured worker count for the pool submission below.
+    let performance = world.performance_config();
+    if !performance.async_pathfinding {
+        return false;
+    }
+    if !world.has_full_chunk(ChunkPos::from_block_pos(request.target_pos)) {
+        return false;
+    }
+    if !async_offload_worthwhile(mob.position(), &[request.target_pos]) {
+        return false;
+    }
+
+    let target = path_target_for_mob(mob, world.as_ref(), request.target_pos);
+    let Some(inputs) = build_path_search_inputs(mob, &world, &[target], request.reach_range) else {
+        return false;
+    };
+    let (seq, slot) = mob
+        .mob_base()
+        .navigation()
+        .lock()
+        .begin_async_job(AsyncJobIntent::Recompute(request), request.game_time);
+    submit_path_job(performance.async_pathfinding_threads, seq, inputs, slot);
+    true
+}
+
+/// Submits a goal `move_to` search to the pathfinding pool.
+///
+/// Returns `false` when async pathfinding is off, the search is below the
+/// offload distance, or the job cannot be built; the caller then runs the
+/// vanilla synchronous search.
+fn try_submit_async_move_to<M: PathfinderMob + ?Sized>(
+    mob: &M,
+    world: &Arc<World>,
+    targets: &[BlockPos],
+    reach_range: i32,
+    speed_modifier: f64,
+) -> bool {
+    // One settings read gates the whole attempt: the switch and, through it,
+    // the configured worker count for the pool submission below.
+    let performance = world.performance_config();
+    if !performance.async_pathfinding {
+        return false;
+    }
+    if !async_offload_worthwhile(mob.position(), targets) {
+        return false;
+    }
+
+    let Some(inputs) = build_path_search_inputs(mob, world, targets, reach_range) else {
+        return false;
+    };
+    let (seq, slot) = mob
+        .mob_base()
+        .navigation()
+        .lock()
+        .begin_async_job(AsyncJobIntent::MoveTo { speed_modifier }, world.game_time());
+    submit_path_job(performance.async_pathfinding_threads, seq, inputs, slot);
+    true
 }
 
 fn path_target_for_mob<M: PathfinderMob + ?Sized, L: LevelReader>(

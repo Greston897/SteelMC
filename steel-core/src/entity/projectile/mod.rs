@@ -223,6 +223,13 @@ pub trait Projectile: Entity + ProjectileEventSource {
         None
     }
 
+    /// Vanilla `AbstractArrow.getPierceLevel` as seen through a projectile
+    /// reference: the shield-block check reads it because piercing arrows pass
+    /// through blocking items. Non-arrow projectiles report zero.
+    fn arrow_pierce_level(&self) -> u8 {
+        0
+    }
+
     /// Returns the horizontal hurt-knockback vector used for this projectile.
     fn calculate_horizontal_hurt_knockback_direction(
         &self,

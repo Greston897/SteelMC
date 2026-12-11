@@ -1228,6 +1228,51 @@ fn player_damage_hurts_armor_equipment() {
     );
 }
 
+/// Regression test for "armor does nothing": the armor attribute must pick up
+/// equipment modifiers, and equipped armor must reduce the damage that reaches
+/// health. A bug left the chestplate's `damage` component out of the attribute
+/// map, so every hit dealt full damage regardless of gear.
+#[test]
+fn equipped_armor_grants_armor_attribute_and_reduces_damage() {
+    init_vanilla_registry();
+    let world = Arc::clone(test_world());
+    let naked = test_player(Arc::clone(&world));
+    let armored = TestPlayerBuilder::new(Arc::clone(&world), "Armored", 2).build();
+    armored.set_client_loaded(true);
+    armored.inventory.lock().set(
+        EquipmentSlot::Chest,
+        ItemStack::new(&vanilla_items::IRON_CHESTPLATE),
+    );
+    LivingEntity::detect_equipment_updates(armored.as_ref());
+
+    assert_eq!(naked.get_armor_value(), 0, "no gear means no armor");
+    assert_eq!(
+        armored.get_armor_value(),
+        6,
+        "an iron chestplate grants 6 armor"
+    );
+
+    let source = DamageSource::environment(&vanilla_damage_types::FIREWORKS);
+    assert!(naked.hurt(&world, &source, 10.0));
+    assert!(armored.hurt(&world, &source, 10.0));
+
+    // Vanilla `CombatRules.getDamageAfterAbsorb` with 6 armor and 0 toughness:
+    // `clamp(6 - 10/2, 6*0.2, 20) = 1.2`, so 10 damage reaches health as
+    // `10 * (1 - 1.2/25) = 9.52` instead of the full 10.
+    let expected_health: f32 = 20.0 - 10.0 * (1.0 - (6.0 * 0.2) / 25.0);
+    let armored_health = armored.get_health();
+    assert!(
+        (armored_health - expected_health).abs() < 1e-3,
+        "armored hit must leave {expected_health} health, got {armored_health}"
+    );
+    assert!(
+        armored.get_health() > naked.get_health(),
+        "equipped armor must reduce incoming damage: naked {} vs armored {}",
+        naked.get_health(),
+        armored.get_health(),
+    );
+}
+
 #[test]
 fn player_attack_applies_thorns_damage_and_breaks_enchanted_armor() {
     init_vanilla_registry();

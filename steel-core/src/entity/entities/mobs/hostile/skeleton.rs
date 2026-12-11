@@ -1,16 +1,18 @@
 //! Vanilla `net.minecraft.world.entity.monster.skeleton.Skeleton`.
 //!
-//! Shoots plain arrows: a 20-tick ranged cadence with a 15-block radius, the
-//! vanilla `1.6` launch speed and the `horizontalDistance * 0.2` arc, and a
-//! power-on-freeze conversion into a `Stray` (the synced `stray_conversion`
-//! flag mirrors vanilla `Skeleton`'s powder-snow tilt).
+//! Shoots plain arrows: the vanilla `RangedBowAttackGoal` cadence — a 20-tick
+//! bow draw followed by a 40-tick cooldown on easy/normal and 20 on hard — with
+//! a 15-block radius, the vanilla `1.6` launch speed and the
+//! `horizontalDistance * 0.2` arc, and a power-on-freeze conversion into a
+//! `Stray` (the synced `stray_conversion` flag mirrors vanilla `Skeleton`'s
+//! powder-snow tilt).
 //!
 //! Goal layout mirrors vanilla `AbstractSkeleton`: sunlight avoidance
 //! (`RestrictSunGoal`, `FleeSunGoal`), wolf avoidance, the vanilla
-//! `RangedBowAttackGoal` equivalent (`RangedAttackGoal`, 20-tick interval,
-//! 15-block radius), random strolling and look goals, plus the standard hostile
-//! target selectors (players and iron golems). Daylight burning is driven by
-//! the `minecraft:burn_in_daylight` entity type tag, not by this file.
+//! `RangedBowAttackGoal` equivalent (`BowAttackGoal`), random strolling and
+//! look goals, plus the standard hostile target selectors (players and iron
+//! golems). Daylight burning is driven by the `minecraft:burn_in_daylight`
+//! entity type tag, not by this file.
 //!
 use std::iter::empty;
 use std::sync::Weak;
@@ -29,8 +31,8 @@ use steel_utils::locks::SyncMutex;
 use steel_utils::{BlockPos, BlockStateId, DowncastType, DowncastTypeKey};
 
 use crate::entity::ai::goal::{
-    AvoidEntityGoal, FleeSunGoal, FloatGoal, HurtByTargetGoal, LookAtPlayerGoal,
-    NearestAttackableTargetGoal, RandomLookAroundGoal, RangedAttackGoal, RestrictSunGoal,
+    AvoidEntityGoal, BowAttackGoal, FleeSunGoal, FloatGoal, HurtByTargetGoal, LookAtPlayerGoal,
+    NearestAttackableTargetGoal, RandomLookAroundGoal, RestrictSunGoal,
     WaterAvoidingRandomStrollGoal,
 };
 use crate::entity::conversion::{AfterConversion, ConversionParams, convert_to};
@@ -48,8 +50,9 @@ use crate::world::World;
 const DEFAULT_STEP_HEIGHT: f32 = 0.6;
 /// Vanilla `RangedBowAttackGoal` speed modifier (`1.0`).
 const RANGED_ATTACK_SPEED_MODIFIER: f64 = 1.0;
-/// Vanilla `RangedBowAttackGoal` attack interval (`20` ticks).
-const RANGED_ATTACK_INTERVAL_TICKS: i32 = 20;
+/// Vanilla `AbstractSkeleton.getAttackInterval`: post-shot cooldown (40 ticks
+/// on easy/normal; `BowAttackGoal` halves it to 20 on hard).
+const RANGED_ATTACK_INTERVAL_TICKS: i32 = 40;
 /// Vanilla `RangedBowAttackGoal` attack radius (`15` blocks).
 const RANGED_ATTACK_RADIUS: f32 = 15.0;
 /// Vanilla `AvoidEntityGoal` maximum wolf distance.
@@ -124,7 +127,7 @@ impl SkeletonEntity {
             );
             goal_selector.add_goal(
                 4,
-                RangedAttackGoal::new(
+                BowAttackGoal::new(
                     RANGED_ATTACK_SPEED_MODIFIER,
                     RANGED_ATTACK_INTERVAL_TICKS,
                     RANGED_ATTACK_RADIUS,

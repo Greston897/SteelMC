@@ -1,7 +1,6 @@
 use glam::DVec3;
 use steel_utils::types::InteractionHand;
 
-use super::reduced_tick_delay;
 use super::selector::{Goal, GoalControls};
 use crate::entity::ai::path::Path;
 use crate::entity::entity_selector;
@@ -100,7 +99,11 @@ impl MeleeAttackGoal {
     }
 
     const fn attack_interval() -> i32 {
-        reduced_tick_delay(ATTACK_INTERVAL_TICKS)
+        // Vanilla `MeleeAttackGoal.attackInterval` is `Goal.adjustedTickDelay(20)`.
+        // The goal ticks every tick (`requiresUpdateEveryTick`), so
+        // `adjustedTickDelay` is the identity and the cooldown stays 20 ticks;
+        // halving it made every mob attack twice as fast as vanilla.
+        ATTACK_INTERVAL_TICKS
     }
 
     fn has_no_pathed_target(&self) -> bool {
@@ -145,8 +148,9 @@ impl MeleeAttackGoal {
             self.ticks_until_next_path_recalculation += PATH_RECALC_FAILED_MOVE_PENALTY;
         }
 
-        self.ticks_until_next_path_recalculation =
-            reduced_tick_delay(self.ticks_until_next_path_recalculation);
+        // Vanilla: `this.ticksUntilNextPathRecalculation =
+        // this.adjustedTickDelay(this.ticksUntilNextPathRecalculation)` — the
+        // goal ticks every tick, so `adjustedTickDelay` keeps the delay as is.
     }
 }
 

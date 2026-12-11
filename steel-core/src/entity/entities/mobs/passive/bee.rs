@@ -1,7 +1,15 @@
 //! Vanilla `net.minecraft.world.entity.animal.bee.Bee`.
 //!
-//! Shared `Animal` skeleton: float, panic, breed, follow parent, random stroll
-//! and look goals, plus the vanilla `checkAnimalSpawnRules` placement predicate.
+//! Shared `Animal` skeleton plus the vanilla anger and sting mechanics:
+//! * `BeeHurtByOtherGoal` (a `HurtByTargetGoal` whose alert only reaches bees
+//!   with line of sight to the attacker),
+//! * `BeeAttackGoal` (vanilla `MeleeAttackGoal` gated on the NeutralMob anger
+//!   state and `has_stung`),
+//! * `BeeBecomeAngryTargetGoal` (nearest-player retarget restricted to the
+//!   persistent anger target or universal anger),
+//! * `Bee.doHurtTarget`: the sting (`minecraft:sting` damage, poison for
+//!   `10 * 20` ticks on normal and `18 * 20` on hard) after which the bee
+//!   stops being angry and dies on the vanilla random countdown.
 //!
 //! Deviations (deliberate, documented in `STATE-26.3-RU.md`):
 //! * the species-specific goals (climbing, ramming, sliding, digging, ...) are
@@ -9,25 +17,31 @@
 //! * food/tempt interaction uses the vanilla `#minecraft:goat_food`-style tags
 //!   only where Steel already generates them; other species only breed through
 //!   the generic `Animal::mob_interact_animal` path.
+//! * the stinger count on the victim is cosmetic and not modelled.
 
-use std::sync::Weak;
+use std::sync::{Arc, Weak};
 
 use glam::DVec3;
 use simdnbt::borrow::NbtCompound as BorrowedNbtCompoundView;
-use simdnbt::owned::NbtCompound;
+use simdnbt::owned::{NbtCompound, NbtTag};
 use steel_macros::entity_behavior;
 use steel_protocol::packets::game::SoundSource;
 use steel_registry::entity_type::{EntityDimensions, EntityTypeRef};
 use steel_registry::item_stack::ItemStack;
 use steel_registry::sound_event::SoundEventRef;
 use steel_registry::vanilla_entity_data::BeeEntityData;
+use steel_registry::vanilla_game_rules::UNIVERSAL_ANGER;
 use steel_registry::vanilla_item_tags::ItemTag;
-use steel_registry::{sound_events, vanilla_attributes};
+use steel_registry::{sound_events, vanilla_attributes, vanilla_damage_types, vanilla_mob_effects};
 use steel_utils::locks::SyncMutex;
-use steel_utils::{DowncastType, DowncastTypeKey};
+use steel_utils::nbt::NbtNumeric as _;
+use steel_utils::types::Difficulty;
+use steel_utils::{Downcast as _, DowncastType, DowncastTypeKey, UuidExt};
+use uuid::Uuid;
 
 use crate::entity::ai::goal::{
-    BreedGoal, FloatGoal, FollowParentGoal, LookAtPlayerGoal, PanicGoal, RandomLookAroundGoal,
+    BreedGoal, FloatGoal, FollowParentGoal, Goal, GoalControls, HurtByTargetGoal, LookAtPlayerGoal,
+    MeleeAttackGoal, NearestAttackableTargetGoal, PanicGoal, RandomLookAroundGoal,
     WaterAvoidingRandomStrollGoal,
 };
 
@@ -35,7 +49,7 @@ use crate::entity::damage::DamageSource;
 use crate::entity::{
     AgeableMob, AgeableMobBase, Animal, AnimalBase, DefaultEntityPush, Entity, EntityBase,
     EntityBaseLoad, EntityPose, EntitySyncedData, LivingEntity, LivingEntityBase, Mob, MobBase,
-    PathfinderMob, SharedEntity, SpawnRule, sync_dirty_mob_effects,
+    MobEffectInstance, PathfinderMob, SharedEntity, SpawnRule, sync_dirty_mob_effects,
 };
 use crate::physics::MoveResult;
 use crate::world::World;
@@ -43,6 +57,15 @@ use crate::world::World;
 const DEFAULT_STEP_HEIGHT: f32 = 0.6;
 const HAS_STUNG_FLAG: i8 = 4;
 const HAS_NECTAR_FLAG: i8 = 8;
+/// Vanilla `Bee.POISON_SECONDS_NORMAL` and `Bee.POISON_SECONDS_HARD`.
+const POISON_SECONDS_NORMAL: i32 = 10;
+const POISON_SECONDS_HARD: i32 = 18;
+/// Vanilla `Bee.PERSISTENT_ANGER_TIME = TimeUtil.rangeOfSeconds(20, 39)`.
+const PERSISTENT_ANGER_TICKS_MIN: i64 = 400;
+const PERSISTENT_ANGER_TICKS_MAX: i64 = 780;
+/// Vanilla `Bee.STING_DEATH_COUNTDOWN`: after the sting the bee rolls an
+/// increasingly likely death every five ticks, guaranteed within this many.
+const STING_DEATH_COUNTDOWN: i32 = 1200;
 
 #[entity_behavior(class = "Bee", spawn_rule)]
 /// Vanilla bee entity.
@@ -54,11 +77,207 @@ pub struct BeeEntity {
     ageable_base: AgeableMobBase,
     animal_base: AnimalBase,
     entity_data: SyncMutex<BeeEntityData>,
+    anger: Arc<BeeAngerState>,
 }
 
 // SAFETY: This key is owned by Steel and uniquely identifies `BeeEntity`.
 unsafe impl DowncastType for BeeEntity {
     const TYPE_KEY: DowncastTypeKey = DowncastTypeKey::new("steel:entity/bee");
+}
+
+/// Vanilla `Bee`'s NeutralMob state: `DATA_ANGER_END_TIME`, the
+/// `persistentAngerTarget` reference and `Bee.timeSinceSting`.
+///
+/// The state lives in a shared handle so the `BeeBecomeAngryTargetGoal`
+/// selector (which never sees the mob) can evaluate `isAngryAt` exactly like
+/// vanilla.
+struct BeeAngerState {
+    /// Vanilla `DATA_ANGER_END_TIME`: absolute game time the anger expires at,
+    /// or `-1` while calm.
+    anger_end_time: SyncMutex<i64>,
+    /// Vanilla `NeutralMob.persistentAngerTarget` as the target's UUID.
+    persistent_target: SyncMutex<Option<Uuid>>,
+    /// Vanilla `Bee.timeSinceSting` (ticks since the sting landed).
+    time_since_sting: SyncMutex<i32>,
+}
+
+impl BeeAngerState {
+    const fn new() -> Self {
+        Self {
+            anger_end_time: SyncMutex::new(-1),
+            persistent_target: SyncMutex::new(None),
+            time_since_sting: SyncMutex::new(0),
+        }
+    }
+
+    /// Vanilla `NeutralMob.isAngry`.
+    fn is_angry(&self, world: &World) -> bool {
+        let end_time = *self.anger_end_time.lock();
+        end_time > 0 && end_time > world.game_time()
+    }
+
+    /// Vanilla `NeutralMob.isAngryAt`: the persistent anger target, or any
+    /// player while universal anger is active (`canAttack` is enforced by the
+    /// combat targeting conditions themselves).
+    fn is_angry_at(&self, target: &dyn LivingEntity, world: &World) -> bool {
+        let valid_player_target = target.as_player().is_some_and(|player| {
+            !player.has_infinite_materials()
+                && !player.is_spectator()
+                && world.difficulty() != Difficulty::Peaceful
+        });
+        let persistent = *self.persistent_target.lock();
+        if valid_player_target
+            && world.get_game_rule(&UNIVERSAL_ANGER)
+            && self.is_angry(world)
+            && persistent.is_none()
+        {
+            return true;
+        }
+        persistent.is_some_and(|uuid| uuid == target.uuid())
+    }
+}
+
+/// Vanilla `Bee.BeeAttackGoal`: the melee attack is only usable while the bee
+/// is angry and has not lost its sting yet.
+struct BeeAttackGoal {
+    inner: MeleeAttackGoal,
+}
+
+impl BeeAttackGoal {
+    const fn new() -> Self {
+        // Vanilla `BeeAttackGoal(this, 1.4F, true)`.
+        Self {
+            inner: MeleeAttackGoal::new(1.4, true),
+        }
+    }
+}
+
+/// Vanilla `Bee.BeeHurtByOtherGoal`: keeps the grudge only while the NeutralMob
+/// anger timer runs and alerts bees that can see the attacker.
+struct BeeHurtByOtherGoal {
+    inner: HurtByTargetGoal,
+}
+
+impl BeeHurtByOtherGoal {
+    fn new() -> Self {
+        Self {
+            inner: HurtByTargetGoal::new()
+                .set_alert_others(std::iter::empty::<DowncastTypeKey>())
+                .set_alert_line_of_sight_only(),
+        }
+    }
+}
+
+/// Vanilla `Bee.BeeBecomeAngryTargetGoal`: while angry, retarget at the
+/// nearest player the bee is actually angry at (the persistent target, or
+/// anyone under universal anger).
+struct BeeBecomeAngryTargetGoal {
+    inner: NearestAttackableTargetGoal,
+}
+
+impl BeeBecomeAngryTargetGoal {
+    fn new(anger: Arc<BeeAngerState>) -> Self {
+        let selector =
+            move |target: &dyn LivingEntity, world: &World| anger.is_angry_at(target, world);
+        Self {
+            inner: NearestAttackableTargetGoal::new_for_players_with_interval(
+                10, true, false, selector,
+            ),
+        }
+    }
+}
+
+/// Vanilla `BeeAttackGoal.canUse`/`canContinueToUse` gate.
+fn bee_can_sting(mob: &dyn PathfinderMob) -> bool {
+    mob.downcast_ref::<BeeEntity>()
+        .is_some_and(|bee| bee.is_angry() && !bee.has_stung())
+}
+
+/// Vanilla `BeeHurtByOtherGoal.canContinueToUse` gate.
+fn bee_is_angry(mob: &dyn PathfinderMob) -> bool {
+    mob.downcast_ref::<BeeEntity>()
+        .is_some_and(BeeEntity::is_angry)
+}
+
+impl Goal for BeeAttackGoal {
+    fn controls(&self) -> GoalControls {
+        self.inner.controls()
+    }
+
+    fn can_use(&mut self, mob: &dyn PathfinderMob) -> bool {
+        bee_can_sting(mob) && self.inner.can_use(mob)
+    }
+
+    fn can_continue_to_use(&mut self, mob: &dyn PathfinderMob) -> bool {
+        bee_can_sting(mob) && self.inner.can_continue_to_use(mob)
+    }
+
+    fn start(&mut self, mob: &dyn PathfinderMob) {
+        self.inner.start(mob);
+    }
+
+    fn stop(&mut self, mob: &dyn PathfinderMob) {
+        self.inner.stop(mob);
+    }
+
+    fn requires_update_every_tick(&self) -> bool {
+        self.inner.requires_update_every_tick()
+    }
+
+    fn tick(&mut self, mob: &dyn PathfinderMob, entity: &SharedEntity) {
+        self.inner.tick(mob, entity);
+    }
+}
+
+impl Goal for BeeHurtByOtherGoal {
+    fn controls(&self) -> GoalControls {
+        self.inner.controls()
+    }
+
+    fn can_use(&mut self, mob: &dyn PathfinderMob) -> bool {
+        self.inner.can_use(mob)
+    }
+
+    fn can_continue_to_use(&mut self, mob: &dyn PathfinderMob) -> bool {
+        bee_is_angry(mob) && self.inner.can_continue_to_use(mob)
+    }
+
+    fn start(&mut self, mob: &dyn PathfinderMob) {
+        self.inner.start(mob);
+    }
+
+    fn stop(&mut self, mob: &dyn PathfinderMob) {
+        self.inner.stop(mob);
+    }
+}
+
+impl Goal for BeeBecomeAngryTargetGoal {
+    fn controls(&self) -> GoalControls {
+        self.inner.controls()
+    }
+
+    fn can_use(&mut self, mob: &dyn PathfinderMob) -> bool {
+        bee_can_sting(mob) && self.inner.can_use(mob)
+    }
+
+    fn can_continue_to_use(&mut self, mob: &dyn PathfinderMob) -> bool {
+        // Vanilla drops the goal (and its stored target) as soon as the bee
+        // calms down or has stung.
+        if bee_can_sting(mob) && mob.target().is_some() {
+            self.inner.can_continue_to_use(mob)
+        } else {
+            self.inner.stop(mob);
+            false
+        }
+    }
+
+    fn start(&mut self, mob: &dyn PathfinderMob) {
+        self.inner.start(mob);
+    }
+
+    fn stop(&mut self, mob: &dyn PathfinderMob) {
+        self.inner.stop(mob);
+    }
 }
 
 impl BeeEntity {
@@ -94,16 +313,26 @@ impl BeeEntity {
         let mut entity_data = BeeEntityData::new();
         living_base.initialize_synced_data(&mut entity_data);
 
+        let anger = Arc::new(BeeAngerState::new());
+
         {
-            // Shared animal goal priorities and speeds in vanilla order.
+            // Vanilla bee goal priorities (attack at 0, float at 9).
             let mut goal_selector = mob_base.goal_selector().lock();
-            goal_selector.add_goal(0, FloatGoal::new(&mob_base));
+            goal_selector.add_goal(0, BeeAttackGoal::new());
             goal_selector.add_goal(1, PanicGoal::new(2.0));
             goal_selector.add_goal(2, BreedGoal::new(1.0));
             goal_selector.add_goal(4, FollowParentGoal::new(1.25));
             goal_selector.add_goal(5, WaterAvoidingRandomStrollGoal::new(1.0));
             goal_selector.add_goal(6, LookAtPlayerGoal::new(6.0));
             goal_selector.add_goal(7, RandomLookAroundGoal::new());
+            goal_selector.add_goal(9, FloatGoal::new(&mob_base));
+        }
+
+        {
+            // Vanilla target selector: hurt-by alert, then the angry re-acquire.
+            let mut target_selector = mob_base.target_selector().lock();
+            target_selector.add_goal(1, BeeHurtByOtherGoal::new());
+            target_selector.add_goal(2, BeeBecomeAngryTargetGoal::new(Arc::clone(&anger)));
         }
 
         Self {
@@ -114,6 +343,7 @@ impl BeeEntity {
             ageable_base,
             animal_base,
             entity_data: SyncMutex::new(entity_data),
+            anger,
         }
     }
 
@@ -150,6 +380,122 @@ impl BeeEntity {
         if let Some(display) = sync_dirty_mob_effects(&self.living_base, &self.entity_data) {
             self.entity_data
                 .set_base_glowing_flag(self.has_glowing_tag() || display.glowing);
+        }
+    }
+
+    /// Vanilla `NeutralMob.isAngry`.
+    #[must_use]
+    pub fn is_angry(&self) -> bool {
+        self.level().is_some_and(|world| self.anger.is_angry(&world))
+    }
+
+    /// Vanilla `NeutralMob.startPersistentAngerTimer`: the anger runs for
+    /// 20–39 seconds from the current game time.
+    fn start_persistent_anger_timer(&self, world: &World) {
+        let remaining = rand::random_range(PERSISTENT_ANGER_TICKS_MIN..=PERSISTENT_ANGER_TICKS_MAX);
+        *self.anger.anger_end_time.lock() = world.game_time() + remaining;
+    }
+
+    /// Vanilla `NeutralMob.stopBeingAngry`.
+    fn stop_being_angry(&self) {
+        self.set_last_hurt_by_mob(None);
+        *self.anger.anger_end_time.lock() = -1;
+        *self.anger.persistent_target.lock() = None;
+        let _ = Mob::set_target(self, None);
+    }
+
+    /// Vanilla `NeutralMob.updatePersistentAnger` with
+    /// `stayAngryIfTargetPresent == false` (the `Bee.customServerAiStep` call):
+    /// a fresh target starts the 20–39 second timer, and the anger lapses once
+    /// the timer runs out.
+    fn update_persistent_anger(&self, world: &World) {
+        let previous_target = self.mob_base().target(|_| true);
+        let persistent = *self.anger.persistent_target.lock();
+
+        // Vanilla: a dead mob victim ends the grudge right away; dead players
+        // are handled by `forgive_dead_players` in the hurt-by goal.
+        if let Some(previous) = &previous_target
+            && previous
+                .as_living_entity()
+                .is_some_and(LivingEntity::is_dead_or_dying)
+            && persistent == Some(previous.uuid())
+            && previous.as_mob().is_some()
+        {
+            self.stop_being_angry();
+            return;
+        }
+
+        let target = self.target();
+        if let Some(target) = &target {
+            let is_new_target = persistent != Some(target.uuid());
+            if is_new_target {
+                *self.anger.persistent_target.lock() = Some(target.uuid());
+                self.start_persistent_anger_timer(world);
+            }
+        }
+
+        if persistent.is_some() && !self.anger.is_angry(world) {
+            self.stop_being_angry();
+            return;
+        }
+
+        // Vanilla `isValidPlayerTarget` and the peaceful-difficulty escape.
+        if let Some(target) = &target {
+            let invalid_player_target = target.as_living_entity().is_some_and(|living| {
+                living
+                    .as_player()
+                    .is_some_and(|player| player.has_infinite_materials() || player.is_spectator())
+            });
+            if invalid_player_target || world.difficulty() == Difficulty::Peaceful {
+                self.stop_being_angry();
+            }
+        }
+    }
+
+    /// Vanilla `Bee.customServerAiStep` sting death: after the sting the bee
+    /// dies on a countdown — every five ticks a
+    /// `1 / clamp(1200 - timeSinceSting, 1, 1200)` roll, guaranteed within
+    /// `STING_DEATH_COUNTDOWN` ticks.
+    fn tick_sting_death(&self, world: &World) {
+        if !self.has_stung() {
+            return;
+        }
+        let time_since_sting = {
+            let mut time = self.anger.time_since_sting.lock();
+            *time += 1;
+            *time
+        };
+        if time_since_sting % 5 != 0 {
+            return;
+        }
+        let bound = (STING_DEATH_COUNTDOWN - time_since_sting).clamp(1, STING_DEATH_COUNTDOWN);
+        if rand::random_range(0..bound) == 0 {
+            let health = self.get_health();
+            let _ = self.hurt_server(
+                world,
+                &DamageSource::environment(&vanilla_damage_types::GENERIC),
+                health,
+            );
+        }
+    }
+
+    /// Vanilla `Bee.doHurtTarget` poison application: `10` seconds on normal
+    /// and `18` on hard (`poisonTime * 20` ticks), nothing on easy or peaceful.
+    fn apply_sting_poison(world: &World, target: &SharedEntity) {
+        let Some(living_target) = target.as_living_entity() else {
+            return;
+        };
+        let poison_seconds = match world.difficulty() {
+            Difficulty::Normal => POISON_SECONDS_NORMAL,
+            Difficulty::Hard => POISON_SECONDS_HARD,
+            _ => 0,
+        };
+        if poison_seconds > 0 {
+            living_target.add_mob_effect(MobEffectInstance::simple(
+                vanilla_mob_effects::POISON,
+                poison_seconds * 20,
+                0,
+            ));
         }
     }
 }
@@ -211,6 +557,11 @@ impl Entity for BeeEntity {
         self.save_animal(nbt);
         nbt.insert("HasNectar", i8::from(self.has_nectar()));
         nbt.insert("HasStung", i8::from(self.has_stung()));
+        // Vanilla `NeutralMob.addPersistentAngerSaveData`.
+        nbt.insert("anger_end_time", *self.anger.anger_end_time.lock());
+        if let Some(uuid) = *self.anger.persistent_target.lock() {
+            nbt.insert("angry_at", NbtTag::IntArray(uuid.to_int_array().to_vec()));
+        }
     }
 
     fn load_additional(&self, nbt: BorrowedNbtCompoundView<'_, '_>) {
@@ -219,6 +570,25 @@ impl Entity for BeeEntity {
         self.load_animal(nbt);
         self.set_has_nectar(nbt.byte("HasNectar").is_some_and(|value| value != 0));
         self.set_has_stung(nbt.byte("HasStung").is_some_and(|value| value != 0));
+        // Vanilla `NeutralMob.readPersistentAngerSaveData`.
+        let anger_end_time = nbt
+            .get("anger_end_time")
+            .and_then(|tag| tag.codec_i64())
+            .unwrap_or(-1);
+        *self.anger.anger_end_time.lock() = anger_end_time;
+        if let Some(angry_at) = nbt.int_array("angry_at")
+            && let Some(uuid) = Uuid::from_int_array(&angry_at)
+        {
+            *self.anger.persistent_target.lock() = Some(uuid);
+            // Vanilla re-links the stored target at load; the angry
+            // retarget goal also re-acquires it from the UUID either way.
+            if let Some(target) = self
+                .level()
+                .and_then(|world| world.get_entity_by_uuid(&uuid))
+            {
+                let _ = Mob::set_target(self, Some(&target));
+            }
+        }
     }
 }
 
@@ -308,6 +678,24 @@ impl Mob for BeeEntity {
         &self.mob_base
     }
 
+    /// Vanilla `Bee.doHurtTarget`: one sting (`minecraft:sting` damage) that
+    /// poisons living victims, spends the stinger and ends the anger.
+    fn do_hurt_target(&self, entity: &SharedEntity, world: &World, target: &SharedEntity) -> bool {
+        let damage = self
+            .attributes()
+            .lock()
+            .required_value(vanilla_attributes::ATTACK_DAMAGE) as f32;
+        let damage_source = DamageSource::direct(&vanilla_damage_types::STING, Arc::clone(entity));
+        let was_hurt = target.hurt(world, &damage_source, damage);
+        if was_hurt {
+            Self::apply_sting_poison(world, target);
+            self.set_has_stung(true);
+            self.stop_being_angry();
+            self.play_sound(&sound_events::ENTITY_BEE_STING, 1.0, 1.0);
+        }
+        was_hurt
+    }
+
     fn tick_goal_selectors(&self, entity: &SharedEntity) {
         PathfinderMob::tick_pathfinder_goal_selectors(self, entity);
     }
@@ -318,6 +706,10 @@ impl Mob for BeeEntity {
 
     fn custom_server_ai_step(&self) {
         Animal::custom_server_ai_step_animal(self);
+        if let Some(world) = self.level() {
+            self.tick_sting_death(world);
+            self.update_persistent_anger(world);
+        }
     }
 
     fn ambient_sound(&self) -> Option<SoundEventRef> {
@@ -334,3 +726,176 @@ impl Mob for BeeEntity {
 }
 
 impl PathfinderMob for BeeEntity {}
+
+#[cfg(test)]
+mod tests {
+    use glam::DVec3;
+    use steel_registry::{init_vanilla_registry, vanilla_entities, vanilla_mob_effects};
+    use steel_utils::ChunkPos;
+    use steel_utils::types::Difficulty;
+
+    use super::*;
+    use crate::test_support::{
+        fresh_test_world, fresh_test_world_with_difficulty, insert_ready_full_chunk,
+    };
+
+    fn shared_bee(world: &Arc<World>, id: i32, position: DVec3) -> SharedEntity {
+        Arc::new(BeeEntity::new(
+            &vanilla_entities::BEE,
+            id,
+            position,
+            Arc::downgrade(world),
+        ))
+    }
+
+    /// Vanilla `Bee.doHurtTarget` poison: 10 seconds on normal and 18 on hard,
+    /// nothing on easy or peaceful.
+    #[test]
+    fn sting_poison_scales_with_difficulty_and_skips_easy() {
+        init_vanilla_registry();
+        for (difficulty, expected) in [
+            (Difficulty::Normal, Some(POISON_SECONDS_NORMAL * 20)),
+            (Difficulty::Hard, Some(POISON_SECONDS_HARD * 20)),
+            (Difficulty::Easy, None),
+            (Difficulty::Peaceful, None),
+        ] {
+            let key = format!("bee_sting_poison_{difficulty:?}");
+            let fixture = fresh_test_world_with_difficulty(key.as_str(), difficulty);
+            let world = &fixture.world;
+            let victim = shared_bee(world, 2, DVec3::new(9.0, 65.0, 8.0));
+
+            BeeEntity::apply_sting_poison(world, &victim);
+
+            let effects = victim
+                .as_living_entity()
+                .expect("victim is living")
+                .living_base()
+                .active_mob_effects();
+            match expected {
+                Some(duration) => {
+                    assert_eq!(effects.len(), 1, "exactly one effect on {difficulty:?}");
+                    assert_eq!(effects[0].effect().key, vanilla_mob_effects::POISON.key);
+                    assert_eq!(effects[0].duration(), duration);
+                    assert_eq!(effects[0].amplifier(), 0);
+                }
+                None => assert!(effects.is_empty(), "no poison on {difficulty:?}"),
+            }
+        }
+    }
+
+    /// Vanilla anger lifecycle: a fresh target starts the 20–39 second
+    /// persistent-anger timer and the grudge lapses with it.
+    #[test]
+    fn fresh_target_starts_anger_and_the_timer_lapses() {
+        init_vanilla_registry();
+        let fixture = fresh_test_world("bee_anger_lifecycle");
+        let world = &fixture.world;
+        let _holder = insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+        let attacker = shared_bee(world, 1, DVec3::new(8.0, 65.0, 8.0));
+        let victim = shared_bee(world, 2, DVec3::new(9.0, 65.0, 8.0));
+        world
+            .try_add_entity(Arc::clone(&attacker))
+            .expect("attacker attaches");
+        world
+            .try_add_entity(Arc::clone(&victim))
+            .expect("victim attaches");
+        let bee = attacker.downcast_ref::<BeeEntity>().expect("bee entity");
+
+        assert!(!bee.is_angry());
+        assert!(!bee_can_sting(bee));
+        assert!(Mob::set_target(bee, Some(&victim)));
+        bee.update_persistent_anger(world);
+        assert!(bee.is_angry());
+        assert_eq!(
+            *bee.anger.persistent_target.lock(),
+            Some(victim.uuid()),
+            "the grudge follows the victim's uuid"
+        );
+        assert!(bee_can_sting(bee));
+
+        // Force the timer to expire: vanilla clears target and grudge together.
+        *bee.anger.anger_end_time.lock() = world.game_time();
+        bee.update_persistent_anger(world);
+        assert!(!bee.is_angry());
+        assert!(bee.target().is_none());
+        assert!(bee.anger.persistent_target.lock().is_none());
+        assert!(!bee_can_sting(bee));
+    }
+
+    /// Vanilla `Bee.doHurtTarget`: the sting lands, poisons, spends the stinger
+    /// and ends the anger immediately.
+    #[test]
+    fn sting_spends_the_stinger_and_ends_the_anger() {
+        init_vanilla_registry();
+        let fixture = fresh_test_world_with_difficulty("bee_sting_anger", Difficulty::Normal);
+        let world = &fixture.world;
+        let _holder = insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+        let attacker = shared_bee(world, 1, DVec3::new(8.0, 65.0, 8.0));
+        let victim = shared_bee(world, 2, DVec3::new(9.0, 65.0, 8.0));
+        world
+            .try_add_entity(Arc::clone(&attacker))
+            .expect("attacker attaches");
+        world
+            .try_add_entity(Arc::clone(&victim))
+            .expect("victim attaches");
+        let bee = attacker.downcast_ref::<BeeEntity>().expect("bee entity");
+
+        assert!(Mob::set_target(bee, Some(&victim)));
+        bee.update_persistent_anger(world);
+        assert!(bee.is_angry());
+
+        let was_hurt = bee.do_hurt_target(&attacker, world, &victim);
+        assert!(was_hurt, "the sting must land");
+        assert!(bee.has_stung());
+        assert!(!bee.is_angry(), "stinging ends the anger");
+        assert!(bee.target().is_none());
+        assert!(!bee_can_sting(bee));
+        let effects = victim
+            .as_living_entity()
+            .expect("victim is living")
+            .living_base()
+            .active_mob_effects();
+        assert_eq!(effects.len(), 1);
+        assert_eq!(effects[0].effect().key, vanilla_mob_effects::POISON.key);
+        assert_eq!(effects[0].duration(), POISON_SECONDS_NORMAL * 20);
+    }
+
+    /// Vanilla `NeutralMob` persistence: the grudge round-trips through NBT
+    /// with its end time and victim uuid.
+    #[test]
+    fn anger_state_round_trips_through_nbt() {
+        init_vanilla_registry();
+        let fixture = fresh_test_world("bee_anger_nbt");
+        let world = &fixture.world;
+        let _holder = insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+        let attacker = shared_bee(world, 1, DVec3::new(8.0, 65.0, 8.0));
+        let victim = shared_bee(world, 2, DVec3::new(9.0, 65.0, 8.0));
+        world
+            .try_add_entity(Arc::clone(&victim))
+            .expect("victim attaches");
+        let bee = attacker.downcast_ref::<BeeEntity>().expect("bee entity");
+
+        assert!(Mob::set_target(bee, Some(&victim)));
+        bee.update_persistent_anger(world);
+        bee.set_has_stung(true);
+
+        let mut nbt = NbtCompound::new();
+        bee.save_additional(&mut nbt);
+
+        let loaded = shared_bee(world, 3, DVec3::new(8.0, 65.0, 9.0));
+        let mut bytes = Vec::new();
+        nbt.write(&mut bytes);
+        let borrowed = simdnbt::borrow::read_compound(&mut std::io::Cursor::new(&bytes))
+            .unwrap_or_else(|error| panic!("reborrow failed: {error}"));
+        loaded.load_additional((&borrowed).into());
+        let loaded_bee = loaded.downcast_ref::<BeeEntity>().expect("bee entity");
+
+        assert!(loaded_bee.has_stung());
+        assert!(loaded_bee.is_angry(), "the grudge end time survives");
+        assert_eq!(
+            *loaded_bee.anger.persistent_target.lock(),
+            Some(victim.uuid()),
+            "the anger target uuid survives"
+        );
+    }
+}

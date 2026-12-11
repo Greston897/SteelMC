@@ -28,7 +28,7 @@ use simdnbt::borrow::read_compound;
 use simdnbt::owned::{NbtCompound, NbtTag};
 use steel_core::chunk::chunk_request::{ChunkRequestHandle, ChunkRequestState, ChunkTicketKind};
 use steel_core::chunk::status::ChunkStatus;
-use steel_core::config::{RconConfig, ResolvedDomainConfig, RuntimeConfig};
+use steel_core::config::{PerformanceConfig, RconConfig, ResolvedDomainConfig, RuntimeConfig};
 use steel_core::entity::damage::DamageHistory;
 use steel_core::entity::{ENTITIES, Entity, SharedEntity, next_entity_id};
 use steel_core::level_data::{GameTimeSource, WorldGenerationSettings};
@@ -143,6 +143,13 @@ impl SteelTestWorld {
             chunk_generation_threads: Some(1),
             chunk_encoding_threads: Some(1),
             rcon: RconConfig::default(),
+            // Vanilla-parity checks keep tick-of-request pathfinding: async
+            // path jobs land their paths one to two ticks late, which would
+            // give mob tests timing the reference server never produces.
+            performance: PerformanceConfig {
+                async_pathfinding: false,
+                ..PerformanceConfig::default()
+            },
             ..RuntimeConfig::default()
         });
 

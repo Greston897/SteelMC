@@ -187,6 +187,42 @@ impl BeehiveBlockEntity {
         }
     }
 
+    /// Vanilla `BeehiveBlockEntity.emptyAllLivingFromHive` for a hive destroyed
+    /// by a player: releases every occupant as an emergency and turns the
+    /// released bees within four blocks (`distanceSqr <= 16.0`) of the player
+    /// on them, unless the hive is smoked (`isSedated`).
+    ///
+    /// The vanilla sedated branch only calls `setStayOutOfHiveCountdown(400)`;
+    /// Steel bees have no hive-entry AI yet, so releasing them calmly is the
+    /// exact equivalent today.
+    pub fn empty_all_living_from_hive(
+        &self,
+        world: &Arc<World>,
+        player: &SharedEntity,
+        pos: BlockPos,
+        sedated: bool,
+    ) {
+        let facing = self.state_facing();
+        let changed = {
+            let mut guard = self.state.lock();
+            let before = guard.stored.len();
+            guard.stored.retain(|occupant| {
+                let Some(entity) = Self::spawn_released_bee(world, pos, facing, occupant, true)
+                else {
+                    return true;
+                };
+                if !sedated && entity.position().distance_squared(player.position()) <= 16.0 {
+                    Self::anger_bee(&entity, player);
+                }
+                false
+            });
+            guard.stored.len() != before
+        };
+        if changed {
+            BlockEntity::set_changed(self);
+        }
+    }
+
     /// Vanilla `BeehiveBlockEntity.angerBees`: every released bee targets the
     /// player that harvested without smoke.
     pub fn anger_bees(&self, world: &Arc<World>, player: &SharedEntity) {

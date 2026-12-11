@@ -6,10 +6,11 @@
 //!
 //! Goal layout mirrors vanilla `AbstractSkeleton`: sunlight avoidance
 //! (`RestrictSunGoal`, `FleeSunGoal`), wolf avoidance, the vanilla
-//! `RangedBowAttackGoal` equivalent (`RangedAttackGoal`, 20-tick interval,
-//! 15-block radius), random strolling and look goals, plus the standard hostile
-//! target selectors (players and iron golems). Daylight burning is driven by
-//! the `minecraft:burn_in_daylight` entity type tag, not by this file.
+//! `RangedBowAttackGoal` equivalent (`BowAttackGoal`, 70-tick normal / 50-tick
+//! hard cooldown per `Bogged.getAttackInterval`), random strolling and look
+//! goals, plus the standard hostile target selectors (players and iron golems).
+//! Daylight burning is driven by the `minecraft:burn_in_daylight` entity type
+//! tag, not by this file.
 //!
 use std::iter::empty;
 use std::sync::Weak;
@@ -33,8 +34,8 @@ use steel_utils::{BlockPos, BlockStateId, DowncastType, DowncastTypeKey};
 
 use crate::behavior::InteractionResult;
 use crate::entity::ai::goal::{
-    AvoidEntityGoal, FleeSunGoal, FloatGoal, HurtByTargetGoal, LookAtPlayerGoal,
-    NearestAttackableTargetGoal, RandomLookAroundGoal, RangedAttackGoal, RestrictSunGoal,
+    AvoidEntityGoal, BowAttackGoal, FleeSunGoal, FloatGoal, HurtByTargetGoal, LookAtPlayerGoal,
+    NearestAttackableTargetGoal, RandomLookAroundGoal, RestrictSunGoal,
     WaterAvoidingRandomStrollGoal,
 };
 use crate::entity::damage::DamageSource;
@@ -52,8 +53,11 @@ use crate::world::World;
 const DEFAULT_STEP_HEIGHT: f32 = 0.6;
 /// Vanilla `RangedBowAttackGoal` speed modifier (`1.0`).
 const RANGED_ATTACK_SPEED_MODIFIER: f64 = 1.0;
-/// Vanilla `RangedBowAttackGoal` attack interval (`20` ticks).
-const RANGED_ATTACK_INTERVAL_TICKS: i32 = 20;
+/// Vanilla `Bogged.getAttackInterval`: post-shot cooldown (70 ticks on
+/// easy/normal).
+const RANGED_ATTACK_INTERVAL_TICKS: i32 = 70;
+/// Vanilla `Bogged.getHardAttackInterval`: post-shot cooldown on hard (50).
+const RANGED_ATTACK_HARD_INTERVAL_TICKS: i32 = 50;
 /// Vanilla `RangedBowAttackGoal` attack radius (`15` blocks).
 const RANGED_ATTACK_RADIUS: f32 = 15.0;
 /// Vanilla `AvoidEntityGoal` maximum wolf distance.
@@ -122,11 +126,12 @@ impl BoggedEntity {
             );
             goal_selector.add_goal(
                 4,
-                RangedAttackGoal::new(
+                BowAttackGoal::new(
                     RANGED_ATTACK_SPEED_MODIFIER,
                     RANGED_ATTACK_INTERVAL_TICKS,
                     RANGED_ATTACK_RADIUS,
-                ),
+                )
+                .with_hard_attack_interval(RANGED_ATTACK_HARD_INTERVAL_TICKS),
             );
             goal_selector.add_goal(5, WaterAvoidingRandomStrollGoal::new(1.0));
             goal_selector.add_goal(6, LookAtPlayerGoal::new(LOOK_AT_PLAYER_DISTANCE));

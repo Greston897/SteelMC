@@ -14,7 +14,10 @@ use steel_registry::item_stack::ItemStack;
 use steel_registry::vanilla_block_entity_types;
 use steel_registry::vanilla_criteria_triggers::BEE_NEST_DESTROYED;
 use steel_registry::vanilla_enchantment_tags::EnchantmentTag;
-use steel_registry::{REGISTRY, RegistryExt, TaggedRegistryExt, sound_events, vanilla_items};
+use steel_registry::{
+    REGISTRY, RegistryExt, TaggedRegistryExt, sound_events, vanilla_entities, vanilla_items,
+};
+use steel_utils::geometry::WorldAabb;
 use steel_utils::{BlockLocalAabb, BlockPos, BlockStateId, Downcast as _};
 
 use crate::behavior::block::{BlockBehavior, BlockCollisionContext, BlockEntityCreation};
@@ -25,7 +28,7 @@ use crate::behavior::{BLOCK_BEHAVIORS, InteractionResult};
 use crate::block_entity::SharedBlockEntity;
 use crate::block_entity::entities::BeehiveBlockEntity;
 use crate::block_entity::{BLOCK_ENTITIES, BlockEntityTicker};
-use crate::entity::Entity as _;
+use crate::entity::{Entity as _, SharedEntity};
 use crate::player::Player;
 use crate::player::advancement::predicate::TriggerContext;
 use crate::player::player_inventory::Prediction;
@@ -92,6 +95,41 @@ impl BeehiveBlock {
             return;
         };
         beehive.anger_bees(world, &harvester);
+    }
+
+    /// Vanilla `BeehiveBlock.angerNearbyBees`: bees in the `(8, 6, 8)` box
+    /// around the hive that have no target yet attack a random player standing
+    /// in the same box. Used when the hive is broken with an enchantment that
+    /// keeps the bees inside (the hive item keeps its occupants).
+    fn anger_nearby_bees(world: &Arc<World>, pos: BlockPos) {
+        let area = WorldAabb::new(
+            f64::from(pos.x()) - 8.0,
+            f64::from(pos.y()) - 6.0,
+            f64::from(pos.z()) - 8.0,
+            f64::from(pos.x()) + 9.0,
+            f64::from(pos.y()) + 7.0,
+            f64::from(pos.z()) + 9.0,
+        );
+        let bees = world.get_entities_in_aabb_matching(&area, |entity| {
+            entity.entity_type() == &vanilla_entities::BEE
+        });
+        if bees.is_empty() {
+            return;
+        }
+        let players =
+            world.get_entities_in_aabb_matching(&area, |entity| entity.as_player().is_some());
+        if players.is_empty() {
+            return;
+        }
+        for bee in bees {
+            let Some(mob) = bee.as_mob() else {
+                continue;
+            };
+            if mob.target().is_none() {
+                let anger_target = &players[rand::random_range(0..players.len())];
+                let _ = mob.set_target(Some(anger_target));
+            }
+        }
     }
 
     /// Vanilla `BeehiveBlock.dropHoneycomb` side effects.
@@ -278,8 +316,26 @@ impl BlockBehavior for BeehiveBlock {
                     })
             })
         });
-        if !prevents_release {
-            hive.release_all_bees(world, pos);
+        if prevents_release {
+            // The enchantment keeps the bees inside the dropped hive, but the
+            // ones already outside still defend the nest (vanilla
+            // `BeehiveBlock.angerNearbyBees`).
+            Self::anger_nearby_bees(world, pos);
+        } else {
+            // Vanilla `BeehiveBlock.playerDestroy` → `emptyAllLivingFromHive`:
+            // every occupant is released and the released bees turn on the
+            // breaker (unless the hive is smoked).
+            let harvester = world.get_entity_by_id(player.id());
+            if let Some(harvester) = harvester {
+                hive.empty_all_living_from_hive(
+                    world,
+                    &harvester,
+                    pos,
+                    Self::is_smoked(world, pos),
+                );
+            } else {
+                hive.release_all_bees(world, pos);
+            }
         }
         let item = (!tool.is_empty()).then_some(&tool.item().key);
         let mut context = TriggerContext::block(&state.get_block().key, item)
@@ -296,6 +352,7 @@ mod tests {
     use crate::bootstrap::init_globals;
     use crate::entity::SharedEntity;
     use crate::entity::entities::ItemEntity;
+    use crate::player::ResetReason;
     use crate::test_support::{
         TestPlayerBuilder, dropped_items, fresh_test_world, insert_ready_full_chunk,
     };
@@ -403,6 +460,99 @@ mod tests {
             behavior.player_destroy(world, &player, pos, state, Some(&entity), &tool);
             assert_eq!(hive.occupant_count(), if silk_touch { 3 } else { 0 });
         }
+    }
+
+    #[test]
+    fn breaking_the_hive_releases_bees_angry_at_the_breaker() {
+        init_globals();
+        let fixture = fresh_test_world("hive_break_angry");
+        let world = &fixture.world;
+        let pos = BlockPos::new(8, 64, 8);
+        let _holder = insert_ready_full_chunk(world, ChunkPos::from_block_pos(pos));
+        let player = TestPlayerBuilder::new(Arc::clone(world), "HiveBreaker", 1).build();
+        assert!(world.add_player(Arc::clone(&player), ResetReason::InitialJoin));
+        let player_entity: SharedEntity = Arc::clone(&player);
+        let behavior = BeehiveBlock::new(&vanilla_blocks::BEE_NEST);
+        let state = vanilla_blocks::BEE_NEST.default_state();
+
+        world.set_block(pos, state, UpdateFlags::UPDATE_ALL);
+        let entity = world.get_block_entity(pos).expect("hive block entity");
+        let hive = entity
+            .downcast_ref::<BeehiveBlockEntity>()
+            .expect("typed hive");
+        hive.store_worldgen_bee(0);
+        world.set_block(
+            pos,
+            vanilla_blocks::AIR.default_state(),
+            UpdateFlags::UPDATE_ALL,
+        );
+        let tool = ItemStack::new(&vanilla_items::DIAMOND_PICKAXE);
+        behavior.player_destroy(world, &player, pos, state, Some(&entity), &tool);
+
+        // Vanilla `BeehiveBlockEntity.emptyAllLivingFromHive`: the released bee
+        // turns on the breaker.
+        assert_eq!(hive.occupant_count(), 0);
+        let bees = world.get_entities_in_aabb_matching(
+            &WorldAabb::of_size(DVec3::new(8.5, 65.0, 8.5), 8.0, 8.0, 8.0),
+            |candidate| candidate.entity_type() == &vanilla_entities::BEE,
+        );
+        assert_eq!(bees.len(), 1, "the occupant must be released");
+        let target = bees[0]
+            .as_mob()
+            .expect("released bee is a mob")
+            .target()
+            .expect("released bee targets the breaker");
+        assert_eq!(target.uuid(), player_entity.uuid());
+    }
+
+    #[test]
+    fn breaking_the_hive_keeps_bees_calm_when_smoked() {
+        init_globals();
+        let fixture = fresh_test_world("hive_break_smoked");
+        let world = &fixture.world;
+        let pos = BlockPos::new(8, 64, 8);
+        let _holder = insert_ready_full_chunk(world, ChunkPos::from_block_pos(pos));
+        let lit = vanilla_blocks::CAMPFIRE
+            .default_state()
+            .set_value(&BlockStateProperties::LIT, true);
+        world.set_block(
+            pos.below().below().below(),
+            lit,
+            UpdateFlags::UPDATE_CLIENTS,
+        );
+        let player = TestPlayerBuilder::new(Arc::clone(world), "HiveBreaker", 1).build();
+        assert!(world.add_player(Arc::clone(&player), ResetReason::InitialJoin));
+        let behavior = BeehiveBlock::new(&vanilla_blocks::BEE_NEST);
+        let state = vanilla_blocks::BEE_NEST.default_state();
+
+        world.set_block(pos, state, UpdateFlags::UPDATE_ALL);
+        let entity = world.get_block_entity(pos).expect("hive block entity");
+        let hive = entity
+            .downcast_ref::<BeehiveBlockEntity>()
+            .expect("typed hive");
+        hive.store_worldgen_bee(0);
+        world.set_block(
+            pos,
+            vanilla_blocks::AIR.default_state(),
+            UpdateFlags::UPDATE_ALL,
+        );
+        let tool = ItemStack::new(&vanilla_items::DIAMOND_PICKAXE);
+        behavior.player_destroy(world, &player, pos, state, Some(&entity), &tool);
+
+        // Vanilla `isSedated` swap: the released bee stays calm.
+        assert_eq!(hive.occupant_count(), 0);
+        let bees = world.get_entities_in_aabb_matching(
+            &WorldAabb::of_size(DVec3::new(8.5, 65.0, 8.5), 8.0, 8.0, 8.0),
+            |candidate| candidate.entity_type() == &vanilla_entities::BEE,
+        );
+        assert_eq!(bees.len(), 1, "the occupant must be released");
+        assert!(
+            bees[0]
+                .as_mob()
+                .expect("released bee is a mob")
+                .target()
+                .is_none()
+        );
     }
 
     #[test]
