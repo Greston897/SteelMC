@@ -182,7 +182,10 @@ pub trait PathfinderMob: Mob {
                         .lock()
                         .complete_async_recompute(path, request);
                 }
-                AsyncPathApplication::MoveTo { speed_modifier, path } => {
+                AsyncPathApplication::MoveTo {
+                    speed_modifier,
+                    path,
+                } => {
                     self.move_to_path(path, speed_modifier);
                 }
             }
@@ -553,10 +556,11 @@ fn try_submit_async_move_to<M: PathfinderMob + ?Sized>(
     let Some(inputs) = build_path_search_inputs(mob, world, targets, reach_range) else {
         return false;
     };
-    let (seq, slot) = mob.mob_base().navigation().lock().begin_async_job(
-        AsyncJobIntent::MoveTo { speed_modifier },
-        world.game_time(),
-    );
+    let (seq, slot) = mob
+        .mob_base()
+        .navigation()
+        .lock()
+        .begin_async_job(AsyncJobIntent::MoveTo { speed_modifier }, world.game_time());
     submit_path_job(
         world.performance_config().async_pathfinding_threads,
         seq,

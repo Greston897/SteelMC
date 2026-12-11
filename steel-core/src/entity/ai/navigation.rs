@@ -1910,8 +1910,12 @@ mod tests {
     #[test]
     fn async_job_is_cancelled_by_stop() {
         let mut navigation = PathNavigation::new();
-        let (seq, slot) =
-            navigation.begin_async_job(AsyncJobIntent::MoveTo { speed_modifier: 1.0 }, 0);
+        let (seq, slot) = navigation.begin_async_job(
+            AsyncJobIntent::MoveTo {
+                speed_modifier: 1.0,
+            },
+            0,
+        );
         navigation.stop();
         assert!(navigation.is_done());
 
@@ -1931,10 +1935,18 @@ mod tests {
     #[test]
     fn async_job_superseded_by_move_to_discards_old_result() {
         let mut navigation = PathNavigation::new();
-        let (old_seq, old_slot) =
-            navigation.begin_async_job(AsyncJobIntent::MoveTo { speed_modifier: 1.0 }, 0);
-        let (new_seq, new_slot) =
-            navigation.begin_async_job(AsyncJobIntent::MoveTo { speed_modifier: 1.0 }, 1);
+        let (old_seq, old_slot) = navigation.begin_async_job(
+            AsyncJobIntent::MoveTo {
+                speed_modifier: 1.0,
+            },
+            0,
+        );
+        let (new_seq, new_slot) = navigation.begin_async_job(
+            AsyncJobIntent::MoveTo {
+                speed_modifier: 1.0,
+            },
+            1,
+        );
         assert_ne!(old_seq, new_seq);
 
         // The superseded worker reports late into its orphaned slot; the new

@@ -86,9 +86,9 @@ pub(crate) fn run_path_search(inputs: &PathSearchInputs) -> Option<Path> {
         collision_world.has_entity_context_collision(aabb, inputs.collision_y, inputs.descending)
     };
 
-    inputs.world.with_pathfinding_scratch(
-        inputs.settings.clone(),
-        |path_type_cache, evaluator| {
+    inputs
+        .world
+        .with_pathfinding_scratch(inputs.settings.clone(), |path_type_cache, evaluator| {
             let mut context = PathfindingContext::with_cache(
                 inputs.world.as_ref(),
                 inputs.search_origin,
@@ -105,8 +105,7 @@ pub(crate) fn run_path_search(inputs: &PathSearchInputs) -> Option<Path> {
                     max_visited_nodes_multiplier: inputs.params.max_visited_nodes_multiplier,
                 },
             )
-        },
-    )
+        })
 }
 
 /// Dedicated worker pool for off-thread A* runs.
