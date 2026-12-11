@@ -378,3 +378,37 @@ vanilla-совместимом профиле такие вещи либо не 
 | 0312 | `0312-propagate-block-destruction-cancellation.patch` | Ожидает анализа. |
 | 0313 | `0313-Fix-MC-157589.patch` | Ожидает анализа. |
 | 0314 | `0314-allow-non-ascii-character-in-unquoted-string-of-comm.patch` | Ожидает анализа. |
+
+## Топ-20 профайлера (замеры 2026-12-11, `dedfc31`/`7351455`) — состояние
+
+Средние значения per-tick (мс) из MSPT-проб. Статус: **готово** (оптимизировано),
+**ванильно** (сохраняем поведение; экономить нечем без отклонений), **отклонено**
+(решение «не брать» из таблицы выше), **кандидат** (оставлено на будущее).
+
+| Процесс | Сценарий | avg | статус и решение |
+|---|---|---|---|
+| `entity:player` (`inventory_pose`/`inventory_broadcast`) | 100-Player | 1.32 / 0.43 / 0.32 | **готово** — fast-path `components_equal` (пустые патчи + тот же предмет): слот-сравнение без обхода ключей прототипа (`7351455`) |
+| `mob_tick.ai.goals.running` | погоня/crowd | 0.07–0.13 | **готово** — async pathfinding + кеш авто-размера пула + offload-гейт 12 блоков; парный A/B: p99 −30%, max −53% |
+| `mob_tick.travel` / `travel.move` | crowd | 0.54 / 0.46 | **ванильно** — ходьба по пути: коллизии AABB уже через scratch и squared-расстояния; остаток — сама механика движения |
+| `mob_tick.ai.goals.select` / `can_use` | crowd | 0.32 / 0.28 | **ванильно** — `goal_recheck_interval_ticks` уже есть в конфиге (по умолчанию 1 = ваниль); быстрее = изменение реакции мобов |
+| `goal.can_use:avoid_entity` + `avoid.search` | crowd | 0.19+0.15 | **ванильно** — shrink-бокс по `start_reach`, grid-запрос; отдельный recheck-interval в конфиге |
+| `mob_tick.block_effects` (+ sweep) | crowd | 0.31 | **готово** — ранние выходы + lockedPriorities (0234-аналог) |
+| `mob_tick.push` | crowd | 0.14 | **ванильно** — snapshot+scratch уже; limit-запросы (0301) требуют проверки cramming-порядка |
+| `entity:creeper` (max 4.5) | crowd | 0.49 | **кандидат** — разовый подскок на свелл/взрыв; требует отдельного кейса |
+| `chunk.random_ticks` | 100-Player | 0.31 | **готово** — RNG-цепь LCG через `BlockRandomPositionGenerator`, пропуск неактивных чанков |
+| `world.chunk_map_total` / `broadcast_changes` | SP-2209 | 0.20 (p95 1.7) | **готово** — параллельное кодирование секций, scratch-очередь; остаток — световой конвейер (уже 4-цветные волны в пуле) |
+| `server.waypoints_raids_scoreboards` | 100-Player | 0.18 | **готово** — digest-skip + round-robin наблюдателей (2 Гц при 100 игроках) |
+| `chunk.exec_scheduled_fluids_total` | Mixed | 0.64 (p95 8.1) | **кандидат** — синтетический стресс-сценарий; кап `MAX_SCHEDULED_TICKS_PER_TICK` уже стоит, holder-кэши есть; остаток — сама логика растекания |
+| `scheduled_fluid:flowing_water` | Mixed | 0.56 | **кандидат** — см. выше; `set_block(UPDATE_ALL)` каскады — ядро цены |
+| `entity_mgr.snapshot_candidates` | 100-Player | 0.11 | **готово** — слот-хранилище `EntityEntries`, grid `query_distances`, ранние выходы EAR |
+| `entity_move.world_collisions` | crowd | 0.08 | **готово** — thread-local `CollisionScratch` (0247-аналог) |
+| `world.entity_tracker_total` | crowd | 0.09 | **готово** — scratch-буферы `SendChangesScratch`, EAR-skip, lazy movement sync |
+| `entity:oak_boat` / `entity:blaze` (max) | Mixed | 0.19/0.19 | **кандидат** — единичные сущности в синтетике; требуют профилирования отдельно |
+| `player.tick.ai_step` | 100-Player | 0.47 | **ванильно** — vanilla player tick; отдельные `menu_sync`/`vitals_sync` уже вынесены |
+| `world.set_block.*` | SP-2209 | ~0.005 | **готово** — shape/neighbor-кэши; доля пренебрежима |
+| `chunk.precipitation` | SP-2209 | ~0.001 | **готово** — short-circuit погоды |
+
+Вывод: оставшиеся «кандидаты» либо синтетические стресс-сценарии (fluids, boat),
+либо крутятся вокруг ванильной механики (движение, select-goals), где ускорение
+равно изменению поведения. Лист-патчи с соответствующими номерами отклонены в
+таблице выше; всё переносимое из топ-20 перенесено.
