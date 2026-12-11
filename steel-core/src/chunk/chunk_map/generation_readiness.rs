@@ -477,7 +477,11 @@ impl ChunkMap {
                     .wrapping_mul(FNV_PRIME)
             },
         );
-        if active_fingerprint != self.active_scheduled_tick_fingerprint.load(Ordering::Acquire) {
+        if active_fingerprint
+            != self
+                .active_scheduled_tick_fingerprint
+                .load(Ordering::Acquire)
+        {
             if let Err(error) = self
                 .world_gen_context
                 .world()
@@ -495,20 +499,17 @@ impl ChunkMap {
         // rather than over the pre-pass, so a holder that changed between the two passes
         // cannot leave the fingerprint describing a snapshot that was never published.
         let block = block.into_boxed_slice();
-        let fingerprint = block
-            .iter()
-            .zip(classes)
-            .fold(
-                FNV_OFFSET_BASIS ^ (expected.wrapping_sub(block.len()) as u64),
-                |accumulated, (chunk, class)| {
-                    TickingFingerprintEntry {
-                        pos: chunk.pos,
-                        class,
-                        holder_identity: Arc::as_ptr(&chunk.holder) as usize as u64,
-                    }
-                    .mix(accumulated)
-                },
-            );
+        let fingerprint = block.iter().zip(classes).fold(
+            FNV_OFFSET_BASIS ^ (expected.wrapping_sub(block.len()) as u64),
+            |accumulated, (chunk, class)| {
+                TickingFingerprintEntry {
+                    pos: chunk.pos,
+                    class,
+                    holder_identity: Arc::as_ptr(&chunk.holder) as usize as u64,
+                }
+                .mix(accumulated)
+            },
+        );
         self.ticking_snapshot_fingerprint
             .store(fingerprint, Ordering::Release);
         self.ticking_chunks.store(Arc::new(TickingChunkSnapshot {
