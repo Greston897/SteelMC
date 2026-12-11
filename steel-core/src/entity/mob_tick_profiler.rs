@@ -7,10 +7,12 @@
 //! attack is how optimization work stalls.
 //!
 //! While the profiler is enabled, [`MobTickPhases::enable`] flips a thread-local
-//! flag for the duration of one entity-tick loop; the phase guards deep inside
-//! `default_ai_step` then time themselves into a thread-local batch, and
-//! [`flush_mob_tick_phases`] drains that batch into the profiler once per tick
-//! under a single lock. With profiling off every guard is a cheap no-op.
+//! flag for the duration of one entity tick; the phase guards deep inside
+//! `default_ai_step` then time themselves into a thread-local batch. Entity ticks
+//! run on a pool, so a worker records into its own batch and [`take_phases`] hands
+//! that batch back with the rest of the candidate's result. The manager then folds
+//! every batch in on the tick thread, which keeps the workers lock-free. With
+//! profiling off every guard is a cheap no-op.
 
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
@@ -295,20 +297,57 @@ impl Drop for MobTickSpan {
     }
 }
 
-/// Drains the thread-local phase batch into the profiler under one lock.
-pub(crate) fn flush_mob_tick_phases(profiler: &MsptProfiler, scope: &Arc<str>) {
-    let mut map: FxHashMap<&'static str, BatchAccum> =
-        FxHashMap::with_capacity_and_hasher(PHASE_COUNT, FxBuildHasher);
+/// Snapshot of the phases and goal predicates recorded on this thread.
+///
+/// Taken on the thread that ticked the entities, so a pool worker never has to
+/// share a batch or take the profiler lock.
+#[derive(Default)]
+pub(crate) struct MobTickPhaseSample {
+    phases: Vec<(&'static str, BatchAccum)>,
+    goal_starts: Vec<(&'static str, BatchAccum)>,
+}
+
+impl MobTickPhaseSample {
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.phases.is_empty() && self.goal_starts.is_empty()
+    }
+}
+
+/// Moves this thread's recorded phases and goal predicates into a sample.
+pub(crate) fn take_phases() -> MobTickPhaseSample {
+    let mut sample = MobTickPhaseSample::default();
     PHASE_BATCH.with_borrow_mut(|batch| {
         for phase in MobTickPhase::ALL {
             let accum = &mut batch[phase.index()];
             if accum.calls == 0 {
                 continue;
             }
-            map.insert(phase.name(), *accum);
+            sample.phases.push((phase.name(), *accum));
             *accum = BatchAccum::ZERO;
         }
     });
+    GOAL_START_BATCH.with_borrow_mut(|batch| {
+        if batch.is_empty() {
+            return;
+        }
+        sample.goal_starts.extend(batch.drain());
+    });
+    sample
+}
+
+/// Drains the thread-local phase batch into the profiler under one lock.
+pub(crate) fn flush_mob_tick_phases(profiler: &MsptProfiler, scope: &Arc<str>) {
+    let sample = take_phases();
+    flush_sample(profiler, scope, &sample);
+}
+
+/// Records a sample collected by [`take_phases`].
+pub(crate) fn flush_sample(profiler: &MsptProfiler, scope: &Arc<str>, sample: &MobTickPhaseSample) {
+    let mut map: FxHashMap<&'static str, BatchAccum> =
+        FxHashMap::with_capacity_and_hasher(PHASE_COUNT, FxBuildHasher);
+    for (name, accum) in &sample.phases {
+        map.insert(name, *accum);
+    }
     if !map.is_empty() {
         profiler.record_batch(
             MsptCategory::Entity,
@@ -319,15 +358,17 @@ pub(crate) fn flush_mob_tick_phases(profiler: &MsptProfiler, scope: &Arc<str>) {
             &map,
         );
     }
-    GOAL_START_BATCH.with_borrow_mut(|batch| {
-        profiler.record_batch(
-            MsptCategory::Entity,
-            scope,
-            "goal.can_use:",
-            "steel-core/src/entity/ai/goal/selector.rs (Goal::can_use)",
-            "Compare goal predicates before optimizing or changing their intervals.",
-            batch,
-        );
-        batch.clear();
-    });
+    if sample.goal_starts.is_empty() {
+        return;
+    }
+    let goal_starts: FxHashMap<&'static str, BatchAccum> =
+        sample.goal_starts.iter().copied().collect();
+    profiler.record_batch(
+        MsptCategory::Entity,
+        scope,
+        "goal.can_use:",
+        "steel-core/src/entity/ai/goal/selector.rs (Goal::can_use)",
+        "Compare goal predicates before optimizing or changing their intervals.",
+        &goal_starts,
+    );
 }

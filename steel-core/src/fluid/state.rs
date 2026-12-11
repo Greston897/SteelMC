@@ -50,9 +50,10 @@ pub fn fluid_state_to_block_with_existing(
     if fluid_id.is_empty {
         // If empty, and the existing block can be waterlogged, un-waterlog it.
         // If it cannot be waterlogged, it becomes air.
-        if existing_state
-            .try_get_value(&BlockStateProperties::WATERLOGGED)
-            .is_some()
+        if existing_state.is_waterloggable()
+            && existing_state
+                .try_get_value(&BlockStateProperties::WATERLOGGED)
+                .is_some()
         {
             return existing_state.set_value(&BlockStateProperties::WATERLOGGED, false);
         }
@@ -60,6 +61,7 @@ pub fn fluid_state_to_block_with_existing(
     }
 
     if fluid_id == &vanilla_fluids::WATER
+        && existing_state.is_waterloggable()
         && existing_state
             .try_get_value(&BlockStateProperties::WATERLOGGED)
             .is_some()

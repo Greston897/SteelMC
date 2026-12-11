@@ -2,6 +2,7 @@ use std::env;
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Cursor, Write as _};
+use std::ops::RangeInclusive;
 use std::path::Path;
 use std::slice;
 use std::sync::Arc;
@@ -119,6 +120,26 @@ fn stress_ticks(default_release: usize, default_debug: usize) -> usize {
     }
 }
 
+/// Chunks around the single survival player, overridable so a run can measure a
+/// real view distance instead of the 11x11 fixture.
+///
+/// The fixture used 121 chunks while a real player with view-distance 12 keeps
+/// ~2209 chunks loaded, and per-tick chunk work scales with that number. Without
+/// this knob the probe fundamentally cannot see the cost a live world pays.
+fn single_player_radius_chunks(release_default: i32, debug_default: i32) -> i32 {
+    if let Ok(raw) = env::var("STEEL_MSPT_SINGLE_PLAYER_RADIUS")
+        && let Ok(parsed) = raw.parse::<i32>()
+        && (1..=32).contains(&parsed)
+    {
+        return parsed;
+    }
+    if cfg!(debug_assertions) {
+        debug_default
+    } else {
+        release_default
+    }
+}
+
 fn stress_warmup_ticks() -> u64 {
     env::var("STEEL_MSPT_WARMUP_TICKS")
         .ok()
@@ -198,11 +219,7 @@ fn insert_entity_ticking_chunk(world: &Arc<World>, pos: ChunkPos) -> Arc<ChunkHo
     insert_entity_ticking_chunk_with_floor(world, pos, false)
 }
 
-fn insert_entity_ticking_chunk_with_floor(
-    world: &Arc<World>,
-    pos: ChunkPos,
-    with_floor: bool,
-) -> Arc<ChunkHolder> {
+fn fixture_sections(world: &Arc<World>, with_floor: bool) -> Box<[ChunkSection]> {
     let min_y = world.get_min_y();
     let height = world.get_height();
     let mut sections = (0..height / 16)
@@ -225,8 +242,18 @@ fn insert_entity_ticking_chunk_with_floor(
             }
         }
     }
+    sections
+}
+
+fn insert_entity_ticking_chunk_with_floor(
+    world: &Arc<World>,
+    pos: ChunkPos,
+    with_floor: bool,
+) -> Arc<ChunkHolder> {
+    let min_y = world.get_min_y();
+    let height = world.get_height();
     let proto = Chunk::new(
-        Sections::from_owned(sections),
+        Sections::from_owned(fixture_sections(world, with_floor)),
         pos,
         min_y,
         height,
@@ -252,13 +279,105 @@ fn insert_entity_ticking_chunk_with_floor(
     holder
 }
 
+/// Inserts a full chunk that only completes the ticking-readiness neighborhood
+/// of a fixture square: it is never force-loaded and its readiness is left to
+/// the normal pipeline.
+///
+/// A real world settles its ticket radius before it is measured. The two rings
+/// around an entity-ticking square are part of that settled state: the inner
+/// ring is the block-ticking band that ticket propagation keeps active one
+/// chunk beyond the entity-ticking square, and the outer ring keeps every
+/// ticking chunk's 5x5 full neighborhood complete. Without them the fixture
+/// measures a world still streaming its rings into place — ring publications
+/// drag the edge band across the readiness thresholds and every crossing
+/// rebuilds the ticking snapshot, which dominates the p95 tail these probes
+/// exist to measure.
+fn insert_neighborhood_ring_chunk(
+    world: &Arc<World>,
+    pos: ChunkPos,
+    load_level: ChunkTicketLevel,
+    simulation_level: Option<ChunkTicketLevel>,
+    with_floor: bool,
+) -> Arc<ChunkHolder> {
+    let min_y = world.get_min_y();
+    let height = world.get_height();
+    let proto = Chunk::new(
+        Sections::from_owned(fixture_sections(world, with_floor)),
+        pos,
+        min_y,
+        height,
+        Arc::downgrade(world),
+    );
+    let _ = proto.promote_to_full();
+    let holder = Arc::new(ChunkHolder::new(
+        pos,
+        load_level,
+        simulation_level,
+        min_y,
+        height,
+    ));
+    holder.insert_chunk(proto, ChunkStatus::Full);
+    let _ = world.chunk_map.chunks.insert_sync(pos, Arc::clone(&holder));
+    world.on_entity_chunk_loaded(pos);
+    world.update_entity_chunk_visibility(pos, holder.entity_visibility());
+    world
+        .chunk_map
+        .activate_block_entities(slice::from_ref(&holder));
+    holder
+}
+
+/// Fills the two rings around the chunk rectangle `cx x cz` with full
+/// neighborhood chunks so the fixture square starts settled: no readiness
+/// transitions and no ticking snapshot rebuilds during the measured window.
+fn insert_neighborhood_rings(
+    world: &Arc<World>,
+    cx: RangeInclusive<i32>,
+    cz: RangeInclusive<i32>,
+    with_floor: bool,
+) {
+    let rings = [
+        (
+            1i32,
+            ChunkTicketLevel::BLOCK_TICKING_CHUNK,
+            Some(ChunkTicketLevel::BLOCK_TICKING_CHUNK),
+        ),
+        (2i32, ChunkTicketLevel::FULL_CHUNK, None),
+    ];
+    for (ring, load_level, simulation_level) in rings {
+        let lo_x = *cx.start() - ring;
+        let hi_x = *cx.end() + ring;
+        let lo_z = *cz.start() - ring;
+        let hi_z = *cz.end() + ring;
+        for cx in lo_x..=hi_x {
+            for cz in lo_z..=hi_z {
+                if cx > lo_x && cx < hi_x && cz > lo_z && cz < hi_z {
+                    continue;
+                }
+                let _ = insert_neighborhood_ring_chunk(
+                    world,
+                    ChunkPos::new(cx, cz),
+                    load_level,
+                    simulation_level,
+                    with_floor,
+                );
+            }
+        }
+    }
+}
+
 fn build_terrain_floor(world: &Arc<World>, radius_chunks: i32) {
     for cx in -radius_chunks..=radius_chunks {
         for cz in -radius_chunks..=radius_chunks {
             let _ = insert_entity_ticking_chunk(world, ChunkPos::new(cx, cz));
         }
     }
-    world.chunk_map.rebuild_ticking_chunk_snapshot();
+    insert_neighborhood_rings(
+        world,
+        -radius_chunks..=radius_chunks,
+        -radius_chunks..=radius_chunks,
+        false,
+    );
+    let _ = world.chunk_map.rebuild_ticking_chunk_snapshot();
 
     let stone = vanilla_blocks::STONE.default_state();
     let dirt = vanilla_blocks::DIRT.default_state();
@@ -1086,18 +1205,30 @@ fn mspt_probe_idle_dimensions_baseline() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the probe keeps fixture, warmup, measurement and assertion in one readable scenario"
+)]
 fn mspt_probe_single_player_survival() {
     let (runtime, server, overworld, _nether, _end) = build_three_dimension_server();
     let world = &overworld.world;
 
-    // 11x11 = 121 loaded chunks around one survival player with flat terrain floor.
-    let radius_chunks = if cfg!(debug_assertions) { 3 } else { 5 };
+    // 11x11 = 121 loaded chunks around one survival player with flat terrain
+    // floor by default; STEEL_MSPT_SINGLE_PLAYER_RADIUS=23 reproduces the
+    // ~2209-chunk world a real view-distance-12 player keeps loaded.
+    let radius_chunks = single_player_radius_chunks(5, 3);
     for cx in -radius_chunks..=radius_chunks {
         for cz in -radius_chunks..=radius_chunks {
             let _ = insert_entity_ticking_chunk_with_floor(world, ChunkPos::new(cx, cz), true);
         }
     }
-    world.chunk_map.rebuild_ticking_chunk_snapshot();
+    insert_neighborhood_rings(
+        world,
+        -radius_chunks..=radius_chunks,
+        -radius_chunks..=radius_chunks,
+        true,
+    );
+    let _ = world.chunk_map.rebuild_ticking_chunk_snapshot();
 
     // Realistic survival mob distribution: a few close, some in DAB ring, most distant (EAR).
     let mob_types: &[EntityTypeRef] = &[
@@ -1167,11 +1298,13 @@ fn mspt_probe_single_player_survival() {
                 let _ = player.try_set_position(DVec3::new(0.5 + step * 0.35, 65.0, 0.5));
             }
             let t0 = Instant::now();
-            server
+            let simulated = server
                 .tick_worlds_game(&workers, warmup_ticks + tick, true)
                 .await
                 .expect("solo survival tick should succeed");
-            server.mspt_profiler.record_tick_total(t0.elapsed());
+            server
+                .mspt_profiler
+                .record_tick_total_measured(t0.elapsed(), Some(simulated));
         }
     });
 
@@ -1189,6 +1322,19 @@ fn mspt_probe_single_player_survival() {
     );
     let snap = server.mspt_profiler.snapshot(MsptSortBy::Avg, 30);
     assert_eq!(snap.sampled_ticks, ticks as u64);
+    // The world keeps a player online for the whole probe, so every tick must be
+    // classified as simulated. This is what stops an idle-averaged MSPT number
+    // from being reported as if it described a live server.
+    assert!(
+        snap.active_ticks >= ticks as u64 * 9 / 10,
+        "a probe with a joined player must report nearly every tick as simulated, got {} of {}",
+        snap.active_ticks,
+        ticks
+    );
+    assert!(
+        snap.steady_avg_tick_ms.is_some(),
+        "single-player survival must produce a simulated-tick average"
+    );
 }
 
 #[test]
@@ -1213,7 +1359,8 @@ fn mspt_probe_hundred_players_scale() {
             chunk_count += 1;
         }
     }
-    world.chunk_map.rebuild_ticking_chunk_snapshot();
+    insert_neighborhood_rings(world, min_chunk..=max_chunk, min_chunk..=max_chunk, true);
+    let _ = world.chunk_map.rebuild_ticking_chunk_snapshot();
 
     let mob_types: &[EntityTypeRef] = &[
         &vanilla_entities::COW,
@@ -1322,7 +1469,8 @@ fn smart_activation_wakes_entities_predictively_on_player_movement() {
             let _ = insert_entity_ticking_chunk_with_floor(world, ChunkPos::new(cx, cz), true);
         }
     }
-    world.chunk_map.rebuild_ticking_chunk_snapshot();
+    insert_neighborhood_rings(world, -4..=5, -2..=2, true);
+    let _ = world.chunk_map.rebuild_ticking_chunk_snapshot();
 
     // Spawn a cow 40 blocks east (outside animal activation range 24, inside predictive reach 48).
     let cow = spawn_entity(
@@ -1418,6 +1566,81 @@ fn profiler_disable_and_rolling_percentiles_work() {
     assert_eq!(snap.overloaded_ticks, 50);
     assert!((snap.p95_tick_ms - 95.0).abs() <= 2.0);
     assert!((snap.max_tick_ms - 100.0).abs() <= 0.1);
+}
+
+#[test]
+fn simulated_tick_average_ignores_idle_ticks() {
+    // Mirror of what a live server looks like: a few hundred idle ticks at the
+    // fast-path cost, with a short stretch of simulation. Averaging all of them
+    // is exactly how "0.10 ms" turned into "0.63 ms" between two reports of the
+    // same build, so the steady-state view must ignore the idle ones entirely.
+    let profiler = MsptProfiler::new();
+    for _ in 0..400 {
+        profiler.record_tick_total_measured(Duration::from_micros(120), Some(false));
+    }
+    // 50 simulated ticks is exactly the warming-up divisor, so the expected
+    // steady cost is the plain 1.3 ms and the assertion is exact.
+    for _ in 0..50 {
+        profiler.record_tick_total_measured(Duration::from_micros(1300), Some(true));
+    }
+
+    let snapshot = profiler.snapshot(MsptSortBy::Avg, 10);
+    assert_eq!(snapshot.sampled_ticks, 450);
+    assert_eq!(snapshot.active_ticks, 50);
+    let steady = snapshot
+        .steady_avg_tick_ms
+        .expect("simulated ticks must produce a steady-state average");
+    assert!(
+        (steady - 1.3).abs() < 1e-6,
+        "steady average must describe only simulated ticks, got {steady}"
+    );
+    // The diluted average over every tick is what the report used to headline.
+    assert!(
+        snapshot.overall_avg_tick_ms < 0.3,
+        "since-reset average must stay diluted, got {}",
+        snapshot.overall_avg_tick_ms
+    );
+    let report = profiler.format_full_report(MsptSortBy::Avg, None);
+    assert!(report.contains("tick_ms_simulated: avg=1.300"));
+    assert!(report.contains("simulated_ticks=50"));
+    assert!(
+        report.contains("describe an idle server"),
+        "report must warn that the other averages are idle-dominated"
+    );
+}
+
+#[test]
+fn ticks_without_an_explicit_activity_flag_use_recorded_spans() {
+    // Callers that cannot classify their tick (`record_tick_total`, used by the
+    // synthetic probes) must be classified by "did this tick record work".
+    let profiler = MsptProfiler::new();
+    profiler.record_tick_total(Duration::from_micros(200));
+    assert_eq!(profiler.snapshot(MsptSortBy::Avg, 10).active_ticks, 0);
+
+    profiler.record_span(
+        MsptCategory::World,
+        "minecraft:overworld",
+        "world.tick_total",
+        Duration::from_micros(900),
+        1,
+        "steel-core/src/world/mod.rs (World::tick_game)",
+        "synthetic",
+    );
+    profiler.record_tick_total(Duration::from_micros(1200));
+    let snapshot = profiler.snapshot(MsptSortBy::Avg, 10);
+    assert_eq!(snapshot.active_ticks, 1);
+    let steady = snapshot.steady_avg_tick_ms.expect("one simulated tick");
+    // Fifty ticks is the floor divisor, so a single simulated tick cannot claim
+    // the whole 1.2 ms as the steady cost.
+    assert!(
+        (steady - (1.2 / 50.0)).abs() < 1e-9,
+        "expected the warming-up divisor, got {steady}"
+    );
+    // The percentiles read the simulated-tick window, which holds one sample.
+    assert!(
+        (snapshot.steady_p95_tick_ms.expect("one sample") - 1.2).abs() < 1e-9,
+        "steady percentiles must ignore the idle ticks entirely"
+    );
 }
 
 #[test]

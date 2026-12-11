@@ -155,6 +155,27 @@ pub trait CollisionWorld {
         ));
         collisions
     }
+
+    /// Visits the same shapes as [`Self::get_pre_move_collisions`], in the same
+    /// order, without building the list.
+    ///
+    /// Callers that only ask a per-shape question (for example the pre-move
+    /// "does anything here not overlap the old box" test) can stop at the first
+    /// answering shape, so the combined `Vec` and the per-move allocation
+    /// disappear. The default keeps the materialised behaviour; implementors
+    /// with streaming primitives override it.
+    fn for_each_pre_move_collision(
+        &self,
+        aabb: &WorldAabb,
+        old_bottom_center: DVec3,
+        descending: bool,
+        mut visit: impl FnMut(&WorldAabb) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
+        for collision in self.get_pre_move_collisions(aabb, old_bottom_center, descending) {
+            visit(&collision)?;
+        }
+        ControlFlow::Continue(())
+    }
 }
 
 /// Implements `CollisionWorld` for the Steel World struct.

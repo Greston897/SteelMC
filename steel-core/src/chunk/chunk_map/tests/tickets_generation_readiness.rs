@@ -469,7 +469,7 @@ fn entity_tickability_requires_simulation_and_entity_readiness() {
     entity.set_simulation_level(Some(ChunkTicketLevel::ENTITY_TICKING_CHUNK));
     entity.transition_ticking_readiness(TickingReadiness::EntityTicking);
 
-    world.chunk_map.rebuild_ticking_chunk_snapshot();
+    let _ = world.chunk_map.rebuild_ticking_chunk_snapshot();
     assert!(
         world
             .chunk_map

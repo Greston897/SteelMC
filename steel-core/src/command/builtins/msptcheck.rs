@@ -115,37 +115,25 @@ fn dump_report(context: &SteelCommandContext<CommandSource>) -> Result<i32, Comm
     let server = context.source().server();
     let snapshot = server
         .mspt_profiler
-        .snapshot(
-        MsptSortBy::Avg,
-        MAX_TOP_ENTRIES,
-    );
+        .snapshot(MsptSortBy::Avg, MAX_TOP_ENTRIES);
     let server_ctx = server.mspt_server_context();
     let console = matches!(context.source().sender(), CommandSender::Console);
-    let message = build_dump_component(
-    &snapshot,
-    &server_ctx,
-    console,
-);
+    let message = build_dump_component(&snapshot, &server_ctx, console);
     context.source().send_system_message(&message);
     Ok(snapshot.entries.len() as i32)
-
 }
 
-fn build_dump_component(snapshot: &MsptReportSnapshot, server_ctx: &MsptServerContext, console: bool) -> TextComponent {
-
+fn build_dump_component(
+    snapshot: &MsptReportSnapshot,
+    server_ctx: &MsptServerContext,
+    console: bool,
+) -> TextComponent {
     if console {
         return TextComponent::plain(format_report_text(snapshot, Some(server_ctx), None));
     }
-    let clipboard_report = format_report_text(
-        snapshot,
-        Some(server_ctx),
-        Some(MAX_CLIPBOARD_REPORT_BYTES),
-    );
-    let text = format_report_text(
-        snapshot,
-        Some(server_ctx),
-        Some(12_000),
-    );
+    let clipboard_report =
+        format_report_text(snapshot, Some(server_ctx), Some(MAX_CLIPBOARD_REPORT_BYTES));
+    let text = format_report_text(snapshot, Some(server_ctx), Some(12_000));
     TextComponent::plain("")
         .add_child(TextComponent::plain(text).color(Color::Gray))
         .add_child(TextComponent::plain("\n"))
@@ -181,6 +169,83 @@ fn set_profiler_enabled(
     };
     context.source().send_system_message(&msg);
     Ok(i32::from(enabled))
+}
+
+/// Shows the simulated-tick MSPT next to the all-tick averages.
+///
+/// The player-facing question is "what does a tick cost while I am playing", and
+/// once the world has been idle for a while only this line answers it.
+fn push_simulated_tick_summary(children: &mut Vec<TextComponent>, snapshot: &MsptReportSnapshot) {
+    let Some(steady_avg) = snapshot.steady_avg_tick_ms else {
+        children.push(
+            TextComponent::plain(
+                "Simulated ticks: none since reset (no player or chunks ticked)\n",
+            )
+            .color(Color::Yellow),
+        );
+        return;
+    };
+    let active_share = if snapshot.sampled_ticks > 0 {
+        snapshot.active_ticks as f64 * 100.0 / snapshot.sampled_ticks as f64
+    } else {
+        0.0
+    };
+    let mostly_idle = active_share < 50.0;
+    children.push(TextComponent::plain("Simulated ticks: ").color(Color::Gray));
+    children.push(
+        TextComponent::plain(format!(
+            "avg {steady_avg:.2}ms | p50 {:.2}ms | p95 {:.2}ms | p99 {:.2}ms | {} of {} ticks simulated ({active_share:.0}%)",
+            snapshot.steady_median_tick_ms.unwrap_or(steady_avg),
+            snapshot.steady_p95_tick_ms.unwrap_or(steady_avg),
+            snapshot.steady_p99_tick_ms.unwrap_or(steady_avg),
+            snapshot.active_ticks,
+            snapshot.sampled_ticks,
+        ))
+        .color(if mostly_idle {
+            Color::Yellow
+        } else {
+            Color::Green
+        }),
+    );
+    children.push(
+        TextComponent::plain(if mostly_idle {
+            " - mostly idle, so the lines above describe an empty server\n"
+        } else {
+            "\n"
+        })
+        .color(Color::Gray),
+    );
+    push_spike_summary(children, snapshot, steady_avg);
+}
+
+/// Reports how spiky the simulated ticks are, not just how fast they average.
+///
+/// A good average with frequent spikes is what players feel as stutter, so the
+/// count and the worst multiple are printed next to the simulated-tick line.
+fn push_spike_summary(
+    children: &mut Vec<TextComponent>,
+    snapshot: &MsptReportSnapshot,
+    steady_avg: f64,
+) {
+    if snapshot.active_ticks == 0 {
+        return;
+    }
+    let spike_share = snapshot.steady_spike_ticks as f64 * 100.0 / snapshot.active_ticks as f64;
+    let worst = snapshot.steady_spike_ratio;
+    let color = if worst >= 10.0 || spike_share >= 5.0 {
+        Color::Red
+    } else if worst >= 4.0 || spike_share >= 1.0 {
+        Color::Yellow
+    } else {
+        Color::Green
+    };
+    children.push(
+        TextComponent::plain(format!(
+            "Spikes: {} of {} simulated ticks above 2x the {steady_avg:.2}ms average ({spike_share:.1}%), worst {worst:.2}x\n",
+            snapshot.steady_spike_ticks, snapshot.active_ticks
+        ))
+        .color(color),
+    );
 }
 
 fn build_page_component(
@@ -231,6 +296,8 @@ fn build_page_component(
         ))
         .color(Color::Gray),
     );
+
+    push_simulated_tick_summary(&mut children, snapshot);
 
     children.push(
         TextComponent::plain("Rows: avg, max, share and calls since reset; p95 over recent active samples. Background spans can overlap ticks.\n")

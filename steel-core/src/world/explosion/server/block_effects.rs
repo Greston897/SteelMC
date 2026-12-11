@@ -1,5 +1,7 @@
 //! Block callbacks, drops, and fire creation for server explosions.
 
+use std::time::{Duration, Instant};
+
 use rustc_hash::{FxHashMap, FxHashSet};
 use steel_registry::blocks::block_state_ext::BlockStateExt as _;
 use steel_registry::item_stack::ItemStack;
@@ -12,6 +14,7 @@ use crate::behavior::BLOCK_BEHAVIORS;
 use crate::behavior::blocks::FireBlock;
 use crate::chunk::gameplay_chunk_lookup_cache::LocalFullChunkHolderCache;
 use crate::entity::entities::ItemEntity;
+use crate::server::mspt_profiler::MsptCategory;
 
 use super::ServerExplosion;
 
@@ -20,9 +23,12 @@ const MAX_DROPS_PER_COMBINED_STACK: i32 = 16;
 
 impl ServerExplosion<'_> {
     pub(super) fn interact_with_blocks(&self, affected: &mut [BlockPos], random: &mut impl Random) {
+        let profiler = self.world.mspt_profiler();
         random.shuffle(affected);
         let mut stacks = StackMerger::new();
         let mut full_chunks = LocalFullChunkHolderCache::new();
+        let mut hit_time = Duration::ZERO;
+        let mut hit_calls = 0u64;
 
         for &pos in affected.iter() {
             let state = self
@@ -31,15 +37,48 @@ impl ServerExplosion<'_> {
             if state.is_air() {
                 continue;
             }
+            let hit_start = profiler.as_ref().map(|_| Instant::now());
             BLOCK_BEHAVIORS
                 .get_behavior(state.get_block())
                 .on_explosion_hit(state, self.world, pos, self, &mut |stack, stack_pos| {
                     stacks.add(stack, stack_pos);
                 });
+            if let Some(start) = hit_start {
+                hit_time += start.elapsed();
+                hit_calls += 1;
+            }
         }
 
+        let drop_start = profiler.as_ref().map(|_| Instant::now());
+        let drop_calls = stacks.collectors.len() as u64;
         for stack in stacks.collectors {
             self.world.pop_resource(stack.pos, stack.stack);
+        }
+        if let Some(prof) = profiler.as_deref() {
+            if hit_calls > 0 {
+                prof.record_world_span(
+                    MsptCategory::World,
+                    self.world.profiler_world_tag(),
+                    "world.explosion.blocks.break",
+                    hit_time,
+                    hit_calls,
+                    "steel-core/src/world/explosion/server/block_effects.rs (interact_with_blocks)",
+                    "Per-block behavior callback: loot-table roll and neighbor/shape updates.",
+                );
+            }
+            if let Some(start) = drop_start
+                && drop_calls > 0
+            {
+                prof.record_world_span(
+                    MsptCategory::World,
+                    self.world.profiler_world_tag(),
+                    "world.explosion.blocks.drops",
+                    start.elapsed(),
+                    drop_calls,
+                    "steel-core/src/world/explosion/server/block_effects.rs (interact_with_blocks)",
+                    "Merged drop stacks spawning as item entities.",
+                );
+            }
         }
     }
 

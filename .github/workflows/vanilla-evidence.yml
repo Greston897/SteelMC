@@ -133,6 +133,14 @@ jobs:
           assert sum(r[0] for r in results) >= expected, (os.environ['AREA'], results)
           assert all(r[1] == 0 for r in results), results
           PY
+      - name: Publish full job log (commit comment)
+        if: always()
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python3 .ci/publish_full_logs.py 'vanilla-evidence' /tmp/*.log
       - name: Publish evidence even on failure
         if: always()
         env:

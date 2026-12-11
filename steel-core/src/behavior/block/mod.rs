@@ -1390,9 +1390,14 @@ pub trait BlockBehavior: Send + Sync {
     /// Vanilla signature: `canPlaceLiquid(@Nullable LivingEntity, BlockGetter, BlockPos, BlockState, Fluid)`
     /// — the Fluid parameter is a type, not a state.
     fn can_place_liquid(&self, state: BlockStateId, fluid: FluidRef) -> bool {
-        state
-            .try_get_value(&BlockStateProperties::WATERLOGGED)
-            .is_some()
+        // The waterloggable flag first: it is one cached bit, while reading the
+        // property walks the block's property list. A fluid spread asks this for
+        // every neighbour it considers, and almost always for a block without the
+        // property at all.
+        state.is_waterloggable()
+            && state
+                .try_get_value(&BlockStateProperties::WATERLOGGED)
+                .is_some()
             && fluid == &vanilla_fluids::WATER
     }
 

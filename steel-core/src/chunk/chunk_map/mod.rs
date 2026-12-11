@@ -65,7 +65,6 @@ use crate::chunk::{
     Chunk,
     chunk_generation_task::ChunkGenerationTask,
     full_chunk::{BlockRandomPositionGenerator, FullChunkRef},
-    section::RandomTickSectionBits,
     status::ChunkStatus,
 };
 use crate::chunk_saver::ChunkStorage;
@@ -122,7 +121,6 @@ pub struct ChunkMapGameTickTimings {
 struct TickableChunk {
     pos: ChunkPos,
     holder: Arc<ChunkHolder>,
-    randomly_ticking_sections: Arc<RandomTickSectionBits>,
 }
 
 /// Immutable views of the chunk sets consumed during a game tick.
@@ -207,6 +205,23 @@ struct TickingReadinessCandidate {
     target: TickingReadiness,
 }
 
+/// One load-level change that can still move a chunk's ticking readiness.
+///
+/// Only changes that leave the Full band, or that cross a ticking band, are kept,
+/// so a view-distance ramp no longer evaluates a readiness candidate per level
+/// change. A change inside one ticking band cannot move the desired readiness, and
+/// the predicate used to compute the target reads the same band, so falling back to
+/// the holder's current level for those positions is exact.
+struct TickingReadinessChanger {
+    /// Whether the change moves the chunk into another ticking band.
+    band_changed: bool,
+    /// The holder to drop from the Full-neighborhood index, when the change
+    /// leaves the Full band.
+    removal: Option<Arc<ChunkHolder>>,
+    /// New load level, or `None` when the chunk is being unloaded.
+    new_level: Option<ChunkTicketLevel>,
+}
+
 #[derive(Default)]
 struct ReadinessReconcileResult {
     snapshot_changed: bool,
@@ -260,6 +275,13 @@ pub struct ChunkMap {
     pub chunks_to_broadcast: SyncMutex<Vec<Arc<ChunkHolder>>>,
     /// Lock-free mirror indicating whether `chunks_to_broadcast` may be non-empty.
     has_chunks_to_broadcast: AtomicBool,
+    /// List taken out of `chunks_to_broadcast` by the previous broadcast pass.
+    ///
+    /// A block-light or flowing-water burst queues hundreds of holders per tick,
+    /// so a fresh `Vec` (and its growth) was allocated on the tick thread every
+    /// tick. The drained list is kept here and reused, with the swap done under
+    /// the queue lock so no two passes ever share one buffer.
+    broadcast_scratch: SyncMutex<Vec<Arc<ChunkHolder>>>,
     /// Coalesced light changes and drained-but-not-yet-applied light work.
     light_updates: SyncMutex<LightUpdateState>,
     /// Lock-free mirror indicating whether queued light updates are pending.
@@ -428,6 +450,7 @@ impl ChunkMap {
             storage,
             chunks_to_broadcast: SyncMutex::new(Vec::new()),
             has_chunks_to_broadcast: AtomicBool::new(false),
+            broadcast_scratch: SyncMutex::new(Vec::new()),
             light_updates: SyncMutex::new(LightUpdateState::default()),
             has_pending_light_updates: AtomicBool::new(false),
             light_updates_progress_notify: Notify::new(),
@@ -780,15 +803,27 @@ impl ChunkMap {
             return;
         }
 
-        let holders = {
+        let mut holders = {
             let mut guard = self.chunks_to_broadcast.lock();
             self.has_chunks_to_broadcast.store(false, Ordering::Release);
             if guard.is_empty() {
                 return;
             }
-            mem::take(&mut *guard)
+            // Hand the queue the buffer the previous pass returned: a light or
+            // flowing-water burst queues hundreds of holders per tick, and the
+            // queue no longer re-grows from zero every time.
+            let mut scratch = self.broadcast_scratch.lock();
+            mem::replace(&mut *guard, mem::take(&mut *scratch))
         };
 
+        self.broadcast_taken_holders(&holders);
+
+        holders.clear();
+        *self.broadcast_scratch.lock() = holders;
+    }
+
+    /// Encodes and sends the changes of the holders drained by the broadcast pass.
+    fn broadcast_taken_holders(&self, holders: &[Arc<ChunkHolder>]) {
         let world = self.world_gen_context.world();
         let player_lookup = TickPlayerLookup::from_players(&world.players);
         if player_lookup.is_empty() {
@@ -1250,7 +1285,12 @@ impl ChunkMap {
                                 precip_calls += 1;
                             }
                         }
-                        if !tickable_chunk.randomly_ticking_sections.is_empty() {
+                        // The random-tick index is already published by the chunk's own
+                        // section holder, so the snapshot does not keep a second `Arc` of
+                        // it. Reading it here costs one pointer dereference and avoids an
+                        // `Arc` per entry on every rebuild.
+                        let has_random_ticks = !chunk.sections().random_tick_sections().is_empty();
+                        if has_random_ticks {
                             let r_start = profiler.as_ref().map(|_| Instant::now());
                             chunk.tick_random_blocks(
                                 world,
@@ -1340,7 +1380,7 @@ impl ChunkMap {
         world_tag: &Arc<str>,
         scheduling: &ChunkMapSchedulingTimings,
     ) {
-        let rows: [(&'static str, Duration, &'static str, &'static str); 9] = [
+        let rows: [(&'static str, Duration, &'static str, &'static str); 11] = [
             (
                 "chunk.ticket_updates",
                 scheduling.ticket_updates,
@@ -1382,6 +1422,18 @@ impl ChunkMap {
                 scheduling.ticking_snapshot_rebuild,
                 "steel-core/src/chunk/chunk_map/mod.rs (rebuild_ticking_snapshot)",
                 "Only rebuild ticking snapshot on actual membership changes.",
+            ),
+            (
+                "chunk.ticking_snapshot_build",
+                scheduling.ticking_snapshot_build,
+                "steel-core/src/chunk/chunk_map/generation_readiness.rs",
+                "Walk the chunk map into the new ticking slice.",
+            ),
+            (
+                "chunk.ticking_snapshot_scheduler",
+                scheduling.ticking_snapshot_scheduler,
+                "steel-core/src/world/tick_scheduler/scheduler.rs (reconcile_active_chunks)",
+                "Rebuild the active scheduled-tick index for the new slice.",
             ),
             (
                 "chunk.schedule_generation",
@@ -1515,6 +1567,11 @@ impl ChunkMap {
 
         let simulation_snapshot_changed = self.apply_simulation_changes(&batch.simulation_changes);
 
+        // Which signal asked for a rebuild, attributed in the MSPT rows below.
+        let trigger_simulation = simulation_snapshot_changed;
+        let mut trigger_demotions = false;
+        let mut trigger_readiness = false;
+
         let (changed_positions, mut rebuild_ticking_snapshot, rebuild_readiness) = {
             let _span = tracing::trace_span!("readiness_demotions").entered();
             let start = Instant::now();
@@ -1529,6 +1586,7 @@ impl ChunkMap {
             {
                 Ok(changed) => {
                     rebuild_ticking_snapshot |= changed;
+                    trigger_demotions |= changed;
                     false
                 }
                 Err(error) => {
@@ -1538,6 +1596,7 @@ impl ChunkMap {
                     );
                     self.clear_all_ticking_readiness();
                     *self.full_neighborhood.lock() = FullNeighborhoodIndex::default();
+                    trigger_demotions = true;
                     true
                 }
             };
@@ -1570,6 +1629,7 @@ impl ChunkMap {
             let start = Instant::now();
             let result = if rebuild_readiness {
                 rebuild_ticking_snapshot = true;
+                trigger_readiness = true;
                 match self.rebuild_ticking_readiness() {
                     Ok(result) => result,
                     Err(error) => self.recover_ticking_readiness_index(error),
@@ -1578,10 +1638,12 @@ impl ChunkMap {
                 match self.reconcile_ticking_readiness_measured(&changed_positions) {
                     Ok(result) => {
                         rebuild_ticking_snapshot |= result.snapshot_changed;
+                        trigger_readiness |= result.snapshot_changed;
                         result
                     }
                     Err(error) => {
                         rebuild_ticking_snapshot = true;
+                        trigger_readiness = true;
                         self.recover_ticking_readiness_index(error)
                     }
                 }
@@ -1598,8 +1660,33 @@ impl ChunkMap {
         if rebuild_ticking_snapshot {
             let _span = tracing::trace_span!("ticking_snapshot_rebuild").entered();
             let start = Instant::now();
-            timings.rebuilt_ticking_chunk_count = self.rebuild_ticking_chunk_snapshot();
+            let rebuild = self.rebuild_ticking_chunk_snapshot();
+            timings.rebuilt_ticking_chunk_count = rebuild.chunk_count;
             timings.ticking_snapshot_rebuild = start.elapsed();
+            timings.ticking_snapshot_build = rebuild.build;
+            timings.ticking_snapshot_scheduler = rebuild.scheduler;
+            let world = self.world_gen_context.world();
+            if let Some(prof) = world.mspt_profiler() {
+                let world_tag = world.profiler_world_tag();
+                for (name, fired) in [
+                    ("chunk.rebuild_trigger.simulation", trigger_simulation),
+                    ("chunk.rebuild_trigger.demotions", trigger_demotions),
+                    ("chunk.rebuild_trigger.readiness", trigger_readiness),
+                ] {
+                    if fired {
+                        prof.record_world_span(
+                            MsptCategory::Chunk,
+                            world_tag,
+                            name,
+                            Duration::from_nanos(1),
+                            1,
+                            "steel-core/src/chunk/chunk_map/mod.rs (run_chunk_source_updates)",
+                            "Attribution counter for ticking snapshot rebuilds; duration is \
+                             synthetic, read the calls/t column.",
+                        );
+                    }
+                }
+            }
         }
 
         {

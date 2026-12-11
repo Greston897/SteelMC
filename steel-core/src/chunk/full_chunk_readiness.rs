@@ -104,13 +104,16 @@ impl FullNeighborhoodIndex {
         pos: ChunkPos,
         holder: Option<&Arc<ChunkHolder>>,
     ) -> Result<(), FullNeighborhoodError> {
-        let unchanged = match (self.contributors.get(&pos), holder) {
-            (Some(current), Some(holder)) => current.ptr_eq(&Arc::downgrade(holder)),
-            (None, None) => true,
-            (Some(_), None) | (None, Some(_)) => false,
-        };
-        if unchanged {
-            return Ok(());
+        match (self.contributors.get(&pos), holder) {
+            // `Weak::ptr_eq(&Arc::downgrade(holder), ...)` bumps and drops the
+            // weak count on every reconcile. Comparing the data pointers is the
+            // same identity test `ptr_eq` performs, without the refcount traffic
+            // on a path that runs once per changed chunk per tick.
+            (Some(current), Some(holder)) if current.as_ptr() == Arc::as_ptr(holder) => {
+                return Ok(());
+            }
+            (None, None) => return Ok(()),
+            _ => {}
         }
 
         if self.contributors.contains_key(&pos) {
@@ -127,10 +130,13 @@ impl FullNeighborhoodIndex {
         pos: ChunkPos,
         holder: &Arc<ChunkHolder>,
     ) -> Result<(), FullNeighborhoodError> {
-        let expected = Arc::downgrade(holder);
         match self.contributors.get(&pos) {
             None => Ok(()),
-            Some(current) if current.ptr_eq(&expected) => self.remove_contributor(pos),
+            // Data-pointer identity, the same test `Weak::ptr_eq` performs, avoids
+            // the weak refcount bump of an `Arc::downgrade` per removal.
+            Some(current) if current.as_ptr() == Arc::as_ptr(holder) => {
+                self.remove_contributor(pos)
+            }
             Some(_) => Err(FullNeighborhoodError::ContributorIdentityMismatch { pos }),
         }
     }
@@ -141,101 +147,147 @@ impl FullNeighborhoodIndex {
         holder: Weak<ChunkHolder>,
     ) -> Result<(), FullNeighborhoodError> {
         debug_assert!(!self.contributors.contains_key(&pos));
-        self.validate_increment(pos, 1, BLOCK_TICKING_FULL_COUNT)?;
-        self.validate_increment(pos, 2, ENTITY_TICKING_FULL_COUNT)?;
-
+        self.change_counts(pos, true)?;
         self.contributors.insert(pos, holder);
-        self.adjust_counts(pos, 1, true);
-        self.adjust_counts(pos, 2, true);
         Ok(())
     }
 
     fn remove_contributor(&mut self, pos: ChunkPos) -> Result<(), FullNeighborhoodError> {
         debug_assert!(self.contributors.contains_key(&pos));
-        self.validate_decrement(pos, 1)?;
-        self.validate_decrement(pos, 2)?;
-
+        self.change_counts(pos, false)?;
         self.contributors.remove(&pos);
-        self.adjust_counts(pos, 1, false);
-        self.adjust_counts(pos, 2, false);
-        Self::for_each_center(pos, 2, |center| {
+        // A pending entry owns a strong `Arc` (through its save dependency), so
+        // it must not outlive the position's Full band: leaving it behind made the
+        // holder un-unloadable, because `ChunkMap::process_unloads` requires a
+        // strong count of one.
+        self.pending_readiness.remove(&pos);
+        // Drop centers that no longer have a neighborhood, so the map stays as
+        // small as the set of Full chunks rather than growing with history.
+        let mut empty: [ChunkPos; 25] = [ChunkPos::new(0, 0); 25];
+        let mut empty_len = 0usize;
+        Self::for_each_center(pos, 2, |center, _| {
             if self
                 .counts
                 .get(&center)
                 .is_some_and(|counts| counts.block_ticking == 0 && counts.entity_ticking == 0)
+                && empty_len < empty.len()
             {
-                self.counts.remove(&center);
+                empty[empty_len] = center;
+                empty_len += 1;
             }
         });
+        for center in &empty[..empty_len] {
+            self.counts.remove(center);
+        }
         Ok(())
     }
 
-    fn validate_increment(
-        &self,
+    /// Applies one contributor add/remove to both neighborhood radiuses.
+    ///
+    /// Every center is collected exactly once. The previous shape walked the
+    /// radius-1 and radius-2 squares twice each — once to validate, once to
+    /// adjust — so one contributor change cost four hash-heavy square walks with
+    /// a `ChunkPos::new` and a hash per visited center. That is the operation
+    /// that runs in bulk when a player joins or crosses a chunk boundary.
+    ///
+    /// Validation still covers every center before any counter moves, so a
+    /// rejected change leaves the index untouched, exactly as before.
+    fn change_counts(
+        &mut self,
         pos: ChunkPos,
-        radius: u8,
-        maximum: u8,
+        increment: bool,
     ) -> Result<(), FullNeighborhoodError> {
-        let mut result = Ok(());
-        Self::for_each_center(pos, radius, |center| {
-            if result.is_err() {
-                return;
-            }
-            let counts = self.counts.get(&center).copied().unwrap_or_default();
-            let count = if radius == 1 {
-                counts.block_ticking
-            } else {
-                counts.entity_ticking
-            };
-            if count >= maximum {
-                result = Err(FullNeighborhoodError::CounterOverflow {
-                    center,
-                    radius,
-                    count,
-                });
+        // 9 block-square centers plus the 16 remaining radius-2 centers.
+        const CENTERS: usize = 25;
+        let mut centers: [(ChunkPos, bool); CENTERS] = [(ChunkPos::new(0, 0), false); CENTERS];
+        let mut len = 0usize;
+        // Positions near the coordinate limits lose part of their square to
+        // `checked_add`, which is why the length is tracked instead of assumed.
+        Self::for_each_center(pos, 2, |center, in_block_square| {
+            if len < CENTERS {
+                centers[len] = (center, in_block_square);
+                len += 1;
             }
         });
-        result
-    }
+        let centers = &centers[..len];
 
-    fn validate_decrement(&self, pos: ChunkPos, radius: u8) -> Result<(), FullNeighborhoodError> {
-        let mut result = Ok(());
-        Self::for_each_center(pos, radius, |center| {
-            if result.is_err() {
-                return;
-            }
-            let counts = self.counts.get(&center).copied().unwrap_or_default();
-            let count = if radius == 1 {
-                counts.block_ticking
-            } else {
-                counts.entity_ticking
-            };
-            if count == 0 {
-                result = Err(FullNeighborhoodError::CounterUnderflow { center, radius });
-            }
-        });
-        result
-    }
-
-    fn adjust_counts(&mut self, pos: ChunkPos, radius: u8, increment: bool) {
-        Self::for_each_center(pos, radius, |center| {
-            let counts = self.counts.entry(center).or_default();
-            let count = if radius == 1 {
-                &mut counts.block_ticking
-            } else {
-                &mut counts.entity_ticking
-            };
+        // Validation must cover every center before any counter moves, so a
+        // rejected change leaves the index untouched. This is the only reason
+        // the reads happen twice; keeping the validation loop branch-free of
+        // writes is what makes the abort case safe.
+        for (center, in_block_square) in centers {
+            let counts = self.counts.get(center).copied().unwrap_or_default();
             if increment {
-                *count += 1;
+                if *in_block_square && counts.block_ticking >= BLOCK_TICKING_FULL_COUNT {
+                    return Err(FullNeighborhoodError::CounterOverflow {
+                        center: *center,
+                        radius: 1,
+                        count: counts.block_ticking,
+                    });
+                }
+                if counts.entity_ticking >= ENTITY_TICKING_FULL_COUNT {
+                    return Err(FullNeighborhoodError::CounterOverflow {
+                        center: *center,
+                        radius: 2,
+                        count: counts.entity_ticking,
+                    });
+                }
             } else {
-                *count -= 1;
+                if *in_block_square && counts.block_ticking == 0 {
+                    return Err(FullNeighborhoodError::CounterUnderflow {
+                        center: *center,
+                        radius: 1,
+                    });
+                }
+                if counts.entity_ticking == 0 {
+                    return Err(FullNeighborhoodError::CounterUnderflow {
+                        center: *center,
+                        radius: 2,
+                    });
+                }
             }
-            self.dirty_centers.insert(center);
-        });
+        }
+
+        for (center, in_block_square) in centers {
+            let counts = self.counts.entry(*center).or_default();
+            // Readiness is an exact-threshold predicate (`== 9` block, `== 25`
+            // entity) and the counters are bounds-checked to stay within
+            // `0..=9` / `0..=25`, so a center can only change readiness when it
+            // crosses one of those two exact values.
+            //
+            // Marking every touched center dirty made one bulk ramp (thousands of
+            // level changes in a single tick) enqueue ~25 candidate lookups per
+            // change in `readiness_reconcile` — the multi-millisecond spike this
+            // index exists to avoid. Only the crossing centers are marked.
+            let was_block_ready = counts.block_ticking_ready();
+            let was_entity_ready = counts.entity_ticking_ready();
+            if *in_block_square {
+                if increment {
+                    counts.block_ticking += 1;
+                } else {
+                    counts.block_ticking -= 1;
+                }
+            }
+            if increment {
+                counts.entity_ticking += 1;
+            } else {
+                counts.entity_ticking -= 1;
+            }
+            if was_block_ready != counts.block_ticking_ready()
+                || was_entity_ready != counts.entity_ticking_ready()
+            {
+                self.dirty_centers.insert(*center);
+            }
+        }
+        Ok(())
     }
 
-    fn for_each_center(pos: ChunkPos, radius: u8, mut f: impl FnMut(ChunkPos)) {
-        let radius = i32::from(radius);
+    /// Yields every center exactly once, flagging the radius-1 subset.
+    ///
+    /// Centers come out in the same row-major order as the original nested
+    /// `dz`/`dx` loops, and offsets that leave the coordinate range are skipped,
+    /// so this preserves the index's existing behaviour.
+    fn for_each_center(pos: ChunkPos, radius: i32, mut f: impl FnMut(ChunkPos, bool)) {
         for dz in -radius..=radius {
             for dx in -radius..=radius {
                 let Some(x) = pos.0.x.checked_add(dx) else {
@@ -244,7 +296,7 @@ impl FullNeighborhoodIndex {
                 let Some(z) = pos.0.y.checked_add(dz) else {
                     continue;
                 };
-                f(ChunkPos::new(x, z));
+                f(ChunkPos::new(x, z), dx.abs() <= 1 && dz.abs() <= 1);
             }
         }
     }
@@ -285,6 +337,12 @@ impl FullNeighborhoodIndex {
                 _save_dependency: holder.add_save_dependency(),
             },
         );
+    }
+
+    /// Whether a pending-readiness entry currently pins this position.
+    #[must_use]
+    pub(crate) fn has_pending_readiness(&self, pos: ChunkPos) -> bool {
+        self.pending_readiness.contains_key(&pos)
     }
 
     pub(crate) fn clear_pending_readiness(&mut self, pos: ChunkPos) {

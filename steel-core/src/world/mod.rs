@@ -1,11 +1,11 @@
 //! This module contains the `World` struct, which represents a world.
 
 use std::{
-    io, mem,
+    array, io, mem,
     path::Path,
     sync::{
         Arc, LazyLock, Weak,
-        atomic::{AtomicBool, AtomicI8, AtomicI32, Ordering},
+        atomic::{AtomicBool, AtomicI8, AtomicI32, AtomicI64, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -155,7 +155,7 @@ pub(crate) mod broadcasts;
 pub(crate) mod clock;
 mod domain_entity_directory;
 pub mod dragon_fight;
-mod entity_management;
+pub(crate) mod entity_management;
 mod environment;
 mod events;
 pub mod explosion;
@@ -244,6 +244,9 @@ pub struct WorldGameTickTimings {
     pub chunk_map: ChunkMapGameTickTimings,
     /// Time spent ticking entities.
     pub entity_tick: Duration,
+    /// Whether this tick simulated anything (chunks, entities, block entities)
+    /// or only took the idle fast path that advances weather and time.
+    pub simulated: bool,
 }
 
 /// Result of replacing a block only when its current state still matches a prior read.
@@ -302,14 +305,19 @@ pub struct WorldConfig {
 /// `WalkNodeEvaluator` hash maps on every A* search.
 struct WorldPathfindingScratch {
     path_type_cache: PathTypeCache,
-    evaluator: Option<WalkNodeEvaluator>,
+    evaluators: SyncMutex<Vec<WalkNodeEvaluator>>,
 }
+
+/// Upper bound on idle pooled path evaluators; one per concurrent search is
+/// enough, and the extra slots cover a search that is still running while
+/// others finish.
+const MAX_POOLED_PATH_EVALUATORS: usize = 32;
 
 impl WorldPathfindingScratch {
     fn new() -> Self {
         Self {
             path_type_cache: PathTypeCache::new(),
-            evaluator: None,
+            evaluators: SyncMutex::new(Vec::new()),
         }
     }
 }
@@ -342,6 +350,8 @@ pub struct World {
     pub server: OnceLock<Weak<Server>>,
     /// Lock-free reference to the server-wide MSPT profiler (or a test profiler).
     mspt_profiler: ArcSwapOption<MsptProfiler>,
+    /// Mirror of `mspt_profiler` being attached and enabled, read without an `ArcSwap` load.
+    profiling_enabled: AtomicBool,
     /// Pre-interned `"domain:world"` scope string for zero-alloc profiler samples.
     profiler_world_tag: Arc<str>,
     /// Smart proximity ticking, DAB, EAR, and predictive wake-up settings.
@@ -408,7 +418,7 @@ pub struct World {
     /// Entity tracker for managing which players can see which entities.
     entity_tracker: EntityTracker,
     /// Runtime IDs for pathfinder mobs currently visible to the active world.
-    navigating_mobs: NavigatingMobTracker,
+    navigating_mobs: Arc<NavigatingMobTracker>,
     /// Block changes whose navigating-mob fixup waits for the enclosing blast.
     ///
     /// Populated only while [`Self::deferred_navigating_mob_depth`] is non-zero,
@@ -417,9 +427,26 @@ pub struct World {
     deferred_block_changes: SyncMutex<Vec<(BlockPos, BlockStateId, BlockStateId)>>,
     /// Nesting depth of `DeferredNavigatingMobUpdates` scopes currently active.
     deferred_navigating_mob_depth: AtomicI32,
+    /// Accumulated nanoseconds of each block-write phase, and how many writes
+    /// contributed. Kept as relaxed atomics so a blast recording thousands of
+    /// writes never builds a profile sample per write; `flush_set_block_phases`
+    /// publishes them once per tick.
+    set_block_phase_nanos: [AtomicU64; 4],
+    /// Write count per `set_block_phase_nanos` entry.
+    set_block_phase_counts: [AtomicU64; 4],
+    /// Accumulated nanoseconds of every finished `set_block`, published once per
+    /// tick as `world.set_block.total` with `block_set_profile_writes` as the count.
+    block_set_profile_nanos: AtomicU64,
+    /// Number of writes accumulated in `block_set_profile_nanos`.
+    block_set_profile_writes: AtomicU64,
+    /// Tick of the most recent profiled block write, used to tell a write burst
+    /// (where per-write timing would be measurable) from a quiet world.
+    set_block_activity: AtomicI64,
+    /// Rotating counter that selects which writes of a burst take the timings.
+    set_block_sample_counter: AtomicU64,
     /// World-shared path-type cache (vanilla `ServerLevel.pathTypesByPosCache`) and reusable
     /// walk node evaluator scratch buffers shared across mob pathfinding calls.
-    pathfinding_scratch: SyncMutex<WorldPathfindingScratch>,
+    pathfinding_scratch: WorldPathfindingScratch,
     /// Lock-free indicator set once mob pathfinding has populated `pathfinding_scratch`,
     /// avoiding a mutex lock on every `set_block` in worlds without active pathfinding.
     has_path_type_cache_entries: AtomicBool,
@@ -623,6 +650,9 @@ impl World {
         let profiler_world_tag: Arc<str> = Arc::from(key.to_string());
 
         Ok(Arc::new_cyclic(|weak_self: &Weak<World>| {
+            let navigating_mobs = Arc::new(NavigatingMobTracker::new());
+            let entity_manager = WorldEntityManager::new();
+            entity_manager.attach_navigating_mob_index(Arc::downgrade(&navigating_mobs));
             let chunk_map = Arc::new(ChunkMap::new_with_storage_and_ticket_storage(
                 chunk_runtime,
                 Weak::clone(weak_self),
@@ -651,6 +681,7 @@ impl World {
                 player_area_map: PlayerAreaMap::new(),
                 server: OnceLock::new(),
                 mspt_profiler: ArcSwapOption::empty(),
+                profiling_enabled: AtomicBool::new(false),
                 profiler_world_tag,
                 performance_config: ArcSwap::from_pointee(PerformanceConfig::default()),
                 motion_tracker: SyncMutex::new(PlayerMotionTracker::new()),
@@ -677,15 +708,21 @@ impl World {
                 block_events: SyncMutex::new(BlockEventQueue::default()),
                 has_block_events: AtomicBool::new(false),
                 neighbor_updater: CollectingNeighborUpdater::new(max_chained_neighbor_updates),
-                entity_manager: WorldEntityManager::new(),
+                entity_manager,
                 domain_entity_directory: SyncRwLock::new(None),
                 block_entity_tickers: block_entity_ticker::WorldBlockEntityTickers::new(),
                 game_event_listener_count: GameEventListenerCount::shared(),
                 entity_tracker: EntityTracker::new(),
-                navigating_mobs: NavigatingMobTracker::new(),
+                navigating_mobs: Arc::clone(&navigating_mobs),
                 deferred_block_changes: SyncMutex::new(Vec::new()),
                 deferred_navigating_mob_depth: AtomicI32::new(0),
-                pathfinding_scratch: SyncMutex::new(WorldPathfindingScratch::new()),
+                set_block_phase_nanos: array::from_fn(|_| AtomicU64::new(0)),
+                set_block_phase_counts: array::from_fn(|_| AtomicU64::new(0)),
+                block_set_profile_nanos: AtomicU64::new(0),
+                block_set_profile_writes: AtomicU64::new(0),
+                set_block_activity: AtomicI64::new(i64::MIN / 2),
+                set_block_sample_counter: AtomicU64::new(0),
+                pathfinding_scratch: WorldPathfindingScratch::new(),
                 has_path_type_cache_entries: AtomicBool::new(false),
                 weather: SyncMutex::new(weather),
                 is_raining_cached: AtomicBool::new(is_raining_cached),
@@ -708,35 +745,48 @@ impl World {
         if !self.has_path_type_cache_entries.load(Ordering::Acquire) {
             return;
         }
-        self.pathfinding_scratch
-            .lock()
-            .path_type_cache
-            .invalidate(pos);
+        self.pathfinding_scratch.path_type_cache.invalidate(pos);
     }
 
-    /// Runs a pathfinding search using the world-shared `PathTypeCache` and reusable
-    /// `WalkNodeEvaluator` scratch buffers.
+    /// Runs a pathfinding search using the world-shared `PathTypeCache` and a
+    /// pooled `WalkNodeEvaluator`.
+    ///
+    /// The cache is lock-free and the evaluators are pooled, so two mobs pathing
+    /// at the same time borrow different scratch buffers instead of waiting on one
+    /// world mutex. The pool keeps an evaluator per concurrent searcher, which is
+    /// bounded by the number of pathing threads; an uncontended pool is a single
+    /// `Vec` pop and a push.
     pub(crate) fn with_pathfinding_scratch<R>(
         &self,
         settings: MobPathSettings,
-        f: impl FnOnce(&mut PathTypeCache, &mut WalkNodeEvaluator) -> R,
+        f: impl FnOnce(&PathTypeCache, &mut WalkNodeEvaluator) -> R,
     ) -> R {
         self.has_path_type_cache_entries
             .store(true, Ordering::Release);
-        let mut scratch = self.pathfinding_scratch.lock();
         let WorldPathfindingScratch {
             path_type_cache,
-            evaluator,
-        } = &mut *scratch;
-        let mut active = match evaluator.take() {
+            evaluators,
+        } = &self.pathfinding_scratch;
+
+        // Take an evaluator with a very short lock: the pool itself is never held
+        // for the duration of a search, only for the take and the return.
+        let pooled = evaluators.lock().pop();
+        let mut active = match pooled {
             Some(mut existing) => {
                 existing.reset_for_settings(settings);
                 existing
             }
             None => WalkNodeEvaluator::new(settings),
         };
+
         let result = f(path_type_cache, &mut active);
-        *evaluator = Some(active);
+
+        let mut pool = evaluators.lock();
+        // The pool only grows when searches really overlap; cap it so a stalled
+        // thread cannot pin unbounded evaluators forever.
+        if pool.len() < MAX_POOLED_PATH_EVALUATORS {
+            pool.push(active);
+        }
         result
     }
 
@@ -856,12 +906,13 @@ impl World {
     /// link is filled once during startup; callers must tolerate `None` in tests.
     pub fn attach_server(&self, server: &Arc<Server>) {
         let _ = self.server.set(Arc::downgrade(server));
-        self.mspt_profiler
-            .store(Some(Arc::clone(&server.mspt_profiler)));
+        self.attach_mspt_profiler(Arc::clone(&server.mspt_profiler));
     }
 
     /// Attaches a standalone MSPT profiler (for benchmarks and unit tests without a full `Server`).
     pub fn attach_mspt_profiler(&self, profiler: Arc<MsptProfiler>) {
+        self.profiling_enabled
+            .store(profiler.is_enabled(), Ordering::Relaxed);
         self.mspt_profiler.store(Some(profiler));
     }
 
@@ -871,6 +922,16 @@ impl World {
         self.mspt_profiler
             .load_full()
             .filter(|profiler| profiler.is_enabled())
+    }
+
+    /// Lock-free check for whether a profiler is attached and enabled.
+    ///
+    /// Hot paths such as `set_block` run thousands of times per tick, so they test
+    /// this relaxed flag instead of [`Self::mspt_profiler`], which clones an `Arc`
+    /// and goes through the `ArcSwap` load on every call.
+    #[must_use]
+    pub fn is_profiling(&self) -> bool {
+        self.profiling_enabled.load(Ordering::Relaxed)
     }
 
     /// Pre-interned world key tag used for profiler spans.
@@ -1712,9 +1773,12 @@ impl World {
     /// waking its dedicated worker thread.
     #[must_use]
     pub fn is_idle_for_inline_tick(&self) -> bool {
+        // Players first: it is an atomic load plus a counter, while
+        // `chunk_map.is_idle` touches seven atomics and a chunk map. The result
+        // is the same either way because all three must hold.
         self.players.is_empty()
-            && self.chunk_map.is_idle()
             && !self.entity_manager.has_ticking_entities()
+            && self.chunk_map.is_idle()
     }
 
     /// Vanilla keeps ticking removed players from their connection.
@@ -1735,15 +1799,33 @@ impl World {
     }
 
     /// Executes one full world game tick (time, weather, chunks, entities, block entities).
+    ///
+    /// Equivalent to [`Self::tick_game_with_idle_hint`] without a hint.
+    #[tracing::instrument(level = "trace", skip(self), name = "world_game_tick")]
+    pub fn tick_game(
+        self: &Arc<Self>,
+        tick_count: u64,
+        runs_normally: bool,
+    ) -> WorldGameTickTimings {
+        self.tick_game_with_idle_hint(tick_count, runs_normally, None)
+    }
+
+    /// Executes one world game tick with a pre-computed idleness verdict.
+    ///
+    /// `idle_hint` is `Some(true)` when the caller already established that this
+    /// world has no players, no ticking entities and no loaded chunks, which
+    /// lets the tick skip re-running the predicate. `Some(false)` and `None`
+    /// both re-evaluate it, so a wrong hint can only cost time, never behaviour.
     #[tracing::instrument(level = "trace", skip(self), name = "world_game_tick")]
     #[expect(
         clippy::too_many_lines,
         reason = "world tick orchestration keeps vanilla subsystem order explicit"
     )]
-    pub fn tick_game(
+    pub(crate) fn tick_game_with_idle_hint(
         self: &Arc<Self>,
         tick_count: u64,
         runs_normally: bool,
+        idle_hint: Option<bool>,
     ) -> WorldGameTickTimings {
         let world_start = Instant::now();
         let profiler = self.mspt_profiler();
@@ -1751,7 +1833,7 @@ impl World {
 
         // Ultra-fast idle exit for empty dimensions (e.g. unvisited Nether/End with
         // no players, loaded chunks, entities, block entities, block events, or moving border).
-        if self.is_idle_for_inline_tick()
+        if idle_hint.unwrap_or_else(|| self.is_idle_for_inline_tick())
             && !self.has_block_events.load(Ordering::Acquire)
             && !self.world_border_moving.load(Ordering::Relaxed)
             && self.block_entity_tickers.is_empty()
@@ -1780,6 +1862,7 @@ impl World {
                 elapsed,
                 chunk_map: ChunkMapGameTickTimings::default(),
                 entity_tick: Duration::ZERO,
+                simulated: false,
             };
         }
         let (is_overloaded, overload_ticks) =
@@ -1881,6 +1964,9 @@ impl World {
                 "Inspect child chunk.* spans (random_ticks, scheduled ticks, ticket_updates, broadcasts).",
             );
         }
+        // One sample per tick for the block-write phases, so a blast that records
+        // thousands of writes still costs only a few relaxed atomics per write.
+        self.flush_set_block_phases(profiler.as_deref());
         chunk_map_timings.lookup_cache.merge(early_lookup_stats);
         let lookup_cache_scope = GameplayChunkLookupCacheScope::enter(&self.chunk_map);
 
@@ -2281,6 +2367,9 @@ impl World {
             elapsed,
             chunk_map: chunk_map_timings,
             entity_tick,
+            // Reaching here means the world skipped the idle exit, so it ticked
+            // chunks, entities, block entities and player state for real.
+            simulated: true,
         }
     }
 

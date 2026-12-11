@@ -27,9 +27,26 @@ pub(crate) struct MeleeAttackGoal {
     ticks_until_next_path_recalculation: i32,
     ticks_until_next_attack: i32,
     last_can_use_check: i64,
+    /// Stable 0..`COOLDOWN_BETWEEN_CAN_USE_CHECKS` phase for this mob.
+    ///
+    /// The cooldown used to start at the same value for every mob, so an entire
+    /// pack became eligible for an A* search on the same tick and the searches
+    /// landed in one tick instead of spreading over the cooldown window. The phase
+    /// is derived from the mob UUID, so it is fixed for a mob's lifetime and does
+    /// not depend on tick order.
+    can_use_phase: i64,
 }
 
 impl MeleeAttackGoal {
+    /// Deterministic per-mob offset inside the can-use cooldown window.
+    fn phase_for(mob: &dyn PathfinderMob) -> i64 {
+        let bits = mob.uuid().as_u128();
+        let lo = bits as u64;
+        let hi = (bits >> 64) as u64;
+        let mixed = lo.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ hi.rotate_left(17);
+        (mixed >> 33) as i64 % COOLDOWN_BETWEEN_CAN_USE_CHECKS
+    }
+
     #[must_use]
     pub(crate) const fn new(speed_modifier: f64, following_target_even_if_not_seen: bool) -> Self {
         Self {
@@ -40,6 +57,7 @@ impl MeleeAttackGoal {
             ticks_until_next_path_recalculation: 0,
             ticks_until_next_attack: 0,
             last_can_use_check: 0,
+            can_use_phase: -1,
         }
     }
 
@@ -142,6 +160,11 @@ impl Goal for MeleeAttackGoal {
             return false;
         };
         let game_time = world.game_time();
+        if self.can_use_phase < 0 {
+            self.can_use_phase = Self::phase_for(mob);
+            self.last_can_use_check =
+                game_time - COOLDOWN_BETWEEN_CAN_USE_CHECKS + self.can_use_phase;
+        }
         if game_time - self.last_can_use_check < COOLDOWN_BETWEEN_CAN_USE_CHECKS {
             return false;
         }
@@ -157,8 +180,20 @@ impl Goal for MeleeAttackGoal {
             return false;
         }
 
+        // Being inside attack range needs no path at all, and that check is a
+        // bounding-box comparison. Ask it first so the common "target is right
+        // next to me" case never pays for an A* run.
+        if mob.is_within_melee_attack_range(target_living) {
+            self.path = None;
+            return true;
+        }
+
+        // Keep the path: `start` adopts it instead of stopping navigation. The
+        // goal used to drop it here and report success purely on "a path exists",
+        // which threw away a full A* run and left the mob standing still for a
+        // tick after the selector had already decided to start the goal.
         self.path = mob.create_path_to(target.block_position(), 0);
-        self.path.is_some() || mob.is_within_melee_attack_range(target_living)
+        self.path.is_some()
     }
 
     fn can_continue_to_use(&mut self, mob: &dyn PathfinderMob) -> bool {

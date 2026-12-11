@@ -185,6 +185,18 @@ pub struct PerformanceConfig {
     pub natural_monster_type_limit_per_chunk: u16,
     /// Maximum naturally spawned animals of the same type in one chunk; 0 disables.
     pub natural_animal_type_limit_per_chunk: u16,
+    /// Only re-check avoidance goals every `n` ticks instead of every tick (`1` = vanilla).
+    ///
+    /// `AvoidEntityGoal::can_use` runs a nearby-entity query plus targeting tests, and
+    /// it is the most expensive single goal in a mob crowd. Vanilla re-runs it every
+    /// tick for every mob that does not currently hold it. Raising this to `4` quarters
+    /// that cost and only changes how fast a mob *notices* a threat: a running avoidance
+    /// path keeps ticking every tick, so the reaction itself is unchanged.
+    ///
+    /// This is the same trade Leaf exposes as `perf.entity-goal.start-tick-chance`, and
+    /// like Leaf it defaults to `1`, because noticing a creeper a fraction later is a
+    /// gameplay change, not a free win.
+    pub goal_recheck_interval_ticks: u16,
 }
 
 impl Default for PerformanceConfig {
@@ -209,6 +221,7 @@ impl Default for PerformanceConfig {
             mob_spawn_interval_ticks: 400,
             natural_monster_type_limit_per_chunk: 8,
             natural_animal_type_limit_per_chunk: 8,
+            goal_recheck_interval_ticks: 1,
         }
     }
 }
@@ -237,6 +250,7 @@ impl PerformanceConfig {
             mob_spawn_interval_ticks: 400,
             natural_monster_type_limit_per_chunk: 0,
             natural_animal_type_limit_per_chunk: 0,
+            goal_recheck_interval_ticks: 1,
         }
     }
 }

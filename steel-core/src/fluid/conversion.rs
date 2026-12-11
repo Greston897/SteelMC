@@ -13,7 +13,7 @@ use crate::fluid::collision::{
 use crate::fluid::spread_context::SpreadContext;
 use crate::world::World;
 use steel_registry::blocks::block_state_ext::BlockStateExt;
-use steel_registry::blocks::properties::{BlockStateProperties, Direction};
+use steel_registry::blocks::properties::Direction;
 use steel_registry::fluid::{FluidRef, FluidState};
 use steel_utils::{BlockPos, BlockStateId};
 
@@ -412,11 +412,9 @@ pub(crate) fn get_spread_inline(
         // Vanilla parity: canHoldSpecificFluid passes newFluid.getType() to canPlaceLiquid.
         // Waterloggable blocks only accept source water (fluid == Fluids.WATER), so flowing
         // water is rejected. Only allow waterloggable targets when the computed fluid is source.
-        if neighbor_state
-            .try_get_value(&BlockStateProperties::WATERLOGGED)
-            .is_some()
-            && !new_fluid.is_source()
-        {
+        // The cached `waterloggable` bit is checked first, so a neighbour without the
+        // property (nearly all of them) costs one bit test instead of a property lookup.
+        if !new_fluid.is_source() && neighbor_state.is_waterloggable() {
             continue;
         }
 

@@ -187,7 +187,7 @@ fn final_full_chunk_unload_finalizes_chunk_owned_tick_queues() {
     assert_eq!(world.block_entity_tickers().registered_len(), 1);
 
     world.chunk_map.update_chunk_level(chunk_pos, None);
-    world.chunk_map.rebuild_ticking_chunk_snapshot();
+    let _ = world.chunk_map.rebuild_ticking_chunk_snapshot();
     drop(holder);
     let _runtime_guard = world.chunk_map.chunk_runtime.enter();
     world.chunk_map.process_unloads();
@@ -227,7 +227,7 @@ fn unloading_full_chunk_revival_keeps_chunk_owned_tick_queues() {
     else {
         panic!("restored ticket level must revive the unloading holder");
     };
-    world.chunk_map.rebuild_ticking_chunk_snapshot();
+    let _ = world.chunk_map.rebuild_ticking_chunk_snapshot();
 
     assert!(Arc::ptr_eq(&original, &revived));
     assert!(world.has_scheduled_block_tick(block_pos, &vanilla_blocks::STONE));

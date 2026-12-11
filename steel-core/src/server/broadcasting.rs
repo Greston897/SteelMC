@@ -179,12 +179,15 @@ impl Server {
             TextComponent::plain(format!("{:.1}", tick_stats.tps)).color(tps_color),
             TextComponent::plain(" | ").color(Color::DarkGray),
             TextComponent::plain("MSPT: ").color(Color::Gray),
+            TextComponent::plain(format!("{:.2}", tick_stats.current_mspt))
+                .color(mspt_color(tick_stats.current_mspt)),
+            TextComponent::plain(" now | ").color(Color::Gray),
             TextComponent::plain(format!("{:.2}", tick_stats.recent_mspt))
                 .color(mspt_color(tick_stats.recent_mspt)),
-            TextComponent::plain(" recent | ").color(Color::Gray),
+            TextComponent::plain(" smoothed | ").color(Color::Gray),
             TextComponent::plain(format!("{:.2}", tick_stats.average_mspt))
                 .color(mspt_color(tick_stats.average_mspt)),
-            TextComponent::plain(" avg (5s) | ").color(Color::Gray),
+            TextComponent::plain(" avg (100t) | ").color(Color::Gray),
             TextComponent::plain(format!("{:.2}", tick_stats.p95_mspt))
                 .color(mspt_color(tick_stats.p95_mspt)),
             TextComponent::plain(" p95").color(Color::Gray),

@@ -90,6 +90,30 @@ impl TargetingConditions {
                 || target.can_be_seen_as_enemy() && world.difficulty() != Difficulty::Peaceful;
         };
 
+        // Reject by distance before the expensive survivability predicates.
+        //
+        // This is the one reordering that is provably equivalent: the full test
+        // below builds `visibility_distance = max(range * visibility, 2.0)`, and
+        // `visibility` is capped at 1.0 (`get_visibility_percent` multiplies only
+        // by values in `(0.0, 1.0]`), so `visibility_distance <= max(range, 2.0)`.
+        // Any target farther than that upper bound therefore fails the check
+        // wherever it runs, and rejecting it here skips the ally/attack/soft-target
+        // predicates for it without changing the result. Everything inside the
+        // bound still runs the predicates and then the exact check in the original
+        // order.
+        if self.range > 0.0 {
+            let max_visibility_distance = if self.test_invisible {
+                self.range.max(MIN_VISIBILITY_DISTANCE_FOR_INVISIBLE_TARGET)
+            } else {
+                self.range
+            };
+            if targeter.position().distance_squared(target.position())
+                > max_visibility_distance * max_visibility_distance
+            {
+                return false;
+            }
+        }
+
         if self.is_combat && (!targeter.can_attack(target) || targeter.is_allied_to(target)) {
             return false;
         }
@@ -241,5 +265,45 @@ mod tests {
                 .test(world.as_ref(), Some(&targeter), &target),
             "the same target should be picked once sight is not required"
         );
+    }
+
+    #[test]
+    fn early_range_rejection_keeps_the_exact_distance_rule() {
+        init_vanilla_registry();
+        init_behaviors();
+        let world_fixture = fresh_test_world("targeting_early_range");
+        let world = &world_fixture.world;
+        insert_ready_full_chunk(world, ChunkPos::from_block_pos(BlockPos::new(0, 64, 0)));
+        let targeter = HoveringTestMob::new(11, DVec3::new(0.5, 64.0, 0.5), Arc::downgrade(world));
+
+        // `range` bounds how far targeting may look. Moving the cheap rejection to
+        // the front must accept and reject exactly the same distances as the
+        // single check at the end, including the 2.0 minimum for invisible-aware
+        // tests that vanilla applies even to a zero range.
+        for range in [0.0_f64, 2.0, 8.0, 16.0] {
+            for distance in [0.0_f64, 1.9, 2.1, 4.0, 8.0, 8.1, 15.9, 16.1] {
+                let target = HoveringTestMob::new(
+                    12,
+                    DVec3::new(0.5 + distance, 64.0, 0.5),
+                    Arc::downgrade(world),
+                );
+                let expected = if range > 0.0 {
+                    distance <= range.max(MIN_VISIBILITY_DISTANCE_FOR_INVISIBLE_TARGET)
+                } else {
+                    true
+                };
+                for test_invisible in [false, true] {
+                    let mut conditions = TargetingConditions::for_non_combat().range(range);
+                    if !test_invisible {
+                        conditions = conditions.ignore_invisibility_testing();
+                    }
+                    let accepted = conditions.test(world.as_ref(), Some(&targeter), &target);
+                    assert_eq!(
+                        accepted, expected,
+                        "range={range} distance={distance} test_invisible={test_invisible}"
+                    );
+                }
+            }
+        }
     }
 }

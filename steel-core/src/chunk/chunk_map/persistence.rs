@@ -176,6 +176,11 @@ impl ChunkMap {
         }
 
         let world = self.world_gen_context.world();
+        // Push the finalized unloads in one batch: taking the queue's lock once per
+        // unloaded column turned a burst (a view-distance shrink finalizes hundreds
+        // of chunks in one pass) into hundreds of acquire/release cycles on a lock
+        // that `finish_block_entity_unloads` contends for earlier in the same tick.
+        let mut finalized_unloads = Vec::with_capacity(finalized.len());
         for (pos, holder, has_chunk) in finalized {
             let cleared = if has_chunk {
                 holder.try_chunk(ChunkStatus::Empty).map_or_else(
@@ -192,15 +197,11 @@ impl ChunkMap {
             } else {
                 ClearedBlockEntities::default()
             };
-            let mut unloads = self.finalized_block_entity_unloads.lock();
-            unloads.push(FinalizedBlockEntityUnload {
+            finalized_unloads.push(FinalizedBlockEntityUnload {
                 holder: Arc::clone(&holder),
                 lifecycle_dispatchers: cleared.lifecycle_dispatchers,
                 positions: cleared.positions,
             });
-            self.has_finalized_block_entity_unloads
-                .store(true, Ordering::Release);
-            drop(unloads);
 
             world.unregister_full_chunk_ticks(pos);
             world.on_entity_chunk_unload_finalized(pos);
@@ -215,6 +216,14 @@ impl ChunkMap {
                     self.chunk_runtime.handle(),
                 );
             }
+        }
+
+        if !finalized_unloads.is_empty() {
+            self.finalized_block_entity_unloads
+                .lock()
+                .append(&mut finalized_unloads);
+            self.has_finalized_block_entity_unloads
+                .store(true, Ordering::Release);
         }
     }
 

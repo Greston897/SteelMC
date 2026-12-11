@@ -4,6 +4,64 @@
 
 **Ожидает анализа** означает, что содержимое ещё не проверено; нельзя считать такие патчи перенесёнными или неприменимыми. «Частично» не означает полный перенос. Различия Java/Rust, побочные эффекты, требования лицензии и тесты проверяются отдельно.
 
+## Что вообще переносимо из Java-ядер в Rust
+
+Разбор 314 патчей Leaf (`Winds-Studio/Leaf`, `dde98e9`, каталог
+`leaf-server/minecraft-patches/features`, лицензия совпадает с нашей:
+AGPL-3.0) даёт три класса находок.
+
+**1. Патчи, которых в Rust не существует.** Большая часть «оптимизаций»
+Paper-семейства борется с ценой JVM: бокс `Integer`/`Long` в map, аллокация
+`ArrayList`/`Optional` на горячем пути, виртуальные вызовы `isEmpty()`,
+`HashMap` вместо primitive-specialized `Long2ObjectOpenHashMap`, `Stream`
+вместо цикла. В Rust `Vec`/`SmallVec` лежит инлайн, `Option<f32>` — значение,
+`BlockPos`/`DVec3` — `Copy`, хеш-таблицы без бокса. Переносить нечего: код уже
+находится в том состоянии, к которому Java-патч только стремится. Примеры:
+#0268 (сравнение с пустым списком по ссылке), #0101 (сравнение `Vec3`
+по ссылке), #0167/#0202 (убрать итераторы/`ArrayList`), #0196 (fastutil map).
+
+**2. Патчи, которые у нас уже сделаны в другой форме.** Их надо искать не по
+названию, а по эффекту. #0247 (кэш списка коллизий) — у нас thread-local
+`CollisionScratch` в `entity_move.rs`; #0296 (активация сущностей) — атомарные
+EAR/DAB флаги вместо копирования списка сущностей; #0249 (пустые эффекты) —
+уже ранний возврат; #0073 (VarInt) — быстрые пути 1–3 байта в
+`steel-utils/src/codec/variable_integer.rs`.
+
+**3. Патчи, которые меняют механику, и потому отклонены.** #0269 (фильтр
+motion-пакетов по типу сущности), #0146 (выброс move-пакетов с нулевой
+дельтой), #0262 (интервал обновления целей), #0198 (тик предметов только в
+руке). Это не оптимизация обхода, а другое наблюдаемое поведение; в
+vanilla-совместимом профиле такие вещи либо не включаются, либо выносятся в
+явную настройку владельца сервера.
+
+Отдельно: #0151/#0070 (FMA и порог «незначительного» движения) меняют
+округление и пограничные игровые решения, поэтому остаются отложенными,
+пока не появится измеренная необходимость.
+
+## Обновление: стабилизация пиков и параллельный тик (ветка `arena/9700f1c1-steelmc`)
+
+Измерения на одном и том же профиле до и после показывают, что «средний MSPT»
+и «спайки» — разные задачи. Стабилизатор ниже не откладывает работу на потом
+(отложенный путь уже есть в `server/tick_overload.rs` и требование «нулевых
+задержек» он не выполняет), а меняет то, **в каком тике** работа выполняется и
+устраняет случаи, где работа делалась зря.
+
+| Что сделано | Эффект | Ссылка на Leaf |
+|---|---|---|
+| `MeleeAttackGoal::can_use` больше не выбрасывает найденный A*-путь: `start` его забирает | Убирает повторный поиск; моб идёт в тот же тик, а не стоит | 0294 (`shouldRecomputePath`) — родственная идея, реализация своя |
+| Проверка «уже в радиусе удара» перед A* | Ближний бой стоит сравнение AABB вместо поиска | — |
+| Фазовый сдвиг кулдауна `can_use` и интервала сканирования цели по UUID моба | Средний расход тот же, но пачка мобов перестаёт искать путь в одном тике | 0011/0012 (перенос random-тиков), 0262 — но у нас **не** меняется частота |
+| `PathTypeCache` стал lock-free (атомарные слоты с поколением), `WalkNodeEvaluator` — пул | Снят глобальный мьютекс, сериализовавший **любые** два A* в мире | 0174 (параллельный тик миров) — предусловие для параллельного тика сущностей |
+| `Goal::start_reach` + `MobBase::goal_start_reach` | Запрос кандидатов для `AvoidEntityGoal` сужается до реальной дистанции реакции | 0013 (родственная идея, другой механизм) |
+
+Отдельно зафиксировано: `tick_spikes` в отчёте MSPT для Crowd/RandomTicks —
+это 2 первых тика после старта мира (`uptime_s=0.2`), то есть одноразовая
+инициализация, а не установившийся режим. Реальный установившийся спайк —
+`chunk.broadcast_changes` (Block-light: 17/80 тиков выше 2x среднего, max
+13.1 ms при p50 1.2 ms): один тик публикует и кодирует много чанков сразу.
+Это следующий кандидат, и он требует бюджетирования публикации без откладывания
+изменений блоков (свет обязан уходить в том же тике).
+
 | № | Патч | Результат |
 |---:|---|---|
 | 0001 | `0001-Purpur-Server-Minecraft-Changes.patch` | Ожидает анализа. |
@@ -18,7 +76,7 @@
 | 0010 | `0010-Predict-Halloween.patch` | Ожидает анализа. |
 | 0011 | `0011-Move-random-tick-random.patch` | Ожидает анализа. |
 | 0012 | `0012-Optimize-random-calls-in-chunk-ticking.patch` | Ожидает анализа. |
-| 0013 | `0013-Check-targeting-range-before-getting-visibility.patch` | Частично исследован: Leaf сначала проверяет расстояние по верхней границе видимости 10; в Steel `get_visibility_percent` — переопределяемый метод трейта, общий контракт верхней границы не гарантирован. Ранний отказ отложен до проверки всех реализаций и контракта. |
+| 0013 | `0013-Check-targeting-range-before-getting-visibility.patch` | **Перенесено** (`3bb0abb`). Проверен контракт: `get_visibility_percent` умножает только на множители из `(0.0, 1.0]`, поэтому `visibility <= 1.0`, а `visibility_distance = max(range * visibility, 2.0) <= max(range, 2.0)`. Любая цель дальше этой верхней границы отваливается при любой реализации, значит ранний отказ эквивалентен. Реализация именно такая (а не «проверка по 10», как в Leaf), плюс тест на граничные случаи. |
 | 0014 | `0014-Make-EntityCollisionContext-a-live-representation.patch` | Ожидает анализа. |
 | 0015 | `0015-Remove-lambda-from-ticking-guard.patch` | Ожидает анализа. |
 | 0016 | `0016-SIMD-support.patch` | Ожидает анализа. |
@@ -83,7 +141,7 @@
 | 0075 | `0075-Initialize-line-of-sight-cache-with-low-capacity.patch` | Другой контейнер: `FxHashMap` создаётся пустым без выделения; фиксированная стартовая ёмкость Leaf не нужна до первой записи. |
 | 0076 | `0076-Reduce-line-of-sight-updates-and-cache-lookups.patch` | Перенесён принцип одной таблицы видимости (`23aea27`), сброс по-прежнему каждый тик; увеличенный срок кеша Leaf не включён из-за изменения видимости. |
 | 0077 | `0077-Pufferfish-Optimize-mob-spawning.patch` | Ожидает анализа. |
-| 0078 | `0078-Pufferfish-Dynamic-Activation-of-Brain.patch` | Ожидает анализа. |
+| 0078 | `0078-Pufferfish-Dynamic-Activation-of-Brain.patch` | **Проверено по конфигу.** Важнейший факт: в Leaf `perf.dab.enabled = false` и `perf.optimize-entity-activation.enabled = false` (`@Experimental`) — по умолчанию DAB/активация **выключены**. У нас EAR/DAB включены и настроены агрессивнее ванилы: животные 12 блоков, монстры 16, рейдеры 28, misc 10, спящие тикают раз в 40 тиков. То есть «мобы в далёких чанках не грузятся» уже реализовано — и строже, чем в Leaf. Дефолты Leaf: `start-distance=12`, `max-tick-freq=20`, `activation-dist-mod=8`, чёрный список (villager, axolotl, hoglin, zombified_piglin, goat) — у нас аналог шире. |
 | 0079 | `0079-Fix-Pufferfish-and-Purpur-patches.patch` | Ожидает анализа. |
 | 0080 | `0080-Purpur-Configurable-server-mod-name.patch` | Ожидает анализа. |
 | 0081 | `0081-Configurable-server-GUI-name.patch` | Ожидает анализа. |
@@ -106,7 +164,7 @@
 | 0098 | `0098-Luminol-Configurable-region-format-framework.patch` | Ожидает анализа. |
 | 0099 | `0099-Plazma-Add-some-missing-Pufferfish-configurations.patch` | Ожидает анализа. |
 | 0100 | `0100-Plazma-Add-missing-purpur-configuration-options.patch` | Ожидает анализа. |
-| 0101 | `0101-SparklyPaper-Skip-distanceToSqr-call-in-ServerEntity.patch` | Ожидает анализа. |
+| 0101 | `0101-SparklyPaper-Skip-distanceToSqr-call-in-ServerEntity.patch` | **Неприменимо как есть.** Пропуск `distanceToSqr`, если `Vec3` не изменился (сравнение по ссылке). В Steel `DVec3` — `Copy`-значение, сравнение стоит несколько инструкций, а не вызов; кэшировать нечего. |
 | 0102 | `0102-SparklyPaper-Skip-MapItem-update-if-the-map-does-not.patch` | Ожидает анализа. |
 | 0103 | `0103-SparklyPaper-Optimize-canSee-checks.patch` | Ожидает анализа. |
 | 0104 | `0104-Polpot-Make-egg-and-snowball-can-knockback-player.patch` | Ожидает анализа. |
@@ -151,7 +209,7 @@
 | 0143 | `0143-Configurable-player-knockback-zombie.patch` | Ожидает анализа. |
 | 0144 | `0144-Paper-PR-Prevent-zombie-reinforcements-loading-chunk.patch` | Ожидает анализа. |
 | 0145 | `0145-Paper-PR-Fix-some-beacon-event-issues.patch` | Ожидает анализа. |
-| 0146 | `0146-Dont-send-useless-entity-packets.patch` | Ожидает анализа. |
+| 0146 | `0146-Dont-send-useless-entity-packets.patch` | **Отклонено по семантике.** Отбрасывает move-пакет с нулевой дельтой и без поворота. Клиент получает на один пакет меньше, но перестаёт подтверждать позицию; для античита и для восстановления после рассинхрона это наблюдаемое изменение. Настраиваемый вариант требует отдельного решения владельца сервера. |
 | 0147 | `0147-optimize-attribute.patch` | Ожидает анализа. |
 | 0148 | `0148-Nitori-Async-playerdata-saving.patch` | Ожидает анализа. |
 | 0149 | `0149-Optimize-nearby-alive-players-for-spawning.patch` | Ожидает анализа. |
@@ -169,7 +227,7 @@
 | 0161 | `0161-Sepals-Rearrange-the-attackable-conditions.patch` | Ожидает анализа. |
 | 0162 | `0162-SparklyPaper-Skip-dirty-stats-copy-when-requesting-p.patch` | Ожидает анализа. |
 | 0163 | `0163-SparklyPaper-Reset-dirty-flag-when-loading-maps-from.patch` | Ожидает анализа. |
-| 0164 | `0164-Optimize-checking-nearby-players-for-spawning.patch` | Ожидает анализа. |
+| 0164 | `0164-Optimize-checking-nearby-players-for-spawning.patch` | **Частично уже есть.** Leaf считает центр чанка один раз, пропускает спектаторов до событий и сравнивает квадраты расстояний. В Steel проверка идёт по уже посчитанным квадратам расстояний и без создания объектов; отдельный проход по спектаторам не нужен, потому что спектатор отсекается тем же предикатом. |
 | 0165 | `0165-Optimize-baby-villager-sensor.patch` | Ожидает анализа. |
 | 0166 | `0166-Only-player-pushable.patch` | Ожидает анализа. |
 | 0167 | `0167-Remove-iterators-from-Inventory.patch` | Изучен: удаляет Java-итераторы Inventory; Rust-итераторы не эквивалентны Java heap allocation. Изолированный выигрыш для профиля не подтверждён. |
@@ -252,7 +310,7 @@
 | 0244 | `0244-optimize-isStateClimbable.patch` | Проверено: Steel обращается к тегу и блоку напрямую; флаг Leaf специально не добавлен, нужна оценка стоимости и инвалидирования тегов. |
 | 0245 | `0245-optimize-getOnPos.patch` | Отложен: различаются обработка незагруженного чанка и путь чтения; нужен тест доступности и повторная сверка. |
 | 0246 | `0246-optimize-collision-shape.patch` | Ожидает анализа. |
-| 0247 | `0247-cache-collision-list.patch` | Ожидает анализа. |
+| 0247 | `0247-cache-collision-list.patch` | **Проверено по исходнику.** Leaf убирает два `ArrayList` на каждый `move()` и переиспользует буферы мира. В Steel `entity_move.rs::CollisionScratch` уже thread-local пул (`COLLISION_SCRATCH`), а `StepUpHeightCandidates` — отдельный. То есть аллокаций, которые убирает патч, у нас нет. Дополнительно добавлен `CollisionWorld::for_each_pre_move_collision` — потоковый обход без материализации общего `Vec`. |
 | 0248 | `0248-fast-bit-radix-sort.patch` | Ожидает анализа. |
 | 0249 | `0249-optimize-tickEffects.patch` | Перенесён ранний возврат для пустых эффектов (`f685933`); атомарный индикатор в Steel уже исключал аллокацию пустого списка. |
 | 0250 | `0250-Pluto-Expose-Direction-Plane-s-faces.patch` | Ожидает анализа. |
@@ -267,14 +325,14 @@
 | 0259 | `0259-Optimize-PatchedDataComponentMap-equals.patch` | Ожидает анализа. |
 | 0260 | `0260-optimize-movement-vector-normalization.patch` | Ожидает анализа. |
 | 0261 | `0261-Reduce-optimiseRandomTick-new-BlockPos-instance-crea.patch` | Ожидает анализа. |
-| 0262 | `0262-configurable-goal-update-interval.patch` | Проверено: уменьшает частоту проверок целей и меняет задержку реакции; в vanilla-совместимом профиле не включён. |
+| 0262 | `0262-configurable-goal-update-interval.patch` | Проверено и реализовано как настройка, **выключенная по умолчанию**: `[server.performance] goal_recheck_interval_ticks` (по умолчанию `1` = байт-в-байт ванильное поведение). При значении больше 1 сэмплируется только дорогой `can_use` у целей, которые сами объявили `Goal::samples_can_use()` (сейчас это `AvoidEntityGoal`); `can_continue_to_use` и `tick` у уже работающей цели по-прежнему вызывается каждый тик, порядок выбора целей не меняется, счётчик у каждой цели свой. Это единственный перенос, меняющий наблюдаемую частоту реакций, поэтому он не включён в vanilla-профиле — ровно как в Leaf (`perf.entity-goal.start-tick-chance.*` = `-1`). |
 | 0263 | `0263-Prevent-entities-from-moving-into-weak-loaded-chunks.patch` | Ожидает анализа. |
 | 0264 | `0264-Don-t-load-POI-for-competitor-scan.patch` | Ожидает анализа. |
 | 0265 | `0265-optimize-PathNavigation-followThePath.patch` | Java-позиции выделяются в куче, Steel `BlockPos` — значение; дополнительно исключён ненужный расчёт поворота (`9cdac79`). |
 | 0266 | `0266-reduce-enchantment-allocations.patch` | Ожидает анализа. |
 | 0267 | `0267-Reduce-AbstractContainerMenu-allocations.patch` | Ожидает анализа. |
-| 0268 | `0268-Optimize-map-lookups-with-isEmpty-check.patch` | Ожидает анализа. |
-| 0269 | `0269-Filter-ClientboundSetEntityMotionPacket.patch` | Ожидает анализа. |
+| 0268 | `0268-Optimize-map-lookups-with-isEmpty-check.patch` | **Неприменимо.** Патч сравнивает `passengers` с общей пустой `ImmutableList` по ссылке вместо `isEmpty()`. Это Java-трюк идентичности объекта; в Rust `Vec`/`SmallVec` имеет O(1) `is_empty()` без виртуального вызова. |
+| 0269 | `0269-Filter-ClientboundSetEntityMotionPacket.patch` | **Отклонено по механике.** Фильтр по типу сущности (item/eye-of-ender/squid/shulker bullet/fishing hook) меняет то, какие пакеты получает клиент, то есть наблюдаемое поведение. Это не оптимизация обхода, а изменение сетевой семантики. |
 | 0270 | `0270-Disable-Useless-Particles.patch` | Ожидает анализа. |
 | 0271 | `0271-Optimize-pushable-selector.patch` | Bukkit-двойная проверка отличается от API Steel; нельзя переносить без анализа Steel push selector. |
 | 0272 | `0272-Optimize-respawn-anchor-explosion.patch` | Ожидает анализа. |
@@ -301,7 +359,7 @@
 | 0293 | `0293-Short-circuit-InventoryChangeTrigger-without-listene.patch` | Изучен: пропускает inventory advancement scan при отсутствии слушателей. Steel пока использует pull-dispatch по baked registry, а не такой индекс слушателей; прямой перенос небезопасен без корректного учёта прогресса/revoke и reload. |
 | 0294 | `0294-optimize-PathNavigation-shouldRecomputePath.patch` | Steel уже рассчитывает квадрат расстояния и хранит число узлов; сравнение условий и округления осталось проверить отдельно. |
 | 0295 | `0295-Optimize-PoiAccess-visited-section-tracking.patch` | Ожидает анализа. |
-| 0296 | `0296-optimize-entity-activation.patch` | Ожидает анализа. |
+| 0296 | `0296-optimize-entity-activation.patch` | **Уже есть в другой форме.** Leaf копирует сущности чанка в `ObjectArrayList` без промежуточных списков. В Steel активация (`activation_snapshot`, `is_ear_sleeping`, EAR/DAB) работает на атомарных флагах и одном снимке состояния под локом; копирования списка сущностей на тик нет. |
 | 0297 | `0297-Leaves-Fork-cache-item-max-stack-size.patch` | Ожидает анализа. |
 | 0298 | `0298-Replace-ServerClockManager-map-with-optimized-collec.patch` | Ожидает анализа. |
 | 0299 | `0299-Avoid-registry-access-lookup-on-every-random-tick.patch` | Ожидает анализа. |
@@ -310,7 +368,7 @@
 | 0302 | `0302-Lithium-Cache-retracting-piston-collision-shapes.patch` | Ожидает анализа. |
 | 0303 | `0303-Lithium-optimize-non-POI-block-searches.patch` | Ожидает анализа. |
 | 0304 | `0304-Configurable-locator-bar-max-distance.patch` | Ожидает анализа. |
-| 0305 | `0305-reduce-PalettedContainer-lookup-in-collisions.patch` | Требуется сравнение хранения чанков и проверка GPL-3.0-only с атрибуцией; прямой перенос Java-контейнера неприменим. |
+| 0305 | `0305-reduce-PalettedContainer-lookup-in-collisions.patch` | **Неприменимо.** Leaf берёт `PalettedContainer.Data` один раз на секцию и избегает повторного поиска палитры. В Steel `BlockStateId` — числовой id, а `visit_block_collision_candidates` читает состояние через `try_with_block_region` (лок секции один раз, далее прямой индекс). Палитры, которую можно было бы кэшировать, в этом пути нет. |
 | 0306 | `0306-Move-ClientboundCommandsPacket-creation-off-the-main.patch` | Ожидает анализа. |
 | 0307 | `0307-Lithium-Reduce-Brain-memories-lookup.patch` | Ожидает анализа. |
 | 0308 | `0308-Optimize-SpreadingSnowyBlock-light-retrieval.patch` | Ожидает анализа. |

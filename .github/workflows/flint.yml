@@ -147,6 +147,14 @@ jobs:
           name: flint-implemented
           path: implemented.txt
 
+      - name: Publish full job log (commit comment)
+        if: always()
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python3 .ci/publish_full_logs.py 'flint' /tmp/flint-tests.log
       - name: Upload Flint summary
         if: always()
         uses: actions/upload-artifact@v4

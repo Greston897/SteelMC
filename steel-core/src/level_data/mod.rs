@@ -9,7 +9,10 @@
 use std::{
     io,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use rustc_hash::FxHashMap;
@@ -457,7 +460,12 @@ pub struct LevelDataManager {
     /// Cached level data.
     data: LevelData,
     /// Whether data has been modified since last save.
-    dirty: bool,
+    ///
+    /// Atomic so the per-tick game-time advance can mark the file dirty without
+    /// taking the world's `level_data` write lock. That advance runs once per
+    /// domain per tick and only moves a shared counter, yet the write lock was the
+    /// single most contended lock on the tick path.
+    dirty: AtomicBool,
     primary_game_time: Option<Arc<GameTime>>,
     game_time: Arc<GameTime>,
 }
@@ -552,7 +560,7 @@ impl LevelDataManager {
         Ok(Self {
             path,
             data,
-            dirty,
+            dirty: AtomicBool::new(dirty),
             primary_game_time,
             game_time,
         })
@@ -589,20 +597,20 @@ impl LevelDataManager {
     }
 
     /// Gets a mutable reference to the level data and marks it as dirty.
-    pub const fn data_mut(&mut self) -> &mut LevelData {
-        self.dirty = true;
+    pub fn data_mut(&mut self) -> &mut LevelData {
+        self.dirty.store(true, Ordering::Relaxed);
         &mut self.data
     }
 
     /// Returns whether the data has been modified since last save.
     #[must_use]
-    pub const fn is_dirty(&self) -> bool {
-        self.dirty
+    pub fn is_dirty(&self) -> bool {
+        self.dirty.load(Ordering::Relaxed)
     }
 
     /// Marks the data as dirty (needs saving).
-    pub const fn mark_dirty(&mut self) {
-        self.dirty = true;
+    pub fn mark_dirty(&mut self) {
+        self.dirty.store(true, Ordering::Relaxed);
     }
 
     /// Serializes the level data and returns the file to write, if any.
@@ -612,12 +620,12 @@ impl LevelDataManager {
     /// `Send`, so the whole save future would stop being `Send`), and the
     /// serialized bytes are the only thing the I/O actually needs.
     pub fn prepare_save(&mut self) -> io::Result<Option<(PathBuf, String)>> {
-        if !self.dirty {
+        if !self.dirty.load(Ordering::Relaxed) {
             return Ok(None);
         }
 
         let Some(world_path) = self.path.clone() else {
-            self.dirty = false;
+            self.dirty.store(false, Ordering::Relaxed);
             return Ok(None);
         };
 
@@ -628,7 +636,7 @@ impl LevelDataManager {
 
         let content = toml::to_string_pretty(&self.data)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        self.dirty = false;
+        self.dirty.store(false, Ordering::Relaxed);
         Ok(Some((world_path, content)))
     }
 
@@ -694,13 +702,18 @@ impl LevelDataManager {
         Arc::clone(&self.game_time)
     }
 
-    /// Advances the domain primary and records the persistence change together.
-    pub(crate) fn advance_game_time(&mut self) {
+    /// Advances the domain primary game time once.
+    ///
+    /// Only the shared counter and the dirty flag move, so this takes `&self`
+    /// instead of the world's write lock on every tick. Persistence keeps reading
+    /// the counter (`prepare_save` copies it into `data.game_time`), which is why
+    /// the file is still marked dirty here.
+    pub(crate) fn advance_game_time(&self) {
         let Some(clock) = &self.primary_game_time else {
             panic!("only a domain primary can advance game time");
         };
         clock.advance();
-        self.dirty = true;
+        self.dirty.store(true, Ordering::Relaxed);
     }
 
     pub(crate) const fn owns_game_time(&self) -> bool {
@@ -714,8 +727,8 @@ impl LevelDataManager {
     }
 
     /// Returns this world's mutable clock manager and marks level data dirty.
-    pub(crate) const fn world_clocks_mut(&mut self) -> &mut WorldClockManager {
-        self.dirty = true;
+    pub(crate) fn world_clocks_mut(&mut self) -> &mut WorldClockManager {
+        self.dirty.store(true, Ordering::Relaxed);
         &mut self.data.world_clocks
     }
 
@@ -726,9 +739,9 @@ impl LevelDataManager {
     }
 
     /// Sets the clear weather time
-    pub const fn set_clear_weather_time(&mut self, time: i32) {
+    pub fn set_clear_weather_time(&mut self, time: i32) {
         self.data.weather.clear_weather_time = time;
-        self.dirty = true;
+        self.dirty.store(true, Ordering::Relaxed);
     }
 
     /// Gets the rain time
@@ -738,9 +751,9 @@ impl LevelDataManager {
     }
 
     /// Sets the rain time
-    pub const fn set_rain_time(&mut self, time: i32) {
+    pub fn set_rain_time(&mut self, time: i32) {
         self.data.weather.rain_time = time;
-        self.dirty = true;
+        self.dirty.store(true, Ordering::Relaxed);
     }
 
     /// Gets the thunder time
@@ -750,9 +763,9 @@ impl LevelDataManager {
     }
 
     /// Sets the thunder time
-    pub const fn set_thunder_time(&mut self, time: i32) {
+    pub fn set_thunder_time(&mut self, time: i32) {
         self.data.weather.thunder_time = time;
-        self.dirty = true;
+        self.dirty.store(true, Ordering::Relaxed);
     }
 
     /// Checks if it's raining
@@ -762,9 +775,9 @@ impl LevelDataManager {
     }
 
     /// Sets whether it's raining
-    pub const fn set_raining(&mut self, raining: bool) {
+    pub fn set_raining(&mut self, raining: bool) {
         self.data.weather.raining = raining;
-        self.dirty = true;
+        self.dirty.store(true, Ordering::Relaxed);
     }
 
     /// Checks if it's thundering
@@ -774,9 +787,9 @@ impl LevelDataManager {
     }
 
     /// Sets whether it's thundering
-    pub const fn set_thundering(&mut self, thundering: bool) {
+    pub fn set_thundering(&mut self, thundering: bool) {
         self.data.weather.thundering = thundering;
-        self.dirty = true;
+        self.dirty.store(true, Ordering::Relaxed);
     }
 }
 
@@ -1000,7 +1013,7 @@ mod tests {
         let mut manager = LevelDataManager {
             path: Some(path.clone()),
             data: live,
-            dirty: false,
+            dirty: AtomicBool::new(false),
             primary_game_time: None,
             game_time: Arc::new(GameTime::new(0)),
         };

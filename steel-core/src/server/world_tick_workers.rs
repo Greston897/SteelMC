@@ -126,8 +126,14 @@ impl WorldTickWorkers {
         }
 
         if active_indices.len() <= 1 {
+            // `tick_game` starts with the same idle-exit predicate, and it also
+            // has to check block events, the world border, block-entity tickers
+            // and the entity tracker. Handing the verdict over keeps that
+            // predicate to one evaluation per world per tick instead of two.
             for (index, worker) in self.workers.iter().enumerate() {
-                let timings = worker.world.tick_game(tick_count, runs_normally);
+                let idle = !active_indices.contains(&index);
+                let world = &worker.world;
+                let timings = world.tick_game_with_idle_hint(tick_count, runs_normally, Some(idle));
                 results[index] = Some(timings);
             }
         } else {

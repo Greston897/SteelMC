@@ -1,11 +1,25 @@
 use super::{
     Arc, ChunkGenerationTask, ChunkHolder, ChunkMap, ChunkPos, ChunkStatus, ChunkTicketLevel,
-    FullNeighborhoodCounts, FullNeighborhoodError, FullNeighborhoodIndex, FullPublication,
-    FxHashMap, GENERATION_THREAD_MULTIPLE, GenerationTaskPriority, Instant, LoadLevelChange,
-    Ordering, PackedChunkPos, PostProcessGenerationError, ReadinessReconcileResult,
-    RunningGenerationTaskPermit, TickableChunk, TickingChunkSnapshot, TickingReadiness,
-    TickingReadinessCandidate, instrument, is_block_ticking, is_entity_ticking, is_full,
+    Duration, FullNeighborhoodCounts, FullNeighborhoodError, FullNeighborhoodIndex,
+    FullPublication, FxHashMap, GENERATION_THREAD_MULTIPLE, GenerationTaskPriority, Instant,
+    LoadLevelChange, Ordering, PackedChunkPos, PostProcessGenerationError,
+    ReadinessReconcileResult, RunningGenerationTaskPermit, TickableChunk, TickingChunkSnapshot,
+    TickingReadiness, TickingReadinessCandidate, TickingReadinessChanger, instrument,
+    is_block_ticking, is_entity_ticking, is_full,
 };
+
+/// What one ticking-snapshot rebuild produced, and how its time split.
+///
+/// The split exists only so the profiler can attribute a rebuild to either walking the map
+/// or reconciling the scheduled-tick index. Nothing in the rebuild depends on it.
+pub(crate) struct TickingSnapshotRebuild {
+    /// Number of block-ticking chunks in the published slice.
+    pub(crate) chunk_count: usize,
+    /// Time spent walking the map into the new slice.
+    pub(crate) build: Duration,
+    /// Time spent reconciling the scheduled-tick index against that slice.
+    pub(crate) scheduler: Duration,
+}
 
 impl ChunkMap {
     /// Schedules a new generation task.
@@ -176,6 +190,11 @@ impl ChunkMap {
 
     /// Tears an active holder down and moves it to `unloading_chunks` for deferred unload.
     fn begin_chunk_unload(&self, pos: ChunkPos, chunk_holder: &Arc<ChunkHolder>) {
+        // A pending-readiness entry owns a save dependency (a strong `Arc` on the
+        // holder), and `process_unloads` only finalizes holders with a strong count
+        // of one. A holder that unloads while it was still waiting for a ticking
+        // band must drop that entry here or it can never leave `unloading_chunks`.
+        self.full_neighborhood.lock().clear_pending_readiness(pos);
         chunk_holder.begin_unloading();
         chunk_holder.cancel_generation_task();
         chunk_holder.clear_load_level();
@@ -208,35 +227,66 @@ impl ChunkMap {
             return Ok(false);
         }
 
-        let new_levels = changes
-            .iter()
-            .map(|change| (change.pos, change.new_level))
-            .collect::<FxHashMap<_, _>>();
-        let active_changes = changes
-            .iter()
-            .filter_map(|change| {
-                self.chunks
-                    .read_sync(&change.pos, |_, holder| Arc::clone(holder))
-                    .map(|holder| (change.pos, holder, change.new_level))
-            })
-            .collect::<Vec<_>>();
+        // One map lookup per changed position, and a holder is cloned only when
+        // the change actually needs work. A view-distance ramp is mostly level
+        // changes *inside* the Full band, which previously cloned every holder in
+        // the batch only to compare its ticking band.
+        let mut band_moves: Vec<(ChunkPos, TickingReadinessChanger)> = Vec::new();
+        for change in changes {
+            let removing = !change.new_level.is_some_and(is_full);
+            let new_level = change.new_level;
+            let Some(holder) = self
+                .chunks
+                .read_sync(&change.pos, |_, holder| Arc::clone(holder))
+            else {
+                continue;
+            };
+            // Only a change of ticking band can move a chunk's desired
+            // readiness. Neighborhood counts are unaffected by a pure level
+            // change, and `change_counts` marks every centre whose counts cross
+            // a readiness threshold, so flagging all changed positions made one
+            // ramp evaluate every level change instead of only real transitions.
+            let band_changed = Self::desired_ticking_readiness(holder.load_level())
+                != Self::desired_ticking_readiness(new_level);
+            if !removing && !band_changed {
+                continue;
+            }
+            band_moves.push((
+                change.pos,
+                TickingReadinessChanger {
+                    band_changed,
+                    removal: removing.then_some(holder),
+                    new_level,
+                },
+            ));
+        }
 
         let dirty = {
             let mut neighborhood = self.full_neighborhood.lock();
-            for (pos, holder, new_level) in &active_changes {
-                if !new_level.is_some_and(is_full) {
+            for (pos, changer) in &band_moves {
+                // A removal is a level change that leaves the Full band, which by
+                // construction is also a ticking-band change: every Full level
+                // ticks at least blocks.
+                if changer.band_changed {
+                    neighborhood.mark_dirty(*pos);
+                }
+                if let Some(holder) = &changer.removal {
                     neighborhood.remove_contributor_if_matches(*pos, holder)?;
                 }
-            }
-            for change in changes {
-                neighborhood.mark_dirty(change.pos);
             }
             neighborhood.dirty_counts_snapshot()
         };
 
-        let candidates = self.readiness_candidates(&dirty, Some(&new_levels));
+        // Only band-changing positions need their new level injected: for the
+        // others the holder's current level already yields the same band.
+        let overrides = band_moves
+            .iter()
+            .filter(|(_, changer)| changer.band_changed)
+            .map(|(pos, changer)| (*pos, changer.new_level))
+            .collect::<FxHashMap<_, _>>();
+        let candidates = self.readiness_candidates(&dirty, Some(&overrides));
         let snapshot_changed = self.apply_readiness_demotions(&candidates);
-        self.update_pending_readiness(&candidates);
+        self.settle_pending_readiness(&candidates);
         Ok(snapshot_changed)
     }
 
@@ -276,9 +326,14 @@ impl ChunkMap {
 
         let dirty = {
             let mut neighborhood = self.full_neighborhood.lock();
-            for &pos in changed_positions {
-                neighborhood.mark_dirty(pos);
-            }
+            // Readiness follows two things only: the position's own ticking band
+            // (`prepare_ticking_readiness_demotions` marks exactly the positions
+            // whose band changed, earlier in this same pass) and the neighborhood
+            // counts (`change_counts` marks every centre that crosses a readiness
+            // threshold, including a centre moved by its own contributor). So
+            // reconciling the contributors is enough; a blanket mark of every
+            // changed position only re-examined positions the same tick had already
+            // covered, which is what made a 2209-chunk ramp spend 66 ms here.
             for (pos, holder) in &contributor_updates {
                 neighborhood.reconcile_contributor(*pos, holder.as_ref())?;
             }
@@ -300,11 +355,36 @@ impl ChunkMap {
     /// This runs only after lifecycle/readiness changes, never as fixed per-tick
     /// bookkeeping. The published snapshot owns holders but never component guards,
     /// so callbacks cannot retain section or chunk-component locks.
-    pub(crate) fn rebuild_ticking_chunk_snapshot(&self) -> usize {
-        // MSPT имба: пре-резерв под снапшот — 0 realloc при массовом тп
-        let mut block = Vec::with_capacity(512);
-        let mut random_chunk_indices = Vec::with_capacity(512);
-        let mut entity_indices = Vec::with_capacity(512);
+    pub(crate) fn rebuild_ticking_chunk_snapshot(&self) -> TickingSnapshotRebuild {
+        // Size the buffers from the last published snapshot: the ticking sets are
+        // stable between membership changes, so an exact hint lets
+        // `into_boxed_slice` publish without a shrink-realloc. At a big view
+        // distance most chunks are loaded and many of them tick, so the old fixed
+        // 512-element start grew by repeated reallocation and copied the whole
+        // `TickableChunk` array (24 bytes each) several times per rebuild, while a
+        // blanket `chunks.len()` hint paid a shrink-realloc on every publish.
+        //
+        // Each hint is only a hint: the loop below can push fewer (or, on a
+        // membership change, more) entries, and the extra capacity is released
+        // when the vectors are converted into boxed slices. The very first
+        // rebuild has no previous snapshot and falls back to the loaded count.
+        let build_start = Instant::now();
+        let previous = self.ticking_chunks.load();
+        let (previous_block, previous_random, previous_entity) = (
+            previous.block.len(),
+            previous.random_chunk_indices.len(),
+            previous.entity_indices.len(),
+        );
+        drop(previous);
+        let (block_hint, random_hint, entity_hint) = if previous_block == 0 {
+            let expected = self.chunks.len();
+            (expected, expected, expected)
+        } else {
+            (previous_block, previous_random, previous_entity)
+        };
+        let mut block = Vec::with_capacity(block_hint);
+        let mut random_chunk_indices = Vec::with_capacity(random_hint);
+        let mut entity_indices = Vec::with_capacity(entity_hint);
 
         self.chunks.iter_sync(|pos, holder| {
             let Some(simulation_level) = holder.simulation_level() else {
@@ -314,17 +394,13 @@ impl ChunkMap {
             if !simulation_level.is_block_ticking() || !readiness.is_block_ticking() {
                 return true;
             }
-            let Some(full) = holder.try_full_chunk() else {
+            if holder.try_full_chunk().is_none() {
                 return true;
-            };
-            let randomly_ticking_sections =
-                Arc::clone(full.common().sections.random_tick_sections());
-
+            }
             let index = block.len();
             block.push(TickableChunk {
                 pos: *pos,
                 holder: Arc::clone(holder),
-                randomly_ticking_sections,
             });
             if simulation_level.is_entity_ticking() {
                 random_chunk_indices.push(index);
@@ -335,6 +411,8 @@ impl ChunkMap {
             true
         });
 
+        let build = build_start.elapsed();
+        let scheduler_start = Instant::now();
         if let Err(error) = self
             .world_gen_context
             .world()
@@ -344,6 +422,7 @@ impl ChunkMap {
                 "Full chunk scheduled-tick ownership invariant failed during ticking snapshot rebuild: {error:?}"
             );
         }
+        let scheduler = scheduler_start.elapsed();
 
         let ticking_chunk_count = block.len();
         self.ticking_chunks.store(Arc::new(TickingChunkSnapshot {
@@ -351,7 +430,11 @@ impl ChunkMap {
             random_chunk_indices: random_chunk_indices.into_boxed_slice(),
             entity_indices: entity_indices.into_boxed_slice(),
         }));
-        ticking_chunk_count
+        TickingSnapshotRebuild {
+            chunk_count: ticking_chunk_count,
+            build,
+            scheduler,
+        }
     }
 
     pub(super) fn ticking_snapshot_membership(
@@ -497,7 +580,9 @@ impl ChunkMap {
             candidate_count: candidates.len(),
             ..ReadinessReconcileResult::default()
         };
-        self.update_pending_readiness(&candidates);
+        // Pins the save dependency before any post-processing runs, so a holder
+        // that is about to be prepared for ticking cannot be evicted mid-way.
+        self.settle_pending_readiness(&candidates);
 
         let world = self.world_gen_context.world();
         for candidate in &candidates {
@@ -545,17 +630,28 @@ impl ChunkMap {
             );
         }
 
-        self.update_pending_readiness(&candidates);
+        self.settle_pending_readiness(&candidates);
         result
     }
 
-    pub(super) fn update_pending_readiness(&self, candidates: &[TickingReadinessCandidate]) {
+    /// Registers (or drops) the save-pinning pending-readiness entry per candidate.
+    ///
+    /// `FullNeighborhoodIndex` keeps a `save_dependency` on every chunk that is
+    /// still waiting for a ticking band, so this runs before and after the
+    /// transitions in an activation pass. Both calls share this helper, which does
+    /// no hash lookup in the common case: a candidate whose confirmed readiness
+    /// already reached its desired one and which has no pending entry falls
+    /// straight through.
+    pub(super) fn settle_pending_readiness(&self, candidates: &[TickingReadinessCandidate]) {
+        if candidates.is_empty() {
+            return;
+        }
         let mut neighborhood = self.full_neighborhood.lock();
         for candidate in candidates {
             let confirmed = candidate.holder.ticking_readiness_snapshot().readiness();
             if confirmed < candidate.desired {
                 neighborhood.ensure_pending_readiness(candidate.pos, &candidate.holder);
-            } else {
+            } else if neighborhood.has_pending_readiness(candidate.pos) {
                 neighborhood.clear_pending_readiness(candidate.pos);
             }
         }

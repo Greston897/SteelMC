@@ -1,14 +1,74 @@
 use std::mem;
+use std::time::{Duration, Instant};
 
 use super::*;
 use crate::chunk::{Chunk, gameplay_chunk_lookup_cache::LocalFullChunkHolderCache};
 use crate::physics::{StaticCollisionKind, static_collision_kind};
+use crate::server::mspt_profiler::{MsptCategory, MsptProfiler};
 
 mod neighbor_updater;
 
 pub(in crate::world) use neighbor_updater::{CollectingNeighborUpdater, ShapeUpdate};
 
 static LARGE_BLOCK_REGION_WARNING_EMITTED: AtomicBool = AtomicBool::new(false);
+
+/// While block writes are clock-hot, only every `SET_BLOCK_SAMPLE_STRIDE`-th write
+/// takes the four phase timings.
+///
+/// `Instant::now()` costs tens of nanoseconds, and a write splits into four phases,
+/// so timing every write in a blast measurably slows the tick it is measuring. One
+/// write in sixteen gives a mean that is accurate enough to choose the next target
+/// while costing a few percent of the clock reads.
+const SET_BLOCK_SAMPLE_STRIDE: u64 = 16;
+
+/// Phases of one finished block write, recorded only while the profiler runs.
+#[derive(Clone, Copy)]
+enum SetBlockPhase {
+    /// Marking the chunk for broadcast.
+    ChunkNotify,
+    /// The navigating-mob collision fixup of the changed position.
+    MobFixup,
+    Neighbors,
+    Shapes,
+}
+
+impl SetBlockPhase {
+    /// Every phase, in the order the write runs them.
+    const ALL: [Self; 4] = [
+        Self::ChunkNotify,
+        Self::MobFixup,
+        Self::Neighbors,
+        Self::Shapes,
+    ];
+
+    /// Index of this phase inside the world's per-phase accumulators.
+    const fn index(self) -> usize {
+        match self {
+            Self::ChunkNotify => 0,
+            Self::MobFixup => 1,
+            Self::Neighbors => 2,
+            Self::Shapes => 3,
+        }
+    }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::ChunkNotify => "world.set_block.chunk_notify",
+            Self::MobFixup => "world.set_block.mob_fixup",
+            Self::Neighbors => "world.set_block.neighbors",
+            Self::Shapes => "world.set_block.shapes",
+        }
+    }
+
+    const fn hint(self) -> &'static str {
+        match self {
+            Self::ChunkNotify => "Chunk broadcast marking of the changed position.",
+            Self::MobFixup => "Navigating-mob collision fixup of the changed position.",
+            Self::Neighbors => "Direct neighbor notification of the changed block.",
+            Self::Shapes => "Recursive shape propagation through the neighbor updater.",
+        }
+    }
+}
 
 /// Scoped switch that batches the navigating-mob fixup of block changes.
 ///
@@ -238,6 +298,10 @@ impl World {
             return false;
         }
 
+        // One relaxed load: resolving the profiler would clone an `Arc` per write.
+        let weight = self.set_block_sample_weight();
+        let write_start = weight.map(|_| Instant::now());
+
         let chunk_pos = Self::chunk_pos_for_block(pos);
         let Some(old_state) = self
             .chunk_map
@@ -249,7 +313,22 @@ impl World {
             return false;
         };
 
-        self.finish_block_set(pos, old_state, block_state, flags, update_limit);
+        self.finish_block_set(
+            pos,
+            old_state,
+            block_state,
+            flags,
+            update_limit,
+            weight.unwrap_or(1),
+        );
+
+        if let (Some(start), Some(weight)) = (write_start, weight) {
+            // Only atomics here; `flush_set_block_phases` publishes them once per tick.
+            self.block_set_profile_nanos
+                .fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            self.block_set_profile_writes
+                .fetch_add(weight, Ordering::Relaxed);
+        }
         true
     }
 
@@ -301,7 +380,7 @@ impl World {
 
         match result {
             FullChunkBlockSetResult::Changed(old_state) => {
-                self.finish_block_set(pos, old_state, new_state, flags, update_limit);
+                self.finish_block_set(pos, old_state, new_state, flags, update_limit, 0);
                 ConditionalBlockSetResult::Changed
             }
             FullChunkBlockSetResult::Unchanged => ConditionalBlockSetResult::Unchanged,
@@ -334,6 +413,111 @@ impl World {
         self.update_navigating_mobs_after_block_collision_changes(&changes);
     }
 
+    /// Applies the point-of-interest bookkeeping of one block write.
+    fn sync_point_of_interest(
+        &self,
+        pos: BlockPos,
+        old_state: BlockStateId,
+        new_state: BlockStateId,
+    ) {
+        self.poi_storage
+            .lock()
+            .on_block_state_change(pos, old_state, new_state);
+    }
+
+    /// Accumulates one phase of a block write without touching the profiler.
+    ///
+    /// `set_block` runs thousands of times inside a single blast, so a profiler
+    /// call per phase per write would cost more than the phases it measures. The
+    /// elapsed nanos are summed into a pair of relaxed atomics instead, and
+    /// [`Self::flush_set_block_phases`] reports them once per window.
+    fn record_set_block_span(&self, start: Option<Instant>, phase: SetBlockPhase, weight: u64) {
+        let Some(start) = start else {
+            return;
+        };
+        let nanos = start.elapsed().as_nanos() as u64;
+        let index = phase.index();
+        self.set_block_phase_nanos[index].fetch_add(nanos, Ordering::Relaxed);
+        self.set_block_phase_counts[index].fetch_add(weight, Ordering::Relaxed);
+    }
+
+    /// Whether block writes happened recently enough that timing each one costs real
+    /// tick time.
+    ///
+    /// The current tick is written by every write, so a tick with a burst marks itself
+    /// and the next tick sees a difference of one or less. An idle world never times
+    /// anything; a busy one times a small sample.
+    fn set_block_clock_hot(&self) -> bool {
+        self.game_time()
+            .wrapping_sub(self.set_block_activity.load(Ordering::Relaxed))
+            <= 1
+    }
+
+    /// Publishes the accumulated block-write phase costs and starts a new window.
+    ///
+    /// Called once per world tick, so the profiler sees one sample per window and
+    /// the average is the real mean cost of every recorded write.
+    pub(crate) fn flush_set_block_phases(&self, profiler: Option<&MsptProfiler>) {
+        let Some(prof) = profiler else {
+            return;
+        };
+        let write_nanos = self.block_set_profile_nanos.swap(0, Ordering::Relaxed);
+        let writes = self.block_set_profile_writes.swap(0, Ordering::Relaxed);
+        if writes > 0 {
+            prof.record_world_span(
+                MsptCategory::Chunk,
+                self.profiler_world_tag(),
+                "world.set_block.total",
+                Duration::from_nanos(write_nanos),
+                writes,
+                "steel-core/src/world/block_updates/mod.rs (set_block_with_limit)",
+                "Palette write, broadcast marking, mob fixup, neighbors, shapes and POI.",
+            );
+        }
+        for phase in SetBlockPhase::ALL {
+            let index = phase.index();
+            let nanos = self.set_block_phase_nanos[index].swap(0, Ordering::Relaxed);
+            let calls = self.set_block_phase_counts[index].swap(0, Ordering::Relaxed);
+            if calls == 0 {
+                continue;
+            }
+            prof.record_world_span(
+                MsptCategory::Chunk,
+                self.profiler_world_tag(),
+                phase.name(),
+                Duration::from_nanos(nanos),
+                calls,
+                "steel-core/src/world/block_updates/mod.rs (finish_block_set)",
+                phase.hint(),
+            );
+        }
+    }
+
+    /// Decides whether this write takes the phase timings, and what it represents.
+    ///
+    /// `Instant::now()` costs tens of nanoseconds and a write splits into four
+    /// phases, so timing every write measurably slows the tick it measures. While
+    /// writes are clock-hot only one in [`SET_BLOCK_SAMPLE_STRIDE`] is timed and it
+    /// counts for the whole stride; outside a burst every write is timed exactly.
+    /// Returns `None` when this write is not measured.
+    fn set_block_sample_weight(&self) -> Option<u64> {
+        if !self.is_profiling() {
+            return None;
+        }
+        self.set_block_activity
+            .store(self.game_time(), Ordering::Relaxed);
+        if !self.set_block_clock_hot() {
+            return Some(1);
+        }
+        let sample = self
+            .set_block_sample_counter
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        sample
+            .is_multiple_of(SET_BLOCK_SAMPLE_STRIDE)
+            .then_some(SET_BLOCK_SAMPLE_STRIDE)
+    }
+
     pub(super) fn finish_block_set(
         self: &Arc<Self>,
         pos: BlockPos,
@@ -341,17 +525,26 @@ impl World {
         block_state: BlockStateId,
         flags: UpdateFlags,
         update_limit: i32,
+        weight: u64,
     ) {
+        let profiling = weight > 0 && self.is_profiling();
         let new_state = self.get_block_state(pos);
         if new_state != block_state {
             return;
         }
+        let chunk_start = profiling.then(Instant::now);
 
         let chunk_pos = Self::chunk_pos_for_block(pos);
-        if flags.contains(UpdateFlags::UPDATE_CLIENTS)
-            && self.chunk_map.is_block_ticking_full_chunk_loaded(chunk_pos)
-        {
+        // One readiness lookup for both halves of the client-side notification.
+        let client_visible = flags.contains(UpdateFlags::UPDATE_CLIENTS)
+            && self.chunk_map.is_block_ticking_full_chunk_loaded(chunk_pos);
+        if client_visible {
             self.chunk_map.block_changed(pos);
+        }
+
+        self.record_set_block_span(chunk_start, SetBlockPhase::ChunkNotify, weight);
+        let fixup_start = profiling.then(Instant::now);
+        if client_visible {
             // Queue the fixup only when a blast is running *and* some mob is
             // actually pathing; with no navigating mobs the plain path is a
             // couple of atomics, cheaper than a queue push.
@@ -368,6 +561,8 @@ impl World {
             }
         }
 
+        self.record_set_block_span(fixup_start, SetBlockPhase::MobFixup, weight);
+        let neighbor_start = profiling.then(Instant::now);
         let block_behaviors = &*BLOCK_BEHAVIORS;
         if flags.contains(UpdateFlags::UPDATE_NEIGHBORS) {
             self.update_neighbors_at(pos, old_state.get_block());
@@ -381,6 +576,8 @@ impl World {
             }
         }
 
+        self.record_set_block_span(neighbor_start, SetBlockPhase::Neighbors, weight);
+        let shape_start = profiling.then(Instant::now);
         if !flags.contains(UpdateFlags::UPDATE_KNOWN_SHAPE) && update_limit > 0 {
             let neighbor_flags =
                 flags & !(UpdateFlags::UPDATE_NEIGHBORS | UpdateFlags::UPDATE_SUPPRESS_DROPS);
@@ -411,12 +608,13 @@ impl World {
             }
         }
 
-        if REGISTRY.poi_types.type_id_for_state(old_state)
-            != REGISTRY.poi_types.type_id_for_state(new_state)
+        self.record_set_block_span(shape_start, SetBlockPhase::Shapes, weight);
+        // `on_block_state_change` repeats the same state -> POI type comparison
+        // itself, so the cheap check below stands in for it and keeps the storage
+        // lock off the path of the thousands of writes in a blast or water wave.
+        if REGISTRY.poi_types.is_poi_state(old_state) || REGISTRY.poi_types.is_poi_state(new_state)
         {
-            self.poi_storage
-                .lock()
-                .on_block_state_change(pos, old_state, new_state);
+            self.sync_point_of_interest(pos, old_state, new_state);
         }
     }
 
@@ -475,7 +673,7 @@ impl World {
         let game_time = self.game_time();
         let pending = self
             .navigating_mobs
-            .collect_recompute_requests(pos, game_time);
+            .collect_recompute_requests_indexed(pos, game_time);
         for (entity, request) in pending {
             if let Some(pathfinder) = entity.as_pathfinder_mob() {
                 pathfinder.recompute_path(request);

@@ -204,7 +204,7 @@ pub(crate) fn insert_full_chunk(
     world
         .chunk_map
         .activate_block_entities(slice::from_ref(&holder));
-    world.chunk_map.rebuild_ticking_chunk_snapshot();
+    let _ = world.chunk_map.rebuild_ticking_chunk_snapshot();
     holder
 }
 
@@ -660,7 +660,9 @@ pub(crate) fn test_domain(domain: &'static str, names: &[&'static str]) -> TestD
 
 /// Advances through the same owner operation used before production worker dispatch.
 pub(crate) fn advance_test_game_time_to(world: &World, target: i64) {
-    let mut level_data = world.level_data.write();
+    // Mirrors the live path: the advance only moves the shared clock and the
+    // persistence flag, so it runs under the read lock.
+    let level_data = world.level_data.read();
     assert!(
         level_data.owns_game_time(),
         "single-world fixture must own its clock"

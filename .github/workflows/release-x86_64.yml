@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - arena/4abf3571-steelmc
+      - arena/9700f1c1-steelmc
   workflow_dispatch:
     inputs:
       release_tag:
@@ -81,6 +82,13 @@ jobs:
             steel-x86_64-unknown-linux-gnu.sha256
           retention-days: 90
 
+      - name: Publish full build log (commit comment)
+        if: always()
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 .ci/publish_full_logs.py 'release-x86_64' /tmp/build.log
       - name: Publish separate GitHub Release (x86_64-unknown-linux-gnu only)
         env:
           GH_TOKEN: ${{ github.token }}

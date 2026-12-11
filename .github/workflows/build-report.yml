@@ -60,6 +60,14 @@ jobs:
           tail -c 4000 /tmp/clippy.log
           tail -c 2000 /tmp/fmt.log
 
+      - name: Publish full job log (commit comment)
+        if: always()
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python3 .ci/publish_full_logs.py 'build-report' /tmp/check.log /tmp/test.log /tmp/clippy.log /tmp/fmt.log /tmp/typos.log
       - name: Report diagnostics as a commit comment
         if: always()
         continue-on-error: true

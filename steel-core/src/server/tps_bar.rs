@@ -66,18 +66,22 @@ fn mspt_color(mspt: f32) -> Color {
     }
 }
 
-/// Title of the boss bar: TPS plus recent / average / p95 MSPT.
+/// Title of the boss bar: TPS, the tick that just finished, and the trend views.
+///
+/// The leading MSPT number is the most recently completed tick, so the bar
+/// reflects the current load; the smoothed and p95 values follow in grey so a
+/// single spike is visible without dominating the reading.
 #[must_use]
 pub fn tps_bar_text(stats: TabListTickStats) -> TextComponent {
     TextComponent::plain("").add_children(vec![
         TextComponent::plain("TPS ").color(Color::Gray),
         TextComponent::plain(format!("{:.1}", stats.tps)).color(text_color_for(stats.tps)),
         TextComponent::plain("  MSPT ").color(Color::Gray),
-        TextComponent::plain(format!("{:.2}", stats.recent_mspt))
-            .color(mspt_color(stats.recent_mspt)),
+        TextComponent::plain(format!("{:.2}", stats.current_mspt))
+            .color(mspt_color(stats.current_mspt)),
         TextComponent::plain(format!(
-            " (5s {:.2}, p95 {:.2})",
-            stats.average_mspt, stats.p95_mspt
+            " (avg {:.2}, p95 {:.2})",
+            stats.recent_mspt, stats.p95_mspt
         ))
         .color(Color::DarkGray),
     ])
@@ -176,9 +180,16 @@ mod tests {
     use crate::server::TabListTickStats;
     use steel_protocol::packets::game::BossBarColor;
 
-    fn stats(tps: f32, recent_mspt: f32, average_mspt: f32, p95_mspt: f32) -> TabListTickStats {
+    fn stats(
+        tps: f32,
+        current_mspt: f32,
+        recent_mspt: f32,
+        average_mspt: f32,
+        p95_mspt: f32,
+    ) -> TabListTickStats {
         TabListTickStats {
             tps,
+            current_mspt,
             recent_mspt,
             average_mspt,
             p95_mspt,
@@ -207,10 +218,19 @@ mod tests {
 
     #[test]
     fn bar_text_reports_tps_and_all_mspt_views() {
-        let text = tps_bar_text(stats(19.98, 1.25, 1.5, 3.0)).to_plain(&DisplayResolutor);
+        let text = tps_bar_text(stats(19.98, 0.75, 1.25, 1.5, 3.0)).to_plain(&DisplayResolutor);
         assert!(text.contains("TPS 20.0"), "rounded tps: {text}");
-        assert!(text.contains("MSPT 1.25"), "recent mspt: {text}");
-        assert!(text.contains("5s 1.50"), "average mspt: {text}");
+        assert!(text.contains("MSPT 0.75"), "current tick mspt: {text}");
+        assert!(text.contains("avg 1.25"), "smoothed mspt: {text}");
         assert!(text.contains("p95 3.00"), "p95 mspt: {text}");
+    }
+
+    #[test]
+    fn bar_text_leading_mspt_follows_the_current_tick() {
+        // A spike in the tick that just finished must show up immediately, while
+        // the smoothed value only moves part of the way.
+        let text = tps_bar_text(stats(20.0, 12.0, 1.0, 1.0, 2.0)).to_plain(&DisplayResolutor);
+        assert!(text.contains("MSPT 12.00"), "current spike shown: {text}");
+        assert!(text.contains("avg 1.00"), "smoothed value separate: {text}");
     }
 }

@@ -70,6 +70,14 @@ jobs:
             --coverage /tmp/coverage.json --sha "$GITHUB_SHA" \
             --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --publish
           cat /tmp/coverage-evidence.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish full job log (commit comment)
+        if: always()
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python3 .ci/publish_full_logs.py 'headless-coverage' /tmp/*.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:

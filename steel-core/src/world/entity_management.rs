@@ -26,8 +26,47 @@ const fn is_hurting_projectile(entity_type: EntityTypeRef) -> bool {
     entity_type.is_abstract_hurting_projectile
 }
 
-pub(super) struct NavigatingMobTracker {
+/// Packs a chunk section into one integer key.
+///
+/// Section coordinates fit in 21 signed bits in every dimension, so three fields
+/// share an `i64` and a hash lookup of the section stays a single multiply.
+fn pack_section_key(x: i32, y: i32, z: i32) -> i64 {
+    (i64::from(x & 0x1F_FFFF) << 42) | (i64::from(z & 0x1F_FFFF) << 21) | i64::from(y & 0x1F_FFFF)
+}
+
+fn section_key_of(position: DVec3) -> i64 {
+    pack_section_key(
+        position.x.floor() as i32 >> 4,
+        position.y.floor() as i32 >> 4,
+        position.z.floor() as i32 >> 4,
+    )
+}
+
+/// Takes one mob out of a section bucket, dropping the bucket once it is empty so
+/// the 27-key lookup only walks buckets that still hold a mob.
+fn remove_from_bucket(sections: &mut FxHashMap<i64, SmallVec<[i32; 4]>>, section: i64, id: i32) {
+    if let Some(bucket) = sections.get_mut(&section) {
+        bucket.retain(|listed| *listed != id);
+        if bucket.is_empty() {
+            sections.remove(&section);
+        }
+    }
+}
+
+pub(crate) struct NavigatingMobTracker {
     mobs: SyncMutex<FxHashMap<i32, (WeakEntity, Arc<AtomicBool>)>>,
+    /// Navigating mob ids grouped by the chunk section they stand in.
+    ///
+    /// Vanilla `Mob.shouldRecomputePath` only accepts a position within one
+    /// section of the mob, so a write only has to visit the mobs of the 27
+    /// sections around it. Before this index every single block write upgraded
+    /// and locked *every* navigating mob in the world, which is where the
+    /// multi-millisecond `world.set_block.mob_fixup` samples came from. The batch
+    /// path used by a blast still visits every mob once and stays cheaper that way.
+    sections: SyncMutex<FxHashMap<i64, SmallVec<[i32; 4]>>>,
+    /// Section each tracked mob currently stands in, so relocating it is a lookup
+    /// of its previous bucket rather than a scan of every bucket in the world.
+    section_of: SyncMutex<FxHashMap<i32, i64>>,
     count: AtomicUsize,
 }
 
@@ -36,8 +75,28 @@ impl NavigatingMobTracker {
         // RAM имба: резерв 32 моба — без realloc на ферме/рейде
         Self {
             mobs: SyncMutex::new(FxHashMap::with_capacity_and_hasher(32, FxBuildHasher)),
+            sections: SyncMutex::new(FxHashMap::with_capacity_and_hasher(32, FxBuildHasher)),
+            section_of: SyncMutex::new(FxHashMap::with_capacity_and_hasher(32, FxBuildHasher)),
             count: AtomicUsize::new(0),
         }
+    }
+
+    /// The 27 section keys a path check around `pos` can touch.
+    fn sections_near(pos: BlockPos) -> [i64; 27] {
+        let mut keys = [0i64; 27];
+        let mut index = 0;
+        let section_x = pos.x().div_euclid(16);
+        let section_y = pos.y().div_euclid(16);
+        let section_z = pos.z().div_euclid(16);
+        for x in (section_x - 1)..=(section_x + 1) {
+            for y in (section_y - 1)..=(section_y + 1) {
+                for z in (section_z - 1)..=(section_z + 1) {
+                    keys[index] = pack_section_key(x, y, z);
+                    index += 1;
+                }
+            }
+        }
+        keys
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -50,6 +109,46 @@ impl NavigatingMobTracker {
             let mut mobs = self.mobs.lock();
             mobs.insert(entity.id(), (Arc::downgrade(entity), flag));
             self.count.store(mobs.len(), Ordering::Release);
+            drop(mobs);
+            self.index_entity(entity.id(), section_key_of(entity.position()));
+        }
+    }
+
+    /// Puts one mob into the bucket of `section`, taking it out of whichever
+    /// bucket already lists it.
+    fn index_entity(&self, entity_id: i32, section: i64) {
+        let mut section_of = self.section_of.lock();
+        if let Some(previous) = section_of.insert(entity_id, section)
+            && previous != section
+        {
+            let mut sections = self.sections.lock();
+            remove_from_bucket(&mut sections, previous, entity_id);
+        }
+        let mut sections = self.sections.lock();
+        let bucket = sections.entry(section).or_default();
+        if !bucket.contains(&entity_id) {
+            bucket.push(entity_id);
+        }
+    }
+
+    /// Moves a mob to the section bucket of its new position.
+    ///
+    /// Called from the mob's own move commit, so a bucket never lists a mob that
+    /// is not also in `mobs`; a stale bucket only costs one `mobs` lookup later.
+    pub(crate) fn update_section(&self, entity_id: i32, position: DVec3) {
+        if self.count.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let key = section_key_of(position);
+        let previous = self.section_of.lock().insert(entity_id, key);
+        // `None` means the mob is tracked after this call; `track` indexes it from
+        // its own position, so there is no old bucket to leave.
+        if let Some(previous) = previous
+            && previous != key
+        {
+            let mut sections = self.sections.lock();
+            remove_from_bucket(&mut sections, previous, entity_id);
+            sections.entry(key).or_default().push(entity_id);
         }
     }
 
@@ -61,6 +160,26 @@ impl NavigatingMobTracker {
         if mobs.remove(&entity_id).is_some() {
             self.count.store(mobs.len(), Ordering::Release);
         }
+        drop(mobs);
+        let Some(section) = self.section_of.lock().remove(&entity_id) else {
+            return;
+        };
+        let mut sections = self.sections.lock();
+        remove_from_bucket(&mut sections, section, entity_id);
+    }
+
+    #[cfg(test)]
+    pub(super) fn section_buckets(&self) -> (usize, usize) {
+        let sections = self.sections.lock();
+        (
+            sections.len(),
+            sections.values().map(SmallVec::len).sum::<usize>(),
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn indexed_section_count(&self) -> usize {
+        self.section_of.lock().len()
     }
 
     #[cfg(test)]
@@ -68,14 +187,77 @@ impl NavigatingMobTracker {
         self.mobs.lock().keys().copied().collect()
     }
 
+    /// Collects the recompute requests one changed block causes among the mobs
+    /// indexed near it, so the cost no longer follows the mob count of the world.
+    ///
+    /// The candidate set is a superset of what `should_recompute_path` can accept:
+    /// that check never reaches past the sections around the mob, and every mob
+    /// standing in one of the 27 sections around `pos` is visited.
+    pub(super) fn collect_recompute_requests_indexed(
+        &self,
+        pos: BlockPos,
+        game_time: i64,
+    ) -> SmallVec<[(SharedEntity, NavigationRecomputeRequest); 4]> {
+        let mut requests = SmallVec::new();
+        if self.is_empty() {
+            return requests;
+        }
+
+        let mut candidates: SmallVec<[i32; 8]> = SmallVec::new();
+        {
+            let sections = self.sections.lock();
+            for key in Self::sections_near(pos) {
+                if let Some(bucket) = sections.get(&key) {
+                    candidates.extend(bucket.iter().copied());
+                }
+            }
+        }
+        if candidates.is_empty() {
+            return requests;
+        }
+
+        let mobs = self.mobs.lock();
+        for entity_id in candidates {
+            let Some((weak, recompute_eligible)) = mobs.get(&entity_id) else {
+                continue;
+            };
+            if !recompute_eligible.load(Ordering::Acquire) {
+                continue;
+            }
+            let Some(entity) = weak.upgrade() else {
+                continue;
+            };
+            if entity.is_removed() {
+                continue;
+            }
+            let Some(pathfinder) = entity.as_pathfinder_mob() else {
+                continue;
+            };
+            let request = {
+                let mut navigation = pathfinder.mob_base().navigation().lock();
+                if !navigation.is_done()
+                    && navigation.should_recompute_path(pos, pathfinder.position())
+                {
+                    navigation.request_recompute_path(game_time, pathfinder.can_update_path())
+                } else {
+                    None
+                }
+            };
+            if let Some(request) = request {
+                requests.push((entity, request));
+            }
+        }
+        requests
+    }
+
     /// Collects recompute requests for a whole batch of changed blocks in one
     /// pass over the navigating mobs.
     ///
-    /// The per-position variant locks the mob map and upgrades every navigating
-    /// mob for each changed block, so a radius-four explosion (thousands of
-    /// blocks) walks the same small map thousands of times. A blast invalidates
-    /// the path of a mob as soon as *one* of its blocks is on the path, which is
-    /// exactly what one pass with all changed positions computes.
+    /// The per-position variant has to visit every mob near each changed block,
+    /// so a radius-four explosion (thousands of blocks) walks those buckets
+    /// thousands of times. A blast invalidates the path of a mob as soon as *one*
+    /// of its blocks is on the path, which is exactly what one pass with all
+    /// changed positions computes, so blasts use this variant instead.
     pub(super) fn collect_recompute_requests_for_blocks(
         &self,
         blocks: &[BlockPos],
@@ -110,50 +292,6 @@ impl NavigatingMobTracker {
                     .iter()
                     .copied()
                     .any(|pos| navigation.should_recompute_path(pos, pathfinder.position()))
-                {
-                    navigation.request_recompute_path(game_time, pathfinder.can_update_path())
-                } else {
-                    None
-                }
-            };
-            if let Some(request) = request {
-                requests.push((entity, request));
-            }
-            true
-        });
-        self.count.store(mobs.len(), Ordering::Release);
-        requests
-    }
-
-    pub(super) fn collect_recompute_requests(
-        &self,
-        pos: BlockPos,
-        game_time: i64,
-    ) -> SmallVec<[(SharedEntity, NavigationRecomputeRequest); 4]> {
-        let mut mobs = self.mobs.lock();
-        let mut requests = SmallVec::new();
-        mobs.retain(|_, (weak, recompute_eligible)| {
-            if weak.strong_count() == 0 {
-                return false;
-            }
-            // Fast lock-free skip for idle or delayed mobs without upgrading the
-            // Weak pointer or acquiring their per-mob `PathNavigation` mutex.
-            if !recompute_eligible.load(Ordering::Acquire) {
-                return true;
-            }
-            let Some(entity) = weak.upgrade() else {
-                return false;
-            };
-            if entity.is_removed() {
-                return false;
-            }
-            let Some(pathfinder) = entity.as_pathfinder_mob() else {
-                return false;
-            };
-            let request = {
-                let mut navigation = pathfinder.mob_base().navigation().lock();
-                if !navigation.is_done()
-                    && navigation.should_recompute_path(pos, pathfinder.position())
                 {
                     navigation.request_recompute_path(game_time, pathfinder.can_update_path())
                 } else {

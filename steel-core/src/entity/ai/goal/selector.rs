@@ -133,6 +133,27 @@ pub trait Goal: Send {
         false
     }
 
+    /// Whether `can_use` may be sampled at
+    /// [`PerformanceConfig::goal_recheck_interval_ticks`] instead of every tick.
+    ///
+    /// Only goals whose `can_use` runs an entity/targeting search should opt in.
+    /// Goals that guard a state machine step (float, panic, look) must not, because
+    /// skipping their check would change what the mob does rather than how quickly
+    /// it notices something. The interval defaults to `1`, so enabling the setting
+    /// is the only way this has any effect.
+    fn samples_can_use(&self) -> bool {
+        false
+    }
+
+    /// Distance beyond which this goal provably cannot start, in blocks.
+    ///
+    /// The selector exposes this so entity queries can drop candidates before any
+    /// goal code runs. Returning `None` (the default) means the goal makes no such
+    /// claim and the candidate is kept.
+    fn start_reach(&self) -> Option<f64> {
+        None
+    }
+
     fn tick(&mut self, _mob: &dyn PathfinderMob, _entity: &SharedEntity) {}
 }
 
@@ -140,6 +161,15 @@ struct WrappedGoal {
     priority: i32,
     goal: Box<dyn Goal>,
     running: bool,
+    /// Ticks to skip between `can_use` checks; `1` means check every tick.
+    ///
+    /// Leaf exposes the same knob as `perf.entity-goal.start-tick-chance`. Only
+    /// `can_use` is sampled: `can_continue_to_use` and `tick` still run every tick
+    /// for a goal that is already running, so a mob never stops noticing something
+    /// it is committed to.
+    recheck_interval: u16,
+    /// Counts down between checks; when it reaches zero `can_use` runs and it resets.
+    recheck_countdown: u16,
 }
 
 impl WrappedGoal {
@@ -148,6 +178,8 @@ impl WrappedGoal {
             priority,
             goal,
             running: false,
+            recheck_interval: 1,
+            recheck_countdown: 0,
         }
     }
 
@@ -164,6 +196,13 @@ impl WrappedGoal {
     }
 
     fn can_use(&mut self, mob: &dyn PathfinderMob) -> bool {
+        if self.recheck_interval > 1 {
+            if self.recheck_countdown > 0 {
+                self.recheck_countdown -= 1;
+                return false;
+            }
+            self.recheck_countdown = self.recheck_interval - 1;
+        }
         self.goal.can_use(mob)
     }
 
@@ -193,6 +232,10 @@ impl WrappedGoal {
 
     fn requires_update_every_tick(&self) -> bool {
         self.goal.requires_update_every_tick()
+    }
+
+    fn start_reach(&self) -> Option<f64> {
+        self.goal.start_reach()
     }
 
     fn is_panic_goal(&self) -> bool {
@@ -238,6 +281,11 @@ pub struct GoalSelector {
     /// One entry per [`GoalControl`], in `GoalControl::ALL` order, filled during
     /// [`Self::tick`] and cleared at its end.
     control_holders: [Option<ControlHolder>; GoalControl::ALL.len()],
+    /// Interval last applied from the world configuration, or `None` before the
+    /// first tick resolved it. Goals are added by dozens of mob constructors that
+    /// have no world at hand, so the interval is picked up once, on the first tick,
+    /// and then only when the configured value changes.
+    applied_recheck_interval: Option<u16>,
 }
 
 impl GoalSelector {
@@ -247,7 +295,25 @@ impl GoalSelector {
             available_goals: Vec::new(),
             disabled_controls: GoalControls::EMPTY,
             control_holders: [None; GoalControl::ALL.len()],
+            applied_recheck_interval: None,
         }
+    }
+
+    /// Applies the world's goal recheck interval if it differs from the last applied
+    /// value. Called from `tick`, so no mob constructor needs a world reference.
+    fn sync_recheck_interval(&mut self, mob: &dyn PathfinderMob) {
+        let Some(world) = mob.level() else {
+            return;
+        };
+        let interval = world
+            .performance_config()
+            .goal_recheck_interval_ticks
+            .max(1);
+        if self.applied_recheck_interval == Some(interval) {
+            return;
+        }
+        self.applied_recheck_interval = Some(interval);
+        self.apply_recheck_interval(interval);
     }
 
     pub fn add_goal<G>(&mut self, priority: i32, goal: G)
@@ -256,6 +322,38 @@ impl GoalSelector {
     {
         self.available_goals
             .push(WrappedGoal::new(priority, Box::new(goal)));
+    }
+
+    /// Largest `start_reach` claimed by any installed goal, or `0.0` when no goal
+    /// makes a claim.
+    ///
+    /// Published to [`MobBase`] when goals are installed so spatial queries can
+    /// reject distant candidates without taking the selector lock.
+    ///
+    /// [`MobBase`]: crate::entity::mob::MobBase
+    #[must_use]
+    pub fn max_start_reach(&self) -> f64 {
+        self.available_goals
+            .iter()
+            .filter_map(WrappedGoal::start_reach)
+            .fold(0.0_f64, f64::max)
+    }
+
+    /// Applies [`PerformanceConfig::goal_recheck_interval_ticks`] to the goals that
+    /// opted into `samples_can_use`.
+    ///
+    /// Called when the selector is created with the server configuration available,
+    /// so the per-goal countdowns stay independent and the selection order is
+    /// unchanged.
+    pub fn apply_recheck_interval(&mut self, interval: u16) {
+        for wrapped in &mut self.available_goals {
+            wrapped.recheck_interval = if wrapped.goal.samples_can_use() {
+                interval.max(1)
+            } else {
+                1
+            };
+            wrapped.recheck_countdown = 0;
+        }
     }
 
     /// Stops and removes matching goals. `mob` supplies the stop-hook context.
@@ -274,6 +372,7 @@ impl GoalSelector {
     }
 
     pub fn tick(&mut self, mob: &dyn PathfinderMob, entity: &SharedEntity) {
+        self.sync_recheck_interval(mob);
         // Stopping a goal and recording which control it holds are both driven by
         // that goal's own running state, so one pass answers both. Splitting them
         // meant the whole goal list was walked twice per tick with the same virtual
@@ -574,6 +673,7 @@ mod tests {
         tick_count: Option<&'static AtomicUsize>,
         can_use_once: bool,
         panic_goal: bool,
+        sample_can_use: bool,
     }
 
     impl StaticGoal {
@@ -587,11 +687,17 @@ mod tests {
                 tick_count: None,
                 can_use_once: false,
                 panic_goal: false,
+                sample_can_use: false,
             }
         }
 
         const fn non_interruptable(mut self) -> Self {
             self.interruptable = false;
+            self
+        }
+
+        const fn samples_can_use(mut self) -> Self {
+            self.sample_can_use = true;
             self
         }
 
@@ -653,11 +759,54 @@ mod tests {
             self.requires_update_every_tick
         }
 
+        fn samples_can_use(&self) -> bool {
+            self.sample_can_use
+        }
+
         fn tick(&mut self, _mob: &dyn PathfinderMob, _entity: &SharedEntity) {
             if let Some(tick_count) = self.tick_count {
                 tick_count.fetch_add(1, Ordering::Relaxed);
             }
         }
+    }
+
+    #[test]
+    fn recheck_interval_samples_only_the_expensive_check() {
+        let mob = Arc::new(TestPathfinderMob::new());
+
+        // interval 1 (the default) must call through every single tick.
+        let mut every_tick = WrappedGoal::new(4, Box::new(StaticGoal::new(GoalControls::MOVE)));
+        for _ in 0..5 {
+            assert!(every_tick.can_use(mob.as_ref()));
+        }
+
+        // interval 3 must call through on the first tick and then every third tick.
+        let mut sampled = WrappedGoal::new(
+            4,
+            Box::new(StaticGoal::new(GoalControls::MOVE).samples_can_use()),
+        );
+        sampled.recheck_interval = 3;
+        let called: Vec<bool> = (0..7).map(|_| sampled.can_use(mob.as_ref())).collect();
+        assert_eq!(
+            called,
+            vec![true, false, false, true, false, false, true],
+            "one check per interval, starting immediately"
+        );
+
+        // A goal that does not opt in keeps its interval at 1 even when the
+        // configured value is higher.
+        let mut selector = GoalSelector::new();
+        selector.add_goal(1, StaticGoal::new(GoalControls::MOVE));
+        selector.apply_recheck_interval(4);
+        assert_eq!(selector.available_goals[0].recheck_interval, 1);
+
+        let mut opted_in = GoalSelector::new();
+        opted_in.add_goal(1, StaticGoal::new(GoalControls::MOVE).samples_can_use());
+        opted_in.apply_recheck_interval(4);
+        assert_eq!(opted_in.available_goals[0].recheck_interval, 4);
+        // A zero interval is treated as vanilla.
+        opted_in.apply_recheck_interval(0);
+        assert_eq!(opted_in.available_goals[0].recheck_interval, 1);
     }
 
     static RUNNING_TICK_COUNT: AtomicUsize = AtomicUsize::new(0);

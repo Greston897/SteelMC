@@ -186,6 +186,13 @@ impl Player {
     }
 
     /// Updates the player's pose in entity data based on current state.
+    ///
+    /// The fit query must run every tick even when the desired *and* current pose
+    /// are `Standing`: walking under a low ceiling or into a one-block gap keeps
+    /// `getDesiredPose` at `Standing` while `Standing` stops fitting, which is
+    /// exactly how vanilla picks `Swimming` and lets a player squeeze through.
+    /// Skipping the query for standing players broke bamboo placement in tight
+    /// spaces and coral interaction in the flint suite, so it stays unconditional.
     pub fn update_pose(&self) {
         let desired_pose = self.get_desired_pose();
         let is_spectator = self.game_mode() == GameType::Spectator;

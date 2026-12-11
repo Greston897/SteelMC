@@ -21,6 +21,19 @@ pub struct AvoidEntityGoal {
 }
 
 impl AvoidEntityGoal {
+    /// Horizontal half-width to query for avoid candidates.
+    ///
+    /// Starts from `max_dist` and only shrinks when both the mob and a possible
+    /// target agree they cannot react beyond that distance. A published reach of
+    /// `0.0` means "no goal makes a claim", which keeps the original box.
+    fn shared_candidate_reach(mob: &dyn PathfinderMob, max_dist: f64) -> f64 {
+        let mob_reach = mob.mob_base().goal_start_reach();
+        if mob_reach <= 0.0 {
+            return max_dist;
+        }
+        mob_reach.clamp(0.0, max_dist)
+    }
+
     #[must_use]
     pub(crate) fn new(max_dist: f32, walk_speed_modifier: f64, sprint_speed_modifier: f64) -> Self {
         Self::with_selector(
@@ -75,14 +88,32 @@ impl Goal for AvoidEntityGoal {
         GoalControls::MOVE
     }
 
+    /// Runs a nearby-entity query plus targeting tests on every call, so this is the
+    /// goal the recheck interval exists for.
+    fn samples_can_use(&self) -> bool {
+        true
+    }
+
+    /// `can_use` only looks at entities inside `bounding_box.inflate(max_dist, 3, max_dist)`,
+    /// so nothing farther than `max_dist` horizontally can start this goal.
+    fn start_reach(&self) -> Option<f64> {
+        Some(f64::from(self.max_dist))
+    }
+
     fn can_use(&mut self, mob: &dyn PathfinderMob) -> bool {
         let Some(world) = mob.level() else {
             return false;
         };
 
-        let search_box =
-            mob.bounding_box()
-                .inflate_xyz(f64::from(self.max_dist), 3.0, f64::from(self.max_dist));
+        // The goals of the two entities involved publish how far they can react.
+        // When that is smaller than our own `max_dist`, shrink the query by the
+        // difference: an entity outside both reaches cannot start this goal for us
+        // *or* start anything for itself, so it is not a candidate. This only ever
+        // removes candidates that `TargetingConditions::test` would reject anyway,
+        // and only when both reaches are known and smaller than the box.
+        let max_dist = f64::from(self.max_dist);
+        let reach_xz = Self::shared_candidate_reach(mob, max_dist);
+        let search_box = mob.bounding_box().inflate_xyz(reach_xz, 3.0, reach_xz);
         let to_avoid = {
             let _span = phase_span(MobTickPhase::AiAvoidSearch);
             world.nearest_entity_in_aabb_matching_type(

@@ -21,8 +21,9 @@ use steel_registry::{REGISTRY, RegistryExt as _, TaggedRegistryExt as _, vanilla
 use steel_utils::{BlockPos, BlockStateId};
 
 // Vanilla caches these wall checks in a 200-entry thread-local LRU. Steel calls
-// through directly: the lookup is a block-state tag test on data that is already
-// cached per chunk, so the extra index has not been worth the invalidation cost.
+// through directly: the lookup is a cached per-state collision kind plus a tag
+// test on data that is already cached per chunk, so the extra index has not been
+// worth the invalidation cost.
 
 /// Checks if fluid can pass through a wall between two positions.
 #[inline]
@@ -71,8 +72,15 @@ pub fn can_pass_through_wall(
 /// `blocksMotion()` = `block != Cobweb && block != BambooSapling && isSolid()`.
 #[must_use]
 pub fn can_hold_any_fluid_state(state: BlockStateId) -> bool {
+    // The fluid spread asks this for every neighbour it considers, so answer the
+    // two dominant cases from the cached per-state collision kind first: air and
+    // water hold fluid, and a static full cube (stone, dirt, ore) never does.
+    // Both would otherwise walk into the block behavior and shape lookups below.
     if state.is_air() {
         return true;
+    }
+    if static_collision_kind(state) == StaticCollisionKind::FullCube {
+        return false;
     }
 
     // Vanilla: block instanceof LiquidBlockContainer → true

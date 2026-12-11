@@ -92,7 +92,10 @@ impl WorldMap {
             let Some(primary) = self.worlds.get(key) else {
                 panic!("validated domain primary is missing: {key}");
             };
-            primary.level_data.write().advance_game_time();
+            // Only an atomic counter and a dirty flag move, so this must not take
+            // the write lock: it runs for every domain on every tick, and that lock
+            // is also taken by weather, borders and clock updates in the same tick.
+            primary.level_data.read().advance_game_time();
         }
     }
 
