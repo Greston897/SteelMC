@@ -1,14 +1,11 @@
 use crate::entity::DEFAULT_MAX_AIR_SUPPLY;
-use crate::permission::PermissionSet;
+use crate::permission::{PermissionGroupsConfig, PermissionSet};
 use crate::player::KnownPlayer;
 use crate::player::advancement::progress::AdvancementProgress;
 use crate::player::player_data::PersistentStat;
 use crate::player::player_data_storage::file_storage::FilePlayerDataStorage;
 use crate::player::player_data_storage::known_players::{
     KnownPlayersFile, decode_known_players_file, encode_known_players_file,
-};
-use crate::player::player_data_storage::permissions::{
-    PlayerPermissionsFile, serialize_player_permissions_file,
 };
 use crate::player::player_data_storage::stats::PlayerStatsFile;
 use crate::player::player_data_storage::*;
@@ -159,7 +156,7 @@ async fn atomic_path_replacement_retains_the_last_committed_generation() {
 }
 
 #[tokio::test]
-async fn interrupted_permission_publication_recovers_before_the_next_update() {
+async fn interrupted_permissions_publication_recovers_before_the_next_update() {
     let root = temp_storage_root("permission-recovery");
     let storage = FilePlayerDataStorage::new(root.clone())
         .await
@@ -174,12 +171,14 @@ async fn interrupted_permission_publication_recovers_before_the_next_update() {
             PermissionSubjectState::new(vec![group.to_owned()], PermissionSet::new()),
         );
     }
+    let groups = PermissionGroupsConfig::default();
+    let names = BTreeMap::new();
     storage
-        .save_permission_subjects(&subjects)
+        .save_permissions_file(&groups, &subjects, &names)
         .await
-        .expect("permission subjects should persist");
+        .expect("permissions.json should persist");
 
-    let path = storage.player_permissions_file();
+    let path = storage.permissions_file();
     let backup = FilePlayerDataStorage::atomic_backup_path(&path);
     let temporary = FilePlayerDataStorage::atomic_temp_path(&path);
     fs::rename(&path, &backup)
@@ -189,22 +188,18 @@ async fn interrupted_permission_publication_recovers_before_the_next_update() {
         .await
         .expect("uncommitted replacement should be staged");
 
-    let mut recovered = storage
-        .load_permission_subjects()
-        .await
-        .expect("last committed permissions should recover");
+    let (recovered_groups, mut recovered) = match storage.load_permissions_file().await {
+        Ok(Some(loaded)) => loaded,
+        Ok(None) => panic!("the last committed permissions.json should recover"),
+        Err(error) => panic!("recovery should succeed: {error}"),
+    };
+    assert_eq!(recovered_groups, groups);
     assert_eq!(recovered.len(), 2);
     assert_eq!(
         recovered
             .get(Uuid::from_u128(10))
             .map(PermissionSubjectState::groups),
         Some(["builder".to_owned()].as_slice())
-    );
-    assert_eq!(
-        recovered
-            .get(Uuid::from_u128(20))
-            .map(PermissionSubjectState::groups),
-        Some(["moderator".to_owned()].as_slice())
     );
     assert!(!temporary.exists());
 
@@ -213,13 +208,14 @@ async fn interrupted_permission_publication_recovers_before_the_next_update() {
         PermissionSubjectState::new(vec!["operator".to_owned()], PermissionSet::new()),
     );
     storage
-        .save_permission_subjects(&recovered)
+        .save_permissions_file(&groups, &recovered, &names)
         .await
         .expect("an update after recovery should preserve existing subjects");
-    let updated = storage
-        .load_permission_subjects()
-        .await
-        .expect("updated permissions should load");
+    let (_, updated) = match storage.load_permissions_file().await {
+        Ok(Some(loaded)) => loaded,
+        Ok(None) => panic!("updated permissions.json should load"),
+        Err(error) => panic!("updated permissions should load: {error}"),
+    };
     assert_eq!(updated.len(), 3);
 
     fs::remove_dir_all(root)
@@ -228,7 +224,7 @@ async fn interrupted_permission_publication_recovers_before_the_next_update() {
 }
 
 #[tokio::test]
-async fn corrupt_live_permission_file_does_not_fall_back_to_its_backup() {
+async fn corrupt_live_permissions_file_does_not_fall_back_to_its_backup() {
     let root = temp_storage_root("corrupt-live-permissions");
     let storage = FilePlayerDataStorage::new(root.clone())
         .await
@@ -239,28 +235,28 @@ async fn corrupt_live_permission_file_does_not_fall_back_to_its_backup() {
         PermissionSubjectState::new(vec!["op".to_owned()], PermissionSet::new()),
     );
     storage
-        .save_permission_subjects(&subjects)
+        .save_permissions_file(&PermissionGroupsConfig::default(), &subjects, &BTreeMap::new())
         .await
-        .expect("permission subject should persist");
-    let path = storage.player_permissions_file();
+        .expect("permissions.json should persist");
+    let path = storage.permissions_file();
     let backup = FilePlayerDataStorage::atomic_backup_path(&path);
     fs::copy(&path, &backup)
         .await
         .expect("valid backup should be staged");
-    fs::write(&path, b"not valid permission TOML")
+    fs::write(&path, b"not valid permissions JSON")
         .await
-        .expect("live permission file should be corrupted for the test");
+        .expect("live permissions file should be corrupted for the test");
 
     let error = storage
-        .load_permission_subjects()
+        .load_permissions_file()
         .await
-        .expect_err("a corrupt live permission file must remain startup-fatal");
+        .expect_err("a corrupt live permissions file must remain startup-fatal");
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     assert_eq!(
         fs::read_to_string(&path)
             .await
             .expect("corrupt live file should remain in place"),
-        "not valid permission TOML"
+        "not valid permissions JSON"
     );
 
     fs::remove_dir_all(root)
@@ -354,30 +350,33 @@ async fn incompatible_known_player_cache_version_loads_as_empty() {
 }
 
 #[tokio::test]
-async fn interrupted_first_permission_publication_does_not_apply_uncommitted_access() {
+async fn interrupted_first_permissions_publication_does_not_apply_uncommitted_access() {
     let root = temp_storage_root("permission-interrupted-first-write");
     let storage = FilePlayerDataStorage::new(root.clone())
         .await
         .expect("test storage should initialize");
-    let path = storage.player_permissions_file();
+    let path = storage.permissions_file();
     let temporary = FilePlayerDataStorage::atomic_temp_path(&path);
-    let mut file = PlayerPermissionsFile::default();
-    set_permission_subject(
-        &mut file,
+    let mut subjects = PermissionSubjectIndex::new();
+    subjects.set(
         Uuid::from_u128(42),
-        &PermissionSubjectState::new(vec!["op".to_owned()], PermissionSet::new()),
+        PermissionSubjectState::new(vec!["op".to_owned()], PermissionSet::new()),
     );
-    let contents =
-        serialize_player_permissions_file(&file).expect("uncommitted permissions should serialize");
+    let contents = encode_permissions_file(
+        &PermissionGroupsConfig::default(),
+        &subjects,
+        &BTreeMap::new(),
+    )
+    .expect("uncommitted permissions should serialize");
     fs::write(&temporary, contents)
         .await
         .expect("uncommitted permissions should be staged");
 
     let loaded = storage
-        .load_permission_subjects()
+        .load_permissions_file()
         .await
         .expect("uncommitted permissions should be ignored");
-    assert!(loaded.is_empty());
+    assert!(loaded.is_none());
     assert!(!path.exists());
     assert!(!temporary.exists());
 
@@ -664,59 +663,52 @@ fn global_file_roundtrip_preserves_last_active_domain() {
 }
 
 #[tokio::test]
-async fn operator_list_distinguishes_missing_from_empty() {
-    let root = temp_storage_root("operator-list-missing-empty");
-    let storage = match FilePlayerDataStorage::new(root.clone()).await {
-        Ok(storage) => storage,
-        Err(error) => panic!("test storage should initialize: {error}"),
-    };
-    let mut seed = PermissionSubjectIndex::new();
-    seed.set(
-        Uuid::from_u128(7),
-        PermissionSubjectState::new(vec!["op".to_owned()], PermissionSet::new()),
-    );
-    let names = BTreeMap::from([(Uuid::from_u128(7), "Steve".to_owned())]);
+async fn ops_file_distinguishes_missing_from_empty() {
+    let root = temp_storage_root("ops-missing-empty");
+    let storage = FilePlayerDataStorage::new(root.clone())
+        .await
+        .expect("test storage should initialize");
+    let uuid = Uuid::from_u128(7);
+    let names = BTreeMap::from([(uuid, "Steve".to_owned())]);
 
     assert!(
         storage
-            .read_operator_list()
+            .read_ops_file()
             .await
-            .expect("a missing operator list should not fail")
+            .expect("a missing ops.json should not fail")
             .is_none(),
         "no file must be distinguishable from an empty list"
     );
 
     storage
-        .save_operator_list(b"[]\n")
+        .save_ops_file(b"[]\n")
         .await
-        .expect("empty operator list should persist");
+        .expect("empty ops.json should persist");
     let empty = storage
-        .read_operator_list()
+        .read_ops_file()
         .await
-        .expect("empty operator list should read");
+        .expect("empty ops.json should read");
     assert_eq!(empty.as_deref(), Some(&b"[]\n"[..]));
 
-    let file = match super::operators::encode_operator_index(&seed, &names) {
-        Ok(bytes) => bytes,
-        Err(error) => panic!("operator list should encode: {error}"),
-    };
     storage
-        .save_operator_list(&file)
+        .save_operator_list(&[uuid], &names)
         .await
-        .expect("operator list should persist");
-    let persisted = fs::read_to_string(storage.operator_list_file())
-        .await
-        .expect("oplist.json should exist at its documented path");
-    assert!(persisted.contains("\"name\":\"Steve\""), "{persisted}");
-    let reloaded = super::operators::parse_operator_index(
-        &storage
-            .read_operator_list()
+        .expect("ops.json should persist");
+    assert_eq!(
+        storage
+            .load_operator_list()
             .await
-            .expect("operator list should read")
-            .expect("operator list should exist"),
-    )
-    .expect("operator list should parse");
-    assert!(reloaded.get(Uuid::from_u128(7)).is_some());
+            .expect("ops.json should load"),
+        Some(vec![uuid])
+    );
+    let persisted = fs::read_to_string(storage.ops_file())
+        .await
+        .expect("ops.json should exist at its documented path");
+    assert!(persisted.contains("\"name\":\"Steve\""), "{persisted}");
+    assert!(
+        !persisted.contains("\"groups\""),
+        "ops.json must stay vanilla-only"
+    );
 
     fs::remove_dir_all(root)
         .await
@@ -724,7 +716,7 @@ async fn operator_list_distinguishes_missing_from_empty() {
 }
 
 #[tokio::test]
-async fn permission_subject_snapshot_removes_noncanonical_uuid_key() {
+async fn permissions_file_snapshot_uses_canonical_uuid_keys() {
     let root = temp_storage_root("permission-uuid-key");
     let storage = match FilePlayerDataStorage::new(root.clone()).await {
         Ok(storage) => storage,
@@ -741,34 +733,40 @@ async fn permission_subject_snapshot_removes_noncanonical_uuid_key() {
         control_uuid,
         PermissionSubjectState::new(vec!["builder".to_owned()], PermissionSet::new()),
     );
-    let file = PlayerPermissionsFile::from_subject_index(&seed);
+    let groups = PermissionGroupsConfig::default();
+    let names = BTreeMap::new();
     let canonical = target_uuid.to_string();
     let noncanonical = target_uuid.simple().to_string();
-    let contents = serialize_player_permissions_file(&file)
-        .expect("permission subjects should serialize")
-        .replace(&canonical, &noncanonical);
-    fs::write(storage.player_permissions_file(), contents)
+    let contents = String::from_utf8(
+        encode_permissions_file(&groups, &seed, &names)
+            .expect("permission subjects should serialize"),
+    )
+    .expect("permissions.json is UTF-8")
+    .replace(&canonical, &noncanonical);
+    fs::write(storage.permissions_file(), contents)
         .await
         .expect("noncanonical permission UUID should be seeded");
 
-    let mut subjects = storage
-        .load_permission_subjects()
-        .await
-        .expect("valid UUID spellings should load");
+    let (_, mut subjects) = match storage.load_permissions_file().await {
+        Ok(Some(loaded)) => loaded,
+        Ok(None) => panic!("seeded permissions.json should load"),
+        Err(error) => panic!("valid UUID spellings should load: {error}"),
+    };
     assert_eq!(subjects.len(), 2);
     let removed = subjects
         .remove(target_uuid)
         .expect("target should be indexed by UUID");
     assert_eq!(removed.groups(), ["op"]);
     storage
-        .save_permission_subjects(&subjects)
+        .save_permissions_file(&groups, &subjects, &names)
         .await
-        .expect("updated UUID index should persist");
+        .expect("updated permission state should persist");
 
-    let reloaded = storage
-        .load_permission_subjects()
-        .await
-        .expect("updated permission subjects should load");
+    let (_, reloaded) = match storage.load_permissions_file().await {
+        Ok(Some(loaded)) => loaded,
+        Ok(None) => panic!("updated permissions.json should load"),
+        Err(error) => panic!("updated permission subjects should load: {error}"),
+    };
     assert!(reloaded.get(target_uuid).is_none());
     assert_eq!(
         reloaded
@@ -776,7 +774,7 @@ async fn permission_subject_snapshot_removes_noncanonical_uuid_key() {
             .map(PermissionSubjectState::groups),
         Some(["builder".to_owned()].as_slice())
     );
-    let persisted = fs::read_to_string(storage.player_permissions_file())
+    let persisted = fs::read_to_string(storage.permissions_file())
         .await
         .expect("updated permissions should be readable");
     assert!(!persisted.contains(&canonical));
@@ -1084,7 +1082,7 @@ async fn in_memory_known_player_cache_rejects_stale_writes() {
 }
 
 #[tokio::test]
-async fn in_memory_permission_subjects_round_trip() {
+async fn in_memory_permission_files_round_trip() {
     let storage = PlayerDataStorage::in_memory();
     let uuid = Uuid::from_u128(3);
     let mut subjects = PermissionSubjectIndex::new();
@@ -1092,28 +1090,37 @@ async fn in_memory_permission_subjects_round_trip() {
         uuid,
         PermissionSubjectState::new(vec!["builder".to_owned()], PermissionSet::new()),
     );
+    let groups = PermissionGroupsConfig::default();
+    let names = BTreeMap::new();
 
     assert!(
         storage
-            .load_permission_subjects()
+            .load_permissions_file()
             .await
-            .expect("permission subjects should load")
-            .entries()
-            .next()
+            .expect("a fresh storage must not fail")
             .is_none(),
-        "a fresh storage must hold no permission subjects"
+        "a fresh storage must hold no permissions file"
     );
 
     storage
-        .save_permission_subjects(&subjects)
+        .save_permissions_file(&groups, &subjects, &names)
         .await
-        .expect("permission subjects should be stored");
+        .expect("permissions.json should be stored");
+    let (stored_groups, stored_subjects) = match storage.load_permissions_file().await {
+        Ok(Some(loaded)) => loaded,
+        Ok(None) => panic!("stored permissions.json should load"),
+        Err(error) => panic!("stored permissions.json should load: {error}"),
+    };
+    assert_eq!(stored_groups, groups);
+    assert_eq!(stored_subjects, subjects);
+
+    storage
+        .save_operator_list(&[uuid], &names)
+        .await
+        .expect("ops.json should be stored");
     assert_eq!(
-        storage
-            .load_permission_subjects()
-            .await
-            .expect("permission subjects should load"),
-        subjects
+        storage.load_operator_list().await.expect("ops.json should load"),
+        Some(vec![uuid])
     );
 }
 

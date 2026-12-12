@@ -1,13 +1,11 @@
 use super::known_players::{
     KnownPlayersFile, decode_known_players_file, encode_known_players_file,
 };
-use super::permissions::{PlayerPermissionsFile, serialize_player_permissions_file};
 use super::stats::{PlayerStatsFile, serialize_player_stats_file};
 use super::{
     GLOBAL_PLAYER_DATA_VERSION, GlobalPlayerData, GlobalPlayerDataFile, PlayerDataFile,
     decode_global_file, decode_player_file, encode_global_file, encode_player_file,
 };
-use crate::permission::PermissionSubjectIndex;
 use crate::player::advancement::PersistedAdvancements;
 use crate::player::advancement::PersistedAdvancementsRef;
 use crate::player::advancement::progress::AdvancementProgress;
@@ -223,12 +221,6 @@ impl FilePlayerDataStorage {
         }))
     }
 
-    pub(crate) async fn load_permission_subjects(&self) -> io::Result<PermissionSubjectIndex> {
-        self.load_player_permissions_file()
-            .await?
-            .into_subject_index()
-    }
-
     pub(crate) async fn load_known_players(&self) -> io::Result<KnownPlayers> {
         let path = self.known_players_file();
         let _guard = self.file_lock(&path).await;
@@ -277,79 +269,36 @@ impl FilePlayerDataStorage {
             .await
     }
 
-    pub(crate) async fn save_permission_subjects(
-        &self,
-        subjects: &PermissionSubjectIndex,
-    ) -> io::Result<()> {
-        let path = self.player_permissions_file();
+    /// Reads `ops.json`, returning `None` when the file does not exist.
+    pub(crate) async fn read_ops_file(&self) -> io::Result<Option<Vec<u8>>> {
+        let path = self.ops_file();
         let _guard = self.file_lock(&path).await;
-        let file = PlayerPermissionsFile::from_subject_index(subjects);
-        self.write_player_permissions_file_locked(&path, &file)
-            .await
-    }
-
-    /// Reads `oplist.json`, returning `None` when the file does not exist.
-    pub(crate) async fn read_operator_list(&self) -> io::Result<Option<Vec<u8>>> {
-        let path = self.operator_list_file();
-        let _guard = self.file_lock(&path).await;
-        self.read_operator_list_locked(&path).await
-    }
-
-    pub(crate) async fn read_operator_list_locked(
-        &self,
-        path: &Path,
-    ) -> io::Result<Option<Vec<u8>>> {
-        if !Self::recover_missing_atomic_path_locked(path).await? {
+        if !Self::recover_missing_atomic_path_locked(&path).await? {
             return Ok(None);
         }
         fs::read(path).await.map(Some)
     }
 
-    pub(crate) async fn save_operator_list(&self, bytes: &[u8]) -> io::Result<()> {
-        let path = self.operator_list_file();
+    pub(crate) async fn save_ops_file(&self, bytes: &[u8]) -> io::Result<()> {
+        let path = self.ops_file();
         let _guard = self.file_lock(&path).await;
         Self::write_atomic_path_locked(&path, bytes).await
     }
 
-    pub(crate) async fn load_player_permissions_file(&self) -> io::Result<PlayerPermissionsFile> {
-        let path = self.player_permissions_file();
+    /// Reads `permissions.json`, returning `None` when the file does not exist.
+    pub(crate) async fn read_permissions_file(&self) -> io::Result<Option<Vec<u8>>> {
+        let path = self.permissions_file();
         let _guard = self.file_lock(&path).await;
-        self.read_player_permissions_file_locked(&path).await
-    }
-
-    pub(crate) async fn read_player_permissions_file_locked(
-        &self,
-        path: &Path,
-    ) -> io::Result<PlayerPermissionsFile> {
-        if !Self::recover_missing_atomic_path_locked(path).await? {
-            return Ok(PlayerPermissionsFile::default());
+        if !Self::recover_missing_atomic_path_locked(&path).await? {
+            return Ok(None);
         }
-        let contents = fs::read_to_string(path).await?;
-        let file = toml::from_str::<PlayerPermissionsFile>(&contents).map_err(|error| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "invalid player permissions TOML in {}: {error}",
-                    path.display()
-                ),
-            )
-        })?;
-        file.validate()?;
-        Ok(file)
+        fs::read(path).await.map(Some)
     }
 
-    pub(crate) async fn write_player_permissions_file_locked(
-        &self,
-        path: &Path,
-        file: &PlayerPermissionsFile,
-    ) -> io::Result<()> {
-        let contents = serialize_player_permissions_file(file).map_err(|error| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("failed to serialize player permissions TOML: {error}"),
-            )
-        })?;
-        Self::write_atomic_path_locked(path, contents.as_bytes()).await
+    pub(crate) async fn save_permissions_file(&self, bytes: &[u8]) -> io::Result<()> {
+        let path = self.permissions_file();
+        let _guard = self.file_lock(&path).await;
+        Self::write_atomic_path_locked(&path, bytes).await
     }
 
     pub(crate) fn global_dir(&self) -> PathBuf {
@@ -360,13 +309,14 @@ impl FilePlayerDataStorage {
         self.global_dir().join("players")
     }
 
-    pub(crate) fn player_permissions_file(&self) -> PathBuf {
-        self.global_dir().join("player_permissions.toml")
+    /// Vanilla `ops.json`: the operator list only.
+    pub(crate) fn ops_file(&self) -> PathBuf {
+        self.global_dir().join("ops.json")
     }
 
-    /// Vanilla-shaped operator list next to the other global player data.
-    pub(crate) fn operator_list_file(&self) -> PathBuf {
-        self.global_dir().join("oplist.json")
+    /// Steel `permissions.json`: groups plus per-player permission state.
+    pub(crate) fn permissions_file(&self) -> PathBuf {
+        self.global_dir().join("permissions.json")
     }
 
     pub(crate) fn known_players_file(&self) -> PathBuf {

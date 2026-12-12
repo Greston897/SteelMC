@@ -1,25 +1,42 @@
+//! JSON-backed permission store.
+//!
+//! Groups live in `config/permissions.json` next to `config.toml`. The file is
+//! one document — the same one the server keeps in its save root — so a plugin
+//! or an API can read and write group definitions and player assignments in a
+//! single place instead of juggling TOML plus a per-player file.
+//!
+//! Only the group half is written from here: the runtime store owns the `groups`
+//! document, while per-player state is maintained by `steel-core` under the save
+//! root. Unknown fields are rejected so a typo fails loudly.
+
 use std::{
     fs, io,
     path::{Path, PathBuf},
 };
 
 use futures::future::BoxFuture;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use steel_core::permission::{
     PermissionGroupConfig, PermissionGroupStore, PermissionGroupStoreError, PermissionGroups,
-    PermissionGroupsConfig, PermissionMetadataRuleConfig, PermissionMetadataValue,
+    PermissionGroupsConfig,
 };
 use tokio::fs as async_fs;
-use toml::ser::Error as TomlSerializeError;
 
 pub(super) const DEFAULT_GROUPS: &str = include_str!("../../../package-content/groups.toml");
-pub(super) const GROUPS_CONFIG_HEADER: &str = concat!(
-    "#:schema https://raw.githubusercontent.com/Steel-Foundation/SteelMC/refs/heads/master/",
-    "package-content/groups.schema.json\n",
-    "# Documentation: https://steelmc.dev/configuration/permissions/\n\n",
-);
 
-/// TOML-backed permission group store.
+/// Current `config/permissions.json` layout version.
+const CONFIG_PERMISSIONS_VERSION: u32 = 1;
+
+/// The packaged default permission document.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct ConfigPermissionsFile {
+    pub(super) version: u32,
+    pub(super) default_groups: Vec<String>,
+    pub(super) groups: std::collections::BTreeMap<String, PermissionGroupConfig>,
+}
+
+/// JSON-backed permission group store.
 #[derive(Clone, Debug)]
 pub struct FilePermissionGroupStore {
     path: PathBuf,
@@ -42,25 +59,25 @@ impl PermissionGroupStore for FilePermissionGroupStore {
         Box::pin(async move {
             let serialized = serialize_groups_config(&config).map_err(|error| {
                 PermissionGroupStoreError::new(format!(
-                    "failed to serialize groups config: {error}"
+                    "failed to serialize permissions.json: {error}"
                 ))
             })?;
             write_atomic_config(&path, serialized)
                 .await
                 .map_err(|error| {
                     PermissionGroupStoreError::new(format!(
-                        "failed to write groups config {}: {error}",
+                        "failed to write permissions.json {}: {error}",
                         path.display()
                     ))
                 })
         })
     }
 
-    /// Re-reads `groups.toml` for `/reload`.
+    /// Re-reads `permissions.json` for `/reload`.
     ///
     /// Reuses `load_or_create_groups`, so a reload of a since-deleted file
-    /// recreates the vanilla default instead of failing, and a broken file is
-    /// rejected before the manager swaps anything in.
+    /// recreates the default instead of failing, and a broken file is rejected
+    /// before the manager swaps anything in.
     fn load_groups(
         &self,
     ) -> BoxFuture<'static, Result<Option<PermissionGroupsConfig>, PermissionGroupStoreError>> {
@@ -73,109 +90,15 @@ impl PermissionGroupStore for FilePermissionGroupStore {
     }
 }
 
-fn serialize_groups_config(config: &PermissionGroupsConfig) -> Result<String, TomlSerializeError> {
-    let mut output = String::from(GROUPS_CONFIG_HEADER);
-    push_toml_field(&mut output, "default_groups", &config.default_groups)?;
-
-    for (name, group) in &config.groups {
-        output.push('\n');
-        output.push_str("[groups.");
-        output.push_str(name);
-        output.push_str("]\n");
-        push_group_config(&mut output, group)?;
-    }
-
-    Ok(output)
-}
-
-fn push_group_config(
-    output: &mut String,
-    group: &PermissionGroupConfig,
-) -> Result<(), TomlSerializeError> {
-    push_toml_field(output, "priority", &group.priority)?;
-    push_string_array_field(output, "inherits", &group.inherits)?;
-    push_string_array_field(output, "allow", &group.allow)?;
-    push_string_array_field(output, "deny", &group.deny)?;
-    push_metadata_rules(output, &group.metadata)
-}
-
-fn push_string_array_field(
-    output: &mut String,
-    key: &str,
-    values: &[String],
-) -> Result<(), TomlSerializeError> {
-    if values.is_empty() {
-        output.push_str(key);
-        output.push_str(" = []\n");
-        return Ok(());
-    }
-
-    output.push_str(key);
-    output.push_str(" = [\n");
-    for value in values {
-        output.push_str("    ");
-        output.push_str(&toml_value(value)?);
-        output.push_str(",\n");
-    }
-    output.push_str("]\n");
-    Ok(())
-}
-
-fn push_metadata_rules(
-    output: &mut String,
-    metadata: &[PermissionMetadataRuleConfig],
-) -> Result<(), TomlSerializeError> {
-    if metadata.is_empty() {
-        output.push_str("metadata = []\n");
-        return Ok(());
-    }
-
-    output.push_str("metadata = [\n");
-    for entry in metadata {
-        output.push_str("    { key = ");
-        output.push_str(&toml_value(&entry.key)?);
-        output.push_str(", value = ");
-        output.push_str(&permission_metadata_value_toml(&entry.value)?);
-        output.push_str(" },\n");
-    }
-    output.push_str("]\n");
-    Ok(())
-}
-
-fn push_toml_field<T: Serialize + ?Sized>(
-    output: &mut String,
-    key: &str,
-    value: &T,
-) -> Result<(), TomlSerializeError> {
-    output.push_str(key);
-    output.push_str(" = ");
-    output.push_str(&toml_value(value)?);
-    output.push('\n');
-    Ok(())
-}
-
-fn toml_value<T: Serialize + ?Sized>(value: &T) -> Result<String, TomlSerializeError> {
-    #[derive(Serialize)]
-    struct Field<'a, T: ?Sized> {
-        value: &'a T,
-    }
-
-    let serialized = toml::to_string(&Field { value })?;
-    let serialized = serialized.trim_end();
-    Ok(serialized
-        .strip_prefix("value = ")
-        .unwrap_or(serialized)
-        .to_owned())
-}
-
-fn permission_metadata_value_toml(
-    value: &PermissionMetadataValue,
-) -> Result<String, TomlSerializeError> {
-    match value {
-        PermissionMetadataValue::Bool(value) => toml_value(value),
-        PermissionMetadataValue::Integer(value) => toml_value(value),
-        PermissionMetadataValue::String(value) => toml_value(value),
-    }
+fn serialize_groups_config(config: &PermissionGroupsConfig) -> Result<String, serde_json::Error> {
+    let document = ConfigPermissionsFile {
+        version: CONFIG_PERMISSIONS_VERSION,
+        default_groups: config.default_groups.clone(),
+        groups: config.groups.clone(),
+    };
+    let mut serialized = serde_json::to_string_pretty(&document)?;
+    serialized.push('\n');
+    Ok(serialized)
 }
 
 async fn write_atomic_config(path: &Path, contents: String) -> io::Result<()> {
@@ -186,29 +109,70 @@ async fn write_atomic_config(path: &Path, contents: String) -> io::Result<()> {
         ));
     };
     async_fs::create_dir_all(parent).await?;
-    let temp_path = path.with_extension("toml.tmp");
+    let temp_path = path.with_extension("json.tmp");
     async_fs::write(&temp_path, contents).await?;
     async_fs::rename(temp_path, path).await
 }
 
+/// Loads `permissions.json`, creating the packaged default when it is absent.
 pub(super) fn load_or_create_groups(path: &Path) -> Result<PermissionGroupsConfig, String> {
-    let config: PermissionGroupsConfig = if path.exists() {
-        let contents = fs::read_to_string(path)
-            .map_err(|error| format!("failed to read groups config {}: {error}", path.display()))?;
-        toml::from_str(&contents)
-            .map_err(|error| format!("failed to parse groups config {}: {error}", path.display()))?
+    let config = if path.exists() {
+        read_groups_file(path)?
     } else {
-        fs::write(path, DEFAULT_GROUPS).map_err(|error| {
-            format!("failed to write groups config {}: {error}", path.display())
+        let config = default_groups_config()?;
+        let serialized = serialize_groups_config(&config).map_err(|error| {
+            format!(
+                "failed to serialize default permissions {}: {error}",
+                path.display()
+            )
         })?;
-        toml::from_str(DEFAULT_GROUPS)
-            .map_err(|error| format!("failed to parse default groups config: {error}"))?
+        fs::write(path, serialized).map_err(|error| {
+            format!(
+                "failed to write permissions config {}: {error}",
+                path.display()
+            )
+        })?;
+        config
     };
     PermissionGroups::from_config(config.clone()).map_err(|error| {
         format!(
-            "failed to validate groups config {}: {error}",
+            "failed to validate permissions config {}: {error}",
             path.display()
         )
     })?;
     Ok(config)
+}
+
+fn read_groups_file(path: &Path) -> Result<PermissionGroupsConfig, String> {
+    let contents = fs::read_to_string(path).map_err(|error| {
+        format!(
+            "failed to read permissions config {}: {error}",
+            path.display()
+        )
+    })?;
+    let document: ConfigPermissionsFile = serde_json::from_str(&contents).map_err(|error| {
+        format!(
+            "failed to parse permissions config {}: {error}",
+            path.display()
+        )
+    })?;
+    if document.version != CONFIG_PERMISSIONS_VERSION {
+        let version = document.version;
+        return Err(format!(
+            "unsupported permissions config version {version} in {} \
+             (this build writes {CONFIG_PERMISSIONS_VERSION})",
+            path.display()
+        ));
+    }
+    Ok(PermissionGroupsConfig {
+        default_groups: document.default_groups,
+        groups: document.groups,
+    })
+}
+
+/// The packaged default groups, parsed from the shipped `groups.toml` so the
+/// defaults stay defined in exactly one place.
+fn default_groups_config() -> Result<PermissionGroupsConfig, String> {
+    toml::from_str(DEFAULT_GROUPS)
+        .map_err(|error| format!("failed to parse default groups: {error}"))
 }

@@ -3,10 +3,13 @@ use std::io;
 
 use steel_utils::Identifier;
 
-use crate::permission::{PermissionMetadataValue, PermissionSubjectIndex};
+use crate::permission::{
+    OP_GROUP, PermissionGroupStoreError, PermissionGroupsConfig, PermissionMetadataValue,
+    PermissionSubjectIndex,
+};
 
 use super::{
-    Arc, FnServerJob, OP_GROUP, PermissionGroupManager, PermissionGroupManagerError,
+    Arc, FnServerJob, PermissionGroupManager, PermissionGroupManagerError,
     PermissionGroupUpdateError, PermissionGroupsConfig, PermissionSet, PermissionSubjectState,
     Player, PlayerPermissionUpdateError, Server, ServerJobContext, Uuid,
 };
@@ -134,107 +137,108 @@ impl Server {
             states.set(uuid, updated.clone());
         }
         self.player_data_storage
-            .save_permission_subjects(&states)
+            .save_permissions_file(
+                &self.permission_groups.config_snapshot(),
+                &states,
+                &self.known_player_names(),
+            )
             .await?;
-        self.write_operator_list(&states).await?;
+        let operators: Vec<Uuid> = states
+            .entries()
+            .filter(|(_, state)| state.groups().iter().any(|group| group == OP_GROUP))
+            .map(|(uuid, _)| uuid)
+            .collect();
+        self.player_data_storage
+            .save_operator_list(&operators, &self.known_player_names())
+            .await?;
 
         *self.player_permission_states.write() = states;
         self.queue_player_permission_refresh(uuid);
         Ok((updated, result))
     }
 
-    /// Reconciles the operator set in `oplist.json` with the permission state.
+    /// Reconciles vanilla `ops.json` and Steel `permissions.json` at startup.
     ///
-    /// An existing operator list is authoritative: `op` is granted exactly to the
-    /// players it names, so deleting a line is how an administrator revokes an
-    /// operator while the server is stopped. A missing file is the migration
-    /// case — the operator entries already in `player_permissions.toml` are
-    /// written out and nothing is revoked.
+    /// `permissions.json` owns groups and per-player rules. `ops.json` owns the
+    /// `op` group: every player it names is an operator, and a player missing from
+    /// it loses `op` while keeping their other groups and rules. A missing
+    /// `ops.json` seeds the file from the operator entries already in the group
+    /// config instead of revoking them.
     ///
     /// # Errors
     ///
     /// Returns a storage error when a file cannot be read or written.
-    pub(super) async fn import_operator_list(&self) -> io::Result<()> {
+    pub(super) async fn load_permission_state(&mut self) -> io::Result<()> {
+        if let Some((groups, subjects)) = self
+            .player_data_storage
+            .load_permissions_file()
+            .await?
+        {
+            self.permission_groups
+                .replace_config(groups)
+                .await
+                .map_err(|error| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("invalid groups in permissions.json: {error}"),
+                    )
+                })?;
+            *self.player_permission_states.write() = subjects;
+        }
+
         let mut states = self.player_permission_states.read().clone();
-        let Some(operators) = self.player_data_storage.load_operator_list().await? else {
-            return Ok(());
-        };
-
-        let mut changed = false;
-        for (uuid, state) in operators.entries() {
-            let merged = match states.get(uuid) {
-                Some(existing) => merge_operator_groups(existing, state),
-                None => state.clone(),
-            };
-            if states.get(uuid) == Some(&merged) {
-                continue;
+        let listed = match self.player_data_storage.load_operator_list().await? {
+            Some(operators) => {
+                let revoked = strip_operators(&mut states, &operators);
+                if revoked > 0 {
+                    log::info!(
+                        "Revoked operator from {revoked} player(s) missing from ops.json"
+                    );
+                }
+                operators
             }
-            states.set(uuid, merged);
-            changed = true;
+            // No file yet: the group config's operators seed it, so a fresh
+            // world or an upgrade never silently drops anyone.
+            None => states
+                .entries()
+                .filter(|(_, state)| state.groups().iter().any(|group| group == OP_GROUP))
+                .map(|(uuid, _)| uuid)
+                .collect(),
+        };
+        for uuid in &listed {
+            let state = states.get(*uuid).cloned().unwrap_or_default();
+            if !state.groups().iter().any(|group| group == OP_GROUP) {
+                let state = grant_operator_group(&state);
+                states.set(*uuid, state);
+            }
         }
 
-        let listed = operator_subset(&operators);
-        let revoked: Vec<(Uuid, PermissionSubjectState)> = states
-            .entries()
-            .filter(|(uuid, state)| {
-                state.groups().iter().any(|group| group == OP_GROUP) && listed.get(*uuid).is_none()
-            })
-            .map(|(uuid, state)| {
-                let mut groups = state.groups().to_vec();
-                groups.retain(|group| group != OP_GROUP);
-                (
-                    uuid,
-                    PermissionSubjectState::new_with_metadata(
-                        groups,
-                        state.overrides().clone(),
-                        state.metadata_overrides().clone(),
-                    ),
-                )
-            })
-            .collect();
-        for (uuid, stripped) in &revoked {
-            states.set(*uuid, stripped.clone());
-        }
-        changed |= !revoked.is_empty();
-
-        if !changed {
-            return Ok(());
-        }
-        self.player_data_storage
-            .save_permission_subjects(&states)
-            .await?;
         *self.player_permission_states.write() = states;
-        if !revoked.is_empty() {
-            log::info!(
-                "Revoked operator from {} player(s) missing from oplist.json",
-                revoked.len()
-            );
-        }
-        Ok(())
+        self.write_permission_files().await
     }
 
-    /// Rewrites `oplist.json` from the current published permission state.
+    /// Writes both permission files from the current published state.
     ///
     /// # Errors
     ///
     /// Returns a storage or encoding error.
-    pub(super) async fn refresh_operator_list_file(&self) -> io::Result<()> {
-        let states = self.player_permission_states.read().clone();
-        self.write_operator_list(&states).await
-    }
-
-    /// Persists the operator entries of `states` to `oplist.json`.
-    ///
-    /// # Errors
-    ///
-    /// Returns a storage or encoding error.
-    pub(super) async fn write_operator_list(
-        &self,
-        states: &PermissionSubjectIndex,
-    ) -> io::Result<()> {
+    pub(super) async fn write_permission_files(&self) -> io::Result<()> {
         let names = self.known_player_names();
+        let states = self.player_permission_states.read().clone();
         self.player_data_storage
-            .save_operator_list(&operator_subset(states), &names)
+            .save_permissions_file(
+                &self.permission_groups.config_snapshot(),
+                &states,
+                &names,
+            )
+            .await?;
+        let operators: Vec<Uuid> = states
+            .entries()
+            .filter(|(_, state)| state.groups().iter().any(|group| group == OP_GROUP))
+            .map(|(uuid, _)| uuid)
+            .collect();
+        self.player_data_storage
+            .save_operator_list(&operators, &names)
             .await
     }
 
@@ -250,6 +254,24 @@ impl Server {
             .collect()
     }
 
+    /// Persists both group configs after a group edit, which changes
+    /// `permissions.json` but never the operator set.
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage or encoding error.
+    pub(super) async fn write_groups_file(&self) -> io::Result<()> {
+        let names = self.known_player_names();
+        let states = self.player_permission_states.read().clone();
+        self.player_data_storage
+            .save_permissions_file(
+                &self.permission_groups.config_snapshot(),
+                &states,
+                &names,
+            )
+            .await
+    }
+
     /// Replaces the complete permission group config and refreshes online players.
     ///
     /// # Errors
@@ -260,6 +282,7 @@ impl Server {
         config: PermissionGroupsConfig,
     ) -> Result<(), PermissionGroupManagerError> {
         self.permission_groups.replace_config(config).await?;
+        self.persist_groups_after_edit().await?;
         self.queue_online_permission_group_refresh();
         Ok(())
     }
@@ -274,6 +297,7 @@ impl Server {
         update: impl FnOnce(&mut PermissionGroupsConfig) + Send,
     ) -> Result<(), PermissionGroupManagerError> {
         self.permission_groups.update_config(update).await?;
+        self.persist_groups_after_edit().await?;
         self.queue_online_permission_group_refresh();
         Ok(())
     }
@@ -292,8 +316,21 @@ impl Server {
         E: Send,
     {
         let result = self.permission_groups.try_update_config(update).await?;
+        self.persist_groups_after_edit().await?;
         self.queue_online_permission_group_refresh();
         Ok(result)
+    }
+
+    /// Mirrors a group edit into `permissions.json`, which owns group
+    /// definitions; `ops.json` never changes from a group edit.
+    async fn persist_groups_after_edit(&self) -> Result<(), PermissionGroupManagerError> {
+        self.write_groups_file()
+            .await
+            .map_err(|error| PermissionGroupManagerError::Store(
+                PermissionGroupStoreError::new(format!(
+                    "failed to write permissions.json: {error}"
+                )),
+            ))
     }
 
     fn queue_player_permission_refresh(self: &Arc<Self>, uuid: Uuid) {
@@ -334,36 +371,46 @@ impl Server {
     }
 }
 
-/// Returns only the entries that carry the built-in operator group.
-fn operator_subset(states: &PermissionSubjectIndex) -> PermissionSubjectIndex {
-    let mut operators = PermissionSubjectIndex::new();
-    for (uuid, state) in states.entries() {
-        if state.groups().iter().any(|group| group == OP_GROUP) {
-            operators.set(uuid, state.clone());
-        }
+/// Removes the built-in operator group from every player `ops.json` does not
+/// name, keeping their other groups, rules and metadata intact.
+///
+/// Returns how many players lost the group.
+fn strip_operators(states: &mut PermissionSubjectIndex, operators: &[Uuid]) -> usize {
+    let stripped: Vec<(Uuid, PermissionSubjectState)> = states
+        .entries()
+        .filter(|(uuid, state)| {
+            state.groups().iter().any(|group| group == OP_GROUP) && !operators.contains(uuid)
+        })
+        .map(|(uuid, state)| {
+            let mut groups = state.groups().to_vec();
+            groups.retain(|group| group != OP_GROUP);
+            (
+                uuid,
+                PermissionSubjectState::new_with_metadata(
+                    groups,
+                    state.overrides().clone(),
+                    state.metadata_overrides().clone(),
+                ),
+            )
+        })
+        .collect();
+    let count = stripped.len();
+    for (uuid, state) in stripped {
+        states.set(uuid, state);
     }
-    operators
+    count
 }
 
-/// Adds the operator group from `operator` to `existing` without discarding the
+/// Adds the built-in operator group to an existing state without touching the
 /// groups and rules the permission file already assigned.
-fn merge_operator_groups(
-    existing: &PermissionSubjectState,
-    operator: &PermissionSubjectState,
-) -> PermissionSubjectState {
-    let mut groups = existing.groups().to_vec();
-    for group in operator.groups() {
-        if !groups.iter().any(|current| current == group) {
-            groups.push(group.clone());
-        }
+fn grant_operator_group(state: &PermissionSubjectState) -> PermissionSubjectState {
+    let mut groups = state.groups().to_vec();
+    if !groups.iter().any(|group| group == OP_GROUP) {
+        groups.push(OP_GROUP.to_owned());
     }
-    let mut overrides = existing.overrides().clone();
-    for entry in operator.overrides().entries() {
-        overrides.push(entry.clone());
-    }
-    let mut metadata = existing.metadata_overrides().clone();
-    for entry in operator.metadata_overrides().entries() {
-        metadata.push(entry.clone());
-    }
-    PermissionSubjectState::new_with_metadata(groups, overrides, metadata)
+    PermissionSubjectState::new_with_metadata(
+        groups,
+        state.overrides().clone(),
+        state.metadata_overrides().clone(),
+    )
 }

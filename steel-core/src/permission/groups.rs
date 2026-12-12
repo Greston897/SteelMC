@@ -15,7 +15,7 @@ use super::{
 /// Built-in operator group assigned by `/op`.
 pub(crate) const OP_GROUP: &str = "op";
 
-/// Parsed `groups.toml` permission configuration.
+/// Parsed `permissions.json` permission configuration.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct PermissionGroupsConfig {
@@ -59,7 +59,7 @@ pub struct PermissionGroupConfig {
     pub metadata: Vec<PermissionMetadataRuleConfig>,
 }
 
-/// One `groups.toml` permission metadata rule.
+/// One permission metadata rule.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PermissionMetadataRuleConfig {

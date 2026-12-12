@@ -999,13 +999,10 @@ impl Server {
         )
         .await
         .map_err(|e| format!("failed to create player data storage: {e}"))?;
-        let player_permission_states = player_data_storage
-            .load_permission_subjects()
-            .await
-            .map_err(|error| format!("failed to load player permissions: {error}"))?;
-        // The operator set also lives in a vanilla-shaped `oplist.json`, which is
-        // the only source of operator grants. It is read back after the server
-        // handle exists so a restart cannot silently revoke an operator.
+        // Groups and per-player rules load from `permissions.json`, operators from
+        // vanilla `ops.json`. Both are reconciled once the server handle exists,
+        // before any player can join.
+        let player_permission_states = PermissionSubjectIndex::new();
         let known_players = player_data_storage
             .load_known_players()
             .await
@@ -1138,7 +1135,7 @@ impl Server {
                 world.level_data.read().data().data_packs.clone()
             });
 
-        let server = Arc::new(Server {
+        let mut server = Arc::new(Server {
             damage_history,
             config,
             permission_groups,
@@ -1196,17 +1193,13 @@ impl Server {
             .load_access_lists()
             .await
             .map_err(|error| format!("failed to load whitelist and bans: {error}"))?;
-        // Operator state lives in two files: the permission TOML and the
-        // vanilla-shaped `oplist.json`. Reconcile them before any player can
-        // join so a restart cannot silently revoke an operator.
+        // `permissions.json` wins over the packaged defaults when it exists, and
+        // `ops.json` decides who is an operator. Publishing both files here keeps
+        // a restart from silently revoking an operator.
         server
-            .import_operator_list()
+            .load_permission_state()
             .await
-            .map_err(|error| format!("failed to load operator list: {error}"))?;
-        server
-            .refresh_operator_list_file()
-            .await
-            .map_err(|error| format!("failed to save operator list: {error}"))?;
+            .map_err(|error| format!("failed to load permissions.json/ops.json: {error}"))?;
         // The caller wraps the returned server in `Arc` and only then links it
         // into the worlds, so this stays a plain `Server` and the `Arc` built
         // for the startup-only work above is unwrapped here.

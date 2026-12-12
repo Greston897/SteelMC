@@ -44,10 +44,10 @@ pub struct SteelConfig {
     /// World and domain configuration from `worlds.toml`.
     #[serde(skip, default = "empty_worlds_config")]
     pub worlds: WorldsConfig,
-    /// Permission group configuration from `groups.toml`.
+    /// Permission group configuration from `permissions.json`.
     #[serde(skip, default)]
     pub groups: PermissionGroupsConfig,
-    /// Path to the loaded `groups.toml`.
+    /// Path to the loaded `permissions.json`.
     #[serde(skip, default)]
     pub groups_path: Option<PathBuf>,
 }
@@ -109,7 +109,7 @@ pub fn load_or_create(path: &Path) -> Result<SteelConfig, String> {
     let groups_path = path
         .parent()
         .ok_or_else(|| format!("failed to get config directory for {}", path.display()))?
-        .join("groups.toml");
+        .join("permissions.json");
     config.groups = load_or_create_groups(&groups_path)?;
     config.groups_path = Some(groups_path);
 

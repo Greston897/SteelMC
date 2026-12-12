@@ -5,8 +5,8 @@
 //! this command only reloads the parts that can currently be re-read:
 //!
 //! * directory- and ZIP-pack functions and function tags;
-//! * `groups.toml` — Steel permission groups and their metadata, re-read and
-//!   validated before being swapped in.
+//! * `permissions.json` — Steel permission groups and their metadata, re-read
+//!   and validated before being swapped in.
 //! * each world's `level.toml` game rules, so an operator's edit is picked up
 //!   without restarting while seeds, clocks, and generation stay untouched.
 //!

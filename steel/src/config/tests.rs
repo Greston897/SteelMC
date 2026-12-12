@@ -17,7 +17,7 @@ use tokio::fs as async_fs;
 use super::{
     DEFAULT_CONFIG, DEFAULT_WORLDS, FilePermissionGroupStore, LogLevel, RotationTimeFormat,
     SteelConfig,
-    groups::{DEFAULT_GROUPS, GROUPS_CONFIG_HEADER},
+    groups::DEFAULT_GROUPS,
     server::validate,
 };
 
@@ -48,7 +48,6 @@ fn packaged_configs_parse() {
     let groups: PermissionGroupsConfig =
         toml::from_str(DEFAULT_GROUPS).expect("default groups parse");
     PermissionGroups::from_config(groups).expect("default groups validate");
-    assert!(DEFAULT_GROUPS.starts_with(GROUPS_CONFIG_HEADER));
 }
 
 /// Covers every `RuntimeConfig` field. The destructure is exhaustive on purpose, so adding
@@ -165,7 +164,7 @@ fn packaged_schema_declares_server_thread_settings() {
 #[tokio::test]
 async fn file_permission_group_store_round_trips_typed_config() {
     let root = temp_config_root("groups-store");
-    let path = root.join("groups.toml");
+    let path = root.join("permissions.json");
     let store = FilePermissionGroupStore::new(path.clone());
     let mut config = PermissionGroupsConfig::default();
     config.groups.insert(
@@ -195,21 +194,17 @@ async fn file_permission_group_store_round_trips_typed_config() {
         .expect("groups config should save");
     let written = async_fs::read_to_string(&path)
         .await
-        .expect("groups config should be written");
-    let parsed: PermissionGroupsConfig =
-        toml::from_str(&written).expect("written config should parse");
+        .expect("permissions config should be written");
+    assert!(written.starts_with('{'), "{written}");
+    assert!(written.contains("\"version\": 1"), "{written}");
+    assert!(written.contains("\"defaultGroups\""), "{written}");
 
-    assert_eq!(
-        written.lines().next(),
-        Some(concat!(
-            "#:schema https://raw.githubusercontent.com/Steel-Foundation/SteelMC/refs/heads/master/",
-            "package-content/groups.schema.json"
-        ))
-    );
-    assert!(written.contains("# Documentation: https://steelmc.dev/configuration/permissions/"));
-    assert!(written.contains("{ key = \"plugin:max_homes{domain=survival}\", value = 5 }"));
-    assert!(written.contains("{ key = \"plugin:prefix\", value = \"[Builder]\" }"));
-    assert!(written.contains("{ key = \"plugin:can_claim\", value = true }"));
+    let parsed: super::groups::ConfigPermissionsFile =
+        serde_json::from_str(&written).expect("written config should parse");
+    let parsed = PermissionGroupsConfig {
+        default_groups: parsed.default_groups,
+        groups: parsed.groups,
+    };
     assert_eq!(parsed, config);
     PermissionGroups::from_config(parsed).expect("written groups should validate");
     async_fs::remove_dir_all(root)

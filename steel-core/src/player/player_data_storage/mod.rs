@@ -3,8 +3,8 @@
 mod file_storage;
 mod known_players;
 mod memory_storage;
-mod operators;
-mod permissions;
+mod ops;
+mod permissions_file;
 mod stats;
 
 #[cfg(test)]
@@ -18,9 +18,6 @@ use tokio::io;
 use uuid::Uuid;
 use wincode::{SchemaRead, SchemaWrite};
 
-use self::operators::{encode_operator_index, parse_operator_index};
-#[cfg(test)]
-use self::permissions::set_permission_subject;
 use super::PlayerRespawnConfig;
 use super::player_data::{
     PLAYER_DATA_VERSION, PersistentAbilities, PersistentEnderPearl, PersistentPlayerData,
@@ -29,13 +26,16 @@ use super::player_data::{
 use crate::chunk_saver::PersistentEntity;
 use crate::config::StorageSelection;
 use crate::level_data::RespawnData;
-use crate::permission::PermissionSubjectIndex;
+use crate::permission::{PermissionGroupsConfig, PermissionSubjectIndex};
 #[cfg(test)]
 use crate::permission::PermissionSubjectState;
 use crate::player::KnownPlayers;
 use crate::player::Player;
 use crate::player::player_data_storage::file_storage::FilePlayerDataStorage;
 use crate::player::player_data_storage::memory_storage::MemoryPlayerDataStorage;
+use ops::encode_operator_list;
+pub(crate) use permissions_file::encode_permissions_file;
+use permissions_file::parse_permissions_file;
 use steel_registry::item_stack::ItemStack;
 use steel_utils::{BlockPos, Identifier};
 
@@ -358,50 +358,75 @@ impl PlayerDataStorage {
         }
     }
 
-    /// Loads all persisted player permission snapshots.
-    pub async fn load_permission_subjects(&self) -> io::Result<PermissionSubjectIndex> {
-        match &self.backend {
-            PlayerDataStorageBackend::File(storage) => storage.load_permission_subjects().await,
-            PlayerDataStorageBackend::Memory(storage) => Ok(storage.load_permission_subjects()),
-        }
-    }
-
-    /// Loads Steel's vanilla-compatible `oplist.json`.
+    /// Loads `permissions.json`: group definitions plus per-player state.
     ///
-    /// `None` means the file does not exist, which is different from an existing
-    /// empty list: a missing file lets a server migrate the operators it already
-    /// has in `player_permissions.toml`, while an existing list is authoritative
-    /// and an absent entry revokes the operator. A corrupt file is a startup
-    /// error rather than a silent wipe, like the permission file.
-    pub async fn load_operator_list(&self) -> io::Result<Option<PermissionSubjectIndex>> {
+    /// `None` means the file does not exist. That is not an error: the packaged
+    /// defaults (or the caller's config) are used and the file is written back on
+    /// the next permission change.
+    pub async fn load_permissions_file(
+        &self,
+    ) -> io::Result<Option<(PermissionGroupsConfig, PermissionSubjectIndex)>> {
         let bytes = match &self.backend {
-            PlayerDataStorageBackend::File(storage) => storage.read_operator_list().await?,
+            PlayerDataStorageBackend::File(storage) => storage.read_permissions_file().await?,
             PlayerDataStorageBackend::Memory(storage) => {
-                return Ok(storage.load_operator_list());
+                return Ok(storage.load_permissions_file());
             }
         };
         let Some(bytes) = bytes else {
             return Ok(None);
         };
-        parse_operator_index(&bytes).map(Some)
+        parse_permissions_file(&bytes).map(Some)
     }
 
-    /// Persists the complete operator set as vanilla-shaped `oplist.json`.
-    pub async fn save_operator_list(
+    /// Persists `permissions.json` from the current group config and player state.
+    pub async fn save_permissions_file(
         &self,
+        groups: &PermissionGroupsConfig,
         subjects: &PermissionSubjectIndex,
         names: &BTreeMap<Uuid, String>,
     ) -> io::Result<()> {
-        let bytes = encode_operator_index(subjects, names)?;
+        let bytes = encode_permissions_file(groups, subjects, names)?;
         match &self.backend {
             PlayerDataStorageBackend::File(storage) => {
-                storage.save_operator_list(&bytes).await?;
+                storage.save_permissions_file(&bytes).await?;
             }
             PlayerDataStorageBackend::Memory(storage) => {
-                storage.save_operator_list(&bytes);
+                storage.save_permissions_file(&bytes);
             }
         }
         Ok(())
+    }
+
+    /// Loads vanilla `ops.json`, returning the operator UUIDs in file order.
+    ///
+    /// `None` means the file does not exist, which is different from an existing
+    /// empty list: a missing file lets startup seed the operators the group
+    /// config already grants, while an existing list is authoritative and an
+    /// absent entry revokes the operator.
+    pub async fn load_operator_list(&self) -> io::Result<Option<Vec<Uuid>>> {
+        let bytes = match &self.backend {
+            PlayerDataStorageBackend::File(storage) => storage.read_ops_file().await?,
+            PlayerDataStorageBackend::Memory(storage) => {
+                return Ok(storage.load_ops_file());
+            }
+        };
+        ops::operators_from_file(bytes).await
+    }
+
+    /// Persists vanilla `ops.json`.
+    pub async fn save_operator_list(
+        &self,
+        operators: &[Uuid],
+        names: &BTreeMap<Uuid, String>,
+    ) -> io::Result<()> {
+        let bytes = encode_operator_list(operators, names)?;
+        match &self.backend {
+            PlayerDataStorageBackend::File(storage) => storage.save_ops_file(&bytes).await,
+            PlayerDataStorageBackend::Memory(storage) => {
+                storage.save_ops_file(&bytes);
+                Ok(())
+            }
+        }
     }
 
     /// Loads the rebuildable player identity cache, falling back to empty on failure.
@@ -441,21 +466,6 @@ impl PlayerDataStorage {
         }
     }
 
-    /// Persists the server's complete UUID-keyed permission snapshot.
-    pub async fn save_permission_subjects(
-        &self,
-        subjects: &PermissionSubjectIndex,
-    ) -> io::Result<()> {
-        match &self.backend {
-            PlayerDataStorageBackend::File(storage) => {
-                storage.save_permission_subjects(subjects).await
-            }
-            PlayerDataStorageBackend::Memory(storage) => {
-                storage.save_permission_subjects(subjects);
-                Ok(())
-            }
-        }
-    }
 }
 
 /// Player data layout written by builds before the warden spawn tracker.

@@ -4652,13 +4652,12 @@ fn a_second_server_bootstraps_in_the_same_process() {
     });
 }
 
-/// An operator must survive a restart. Steel persists groups in
-/// `global/player_permissions.toml`; `oplist.json` is the vanilla-shaped mirror
-/// that a hand-edited file or an external tool can also feed.
+/// Operators survive a restart through vanilla `ops.json`, while groups and
+/// per-player rules live in `permissions.json`.
 #[test]
 #[expect(
     clippy::too_many_lines,
-    reason = "one restart cycle compares the written file, an imported edit, and a revocation"
+    reason = "one restart cycle compares both files, an imported edit, and a revocation"
 )]
 fn operator_list_round_trips_across_a_restart_and_mirrors_permissions() {
     with_server_runtime(|runtime| {
@@ -4666,55 +4665,57 @@ fn operator_list_round_trips_across_a_restart_and_mirrors_permissions() {
             let save_root = test_storage_root("operator-list-restart");
             let operator_uuid = Uuid::from_u128(0x0DE1);
             let builder_uuid = Uuid::from_u128(0x0DE2);
-            let operator_path = save_root.join("global").join("oplist.json");
-            let permissions_path = save_root.join("global").join("player_permissions.toml");
+            let ops_path = save_root.join("global").join("ops.json");
+            let permissions_path = save_root.join("global").join("permissions.json");
 
             let first = offline_server(runtime, &save_root, UNROUTABLE_SERVICES)
                 .await
                 .expect("the first server should start");
-            first
-                .player_data_storage
-                .save_permission_subjects(&permission_index(&[
-                    (operator_uuid, vec!["builder".to_owned(), "op".to_owned()]),
-                    (builder_uuid, vec!["builder".to_owned()]),
-                ]))
-                .await
-                .expect("permission file should be written");
-            *first.player_permission_states.write() = permission_index(&[
+            let mut states = permission_index(&[
                 (operator_uuid, vec!["builder".to_owned(), "op".to_owned()]),
                 (builder_uuid, vec!["builder".to_owned()]),
             ]);
+            *first.player_permission_states.write() = states.clone();
             first
-                .refresh_operator_list_file()
+                .write_permission_files()
                 .await
-                .expect("operator list should be written");
-            let operator_list = fs::read_to_string(&operator_path)
+                .expect("both permission files should be written");
+
+            let ops = fs::read_to_string(&ops_path)
                 .await
-                .expect("oplist.json should exist");
+                .expect("ops.json should exist");
             assert!(
-                operator_list.contains(&format!("\"uuid\":\"{operator_uuid}\"")),
-                "{operator_list}"
+                ops.contains(&format!("\"uuid\":\"{operator_uuid}\"")),
+                "{ops}"
             );
             assert!(
-                operator_list.contains("\"groups\":[\"builder\",\"op\"]"),
-                "{operator_list}"
+                !ops.contains(&format!("\"uuid\":\"{builder_uuid}\"")),
+                "a builder is not an operator: {ops}"
             );
             assert!(
-                !operator_list.contains(&format!("\"uuid\":\"{builder_uuid}\"")),
-                "{operator_list}"
+                !ops.contains("groups"),
+                "ops.json must stay vanilla-only: {ops}"
+            );
+            let permissions = fs::read_to_string(&permissions_path)
+                .await
+                .expect("permissions.json should exist");
+            assert!(permissions.contains("\"defaultGroups\""), "{permissions}");
+            assert!(
+                permissions.contains("\"builder\""),
+                "permissions.json owns the groups: {permissions}"
             );
             drop(first);
 
-            // A hand-added vanilla entry must be imported on the next start.
+            // A hand-added vanilla operator line must be imported on the next start.
             let extra_uuid = Uuid::from_u128(0x0DE3);
             let extra = format!(
                 ",\n  {{\"uuid\":\"{extra_uuid}\",\"name\":\"Extra\",\"level\":4,\
                  \"bypassesPlayerLimit\":false}}\n]"
             );
-            let extended = operator_list.replace("\n]", &extra);
-            fs::write(&operator_path, &extended)
+            let extended = ops.replace("\n]", &extra);
+            fs::write(&ops_path, &extended)
                 .await
-                .expect("operator list should be editable");
+                .expect("ops.json should be editable");
 
             let second = offline_server(runtime, &save_root, UNROUTABLE_SERVICES)
                 .await
@@ -4731,15 +4732,21 @@ fn operator_list_round_trips_across_a_restart_and_mirrors_permissions() {
                 second.is_operator(extra_uuid),
                 "a hand-added operator must be imported"
             );
-            let permissions = fs::read_to_string(&permissions_path)
-                .await
-                .expect("permission file should exist");
-            assert!(permissions.contains("op"), "{permissions}");
             assert!(
                 second
                     .player_permission_state(operator_uuid)
-                    .is_some_and(|state| state.groups().iter().any(|group| group == "builder")),
+                    .is_some_and(|state| state
+                        .groups()
+                        .iter()
+                        .any(|group| group == "builder")),
                 "importing an operator must not drop the other groups"
+            );
+            let permissions = fs::read_to_string(&permissions_path)
+                .await
+                .expect("permissions.json should exist");
+            assert!(
+                !permissions.contains(&extra_uuid.to_string()),
+                "an operator belongs to ops.json only: {permissions}"
             );
 
             // Deleting the line is how an administrator revokes an operator
@@ -4756,9 +4763,9 @@ fn operator_list_round_trips_across_a_restart_and_mirrors_permissions() {
             {
                 *last_entry = last_entry.trim_end_matches(',').to_owned();
             }
-            fs::write(&operator_path, format!("{}\n", retained.join("\n")))
+            fs::write(&ops_path, format!("{}\n", retained.join("\n")))
                 .await
-                .expect("operator list should be editable");
+                .expect("ops.json should be editable");
             drop(second);
             let third = offline_server(runtime, &save_root, UNROUTABLE_SERVICES)
                 .await

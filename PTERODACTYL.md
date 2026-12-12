@@ -118,7 +118,7 @@ cargo test --workspace --all-targets  # 4945 passed, 7 ignored (headless + vanil
 
 - **Порт/игроки/дистанции — ТОЛЬКО `config.toml`**: `Files → config.toml` → `[server] server_port=25565 max_players=20 view_distance=10 simulation_distance=10` (порт должен совпадать с Allocation `25565` панели). `Startup` в панели пустой — env `SERVER_PORT`/`MAX_PLAYERS` больше не используются (но в коде оставлены как fallback если вдруг заданы)
 - **Volumes** (Panel → Mounts):
-  - `/home/container/config` → настройки (`config.toml`, `worlds.toml`, `groups.toml`)
+  - `/home/container/config` → настройки (`config.toml`, `worlds.toml`, `permissions.json`)
   - `/home/container/saves` → миры
   - `/home/container/logs` → логи (`.logs/`)
 - **Startup Probe**: `Started Steel Server` в логах = сервер готов (аналог `Done!` у vanilla) → Panel показывает `Running`; `startup.done` в `pterodactyl-egg.json` = `Started Steel Server`

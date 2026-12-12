@@ -3,7 +3,7 @@ use steel_utils::locks::SyncMutex;
 use uuid::Uuid;
 
 use super::GlobalPlayerData;
-use crate::permission::PermissionSubjectIndex;
+use crate::permission::{PermissionGroupsConfig, PermissionSubjectIndex};
 use crate::player::player_data::PersistentPlayerData;
 use crate::player::{KnownPlayers, Player};
 
@@ -17,8 +17,8 @@ pub(crate) struct MemoryPlayerDataStorage {
 struct MemoryState {
     domain_players: FxHashMap<String, FxHashMap<Uuid, PersistentPlayerData>>,
     global_players: FxHashMap<Uuid, GlobalPlayerData>,
-    permission_subjects: PermissionSubjectIndex,
-    operator_list: Option<Vec<u8>>,
+    permissions_file: Option<Vec<u8>>,
+    ops_file: Option<Vec<u8>>,
     known_players: KnownPlayers,
 }
 
@@ -54,21 +54,23 @@ impl MemoryPlayerDataStorage {
         self.state.lock().global_players.get(&uuid).cloned()
     }
 
-    pub(crate) fn save_permission_subjects(&self, subjects: &PermissionSubjectIndex) {
-        self.state.lock().permission_subjects = subjects.clone();
+    pub(crate) fn save_permissions_file(&self, bytes: &[u8]) {
+        self.state.lock().permissions_file = Some(bytes.to_vec());
     }
 
-    pub(crate) fn load_permission_subjects(&self) -> PermissionSubjectIndex {
-        self.state.lock().permission_subjects.clone()
+    pub(crate) fn load_permissions_file(
+        &self,
+    ) -> Option<(PermissionGroupsConfig, PermissionSubjectIndex)> {
+        let bytes = self.state.lock().permissions_file.clone()?;
+        super::permissions_file::parse_permissions_file(&bytes).ok()
     }
 
-    pub(crate) fn save_operator_list(&self, bytes: &[u8]) {
-        self.state.lock().operator_list = Some(bytes.to_vec());
+    pub(crate) fn save_ops_file(&self, bytes: &[u8]) {
+        self.state.lock().ops_file = Some(bytes.to_vec());
     }
 
-    pub(crate) fn load_operator_list(&self) -> Option<PermissionSubjectIndex> {
-        let bytes = self.state.lock().operator_list.clone()?;
-        super::operators::parse_operator_index(&bytes).ok()
+    pub(crate) fn load_ops_file(&self) -> Option<Vec<u8>> {
+        self.state.lock().ops_file.clone()
     }
 
     /// Mirrors the file backend: the publication lock is held across `is_current`
