@@ -84,10 +84,13 @@ Environment variables for the shell launcher: `STEEL_BIN`, `STEEL_PORT`
 ## Notes
 
 - The server config the launcher writes is **throwaway**: `online_mode = false`
-  and `encryption = false` are required (the bots do not encrypt), plus RCON
-  so the report can be pulled. It lives in `loadtest-run/`, not next to your
-  real setup.
+  plus RCON so the report can be pulled. It lives in `loadtest-run/`, not next
+  to your real setup.
 - `online_mode = true` makes the bots abort with a clear message instead of
-  hanging: they cannot answer the encryption request.
+  hanging: they implement the AES handshake but not Mojang authentication.
+- Encryption is implemented (RSA-1024 PKCS#1 v1.5 + AES-128-CFB8, pure
+  stdlib), so the launcher can also run against a server that has
+  `encryption = true`. It is left off in the throwaway config only because it
+  costs ~0.6 CPU cores for 100 bots in pure Python.
 - Run it against a dedicated test world. 100 players trampling a survival
   world at once is not something you want to do to a world you care about.
