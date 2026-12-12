@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::io;
 
 use steel_utils::Identifier;
 
@@ -153,7 +154,7 @@ impl Server {
     /// # Errors
     ///
     /// Returns a storage error when a file cannot be read or written.
-    pub(super) async fn import_operator_list(&self) -> std::io::Result<usize> {
+    pub(super) async fn import_operator_list(&self) -> io::Result<usize> {
         let mut states = self.player_permission_states.read().clone();
         let imported = self.player_data_storage.load_operator_list().await?;
         if imported.is_empty() {
@@ -190,7 +191,7 @@ impl Server {
     /// # Errors
     ///
     /// Returns a storage or encoding error.
-    pub(super) async fn refresh_operator_list_file(&self) -> std::io::Result<()> {
+    pub(super) async fn refresh_operator_list_file(&self) -> io::Result<()> {
         let states = self.player_permission_states.read().clone();
         self.write_operator_list(&states).await
     }
@@ -203,7 +204,7 @@ impl Server {
     pub(super) async fn write_operator_list(
         &self,
         states: &PermissionSubjectIndex,
-    ) -> std::io::Result<()> {
+    ) -> io::Result<()> {
         let names = self.known_player_names();
         self.player_data_storage
             .save_operator_list(&operator_subset(states), &names)

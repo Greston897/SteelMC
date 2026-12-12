@@ -129,7 +129,9 @@ impl OperatorEntryFile {
             })?;
             let (key, context) = expression.into_parts();
             metadata.push(PermissionMetadataEntry::new_with_context(
-                key, context, entry.value,
+                key,
+                context,
+                entry.value,
             ));
         }
         Ok(PermissionSubjectState::new_with_metadata(
@@ -182,7 +184,8 @@ pub(super) fn encode_operator_index(
         .map(|(uuid, state)| {
             let name = names
                 .get(&uuid)
-                .map_or_else(|| uuid.to_string(), String::clone);
+                .cloned()
+                .unwrap_or_else(|| uuid.to_string());
             OperatorEntryFile::from_subject_state(uuid, &name, state)
         })
         .collect();
@@ -325,7 +328,10 @@ mod tests {
             Err(error) => panic!("operator list should encode: {error}"),
         };
 
-        assert!(String::from_utf8_lossy(&bytes).contains("\"name\":\"00000000-0000-0000-0000-000000000002\""));
+        assert!(
+            String::from_utf8_lossy(&bytes)
+                .contains("\"name\":\"00000000-0000-0000-0000-000000000002\"")
+        );
     }
 
     #[test]
@@ -358,7 +364,8 @@ mod tests {
     fn plain_vanilla_entry_reads_back_as_the_operator_group() {
         let uuid = Uuid::from_u128(3);
         let text = format!(
-            r#"[{{"uuid":"{uuid}","name":"flintmc_testbot","level":4,"bypassesPlayerLimit":false}}]"#
+            r#"[{{"uuid":"{uuid}","name":"flintmc_testbot","level":4,
+                "bypassesPlayerLimit":false}}]"#
         );
 
         let parsed = match parse_operator_index(text.as_bytes()) {
@@ -370,8 +377,8 @@ mod tests {
             panic!("vanilla operator should be loaded");
         };
         assert_eq!(state.groups(), ["op".to_owned()].as_slice());
-        assert!(state.overrides().entries().is_empty());
-        assert!(state.metadata_overrides().is_empty());
+        assert_eq!(state.overrides().entries(), []);
+        assert_eq!(state.metadata_overrides().entries(), []);
     }
 
     #[test]
@@ -390,7 +397,7 @@ mod tests {
             panic!("vanilla operator should be loaded");
         };
         assert_eq!(state.groups(), ["op".to_owned()].as_slice());
-        assert!(state.metadata_overrides().is_empty());
+        assert_eq!(state.metadata_overrides().entries(), []);
     }
 
     #[test]

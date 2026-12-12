@@ -11,11 +11,7 @@ mod stats;
 mod tests;
 
 use simdnbt::borrow::NbtCompound as BorrowedNbtCompoundView;
-use std::{
-    collections::BTreeMap,
-    io::Cursor,
-    path::PathBuf,
-};
+use std::{collections::BTreeMap, io::Cursor, path::PathBuf};
 
 use simdnbt::{ToNbtTag, borrow::read_compound as read_borrowed_compound, owned::NbtTag};
 use tokio::io;

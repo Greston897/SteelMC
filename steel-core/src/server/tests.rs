@@ -4687,19 +4687,27 @@ fn operator_list_round_trips_across_a_restart_and_mirrors_permissions() {
             let operator_list = fs::read_to_string(&operator_path)
                 .await
                 .expect("oplist.json should exist");
-            assert!(operator_list.contains(&format!("\"uuid\":\"{operator_uuid}\"")), "{operator_list}");
-            assert!(operator_list.contains("\"groups\":[\"builder\",\"op\"]"), "{operator_list}");
-            assert!(!operator_list.contains(&format!("\"uuid\":\"{builder_uuid}\"")), "{operator_list}");
+            assert!(
+                operator_list.contains(&format!("\"uuid\":\"{operator_uuid}\"")),
+                "{operator_list}"
+            );
+            assert!(
+                operator_list.contains("\"groups\":[\"builder\",\"op\"]"),
+                "{operator_list}"
+            );
+            assert!(
+                !operator_list.contains(&format!("\"uuid\":\"{builder_uuid}\"")),
+                "{operator_list}"
+            );
             drop(first);
 
             // A hand-added vanilla entry must be imported on the next start.
             let extra_uuid = Uuid::from_u128(0x0DE3);
-            let extended = operator_list.replace(
-                "\n]",
-                &format!(
-                    ",\n  {{\"uuid\":\"{extra_uuid}\",\"name\":\"Extra\",\"level\":4,\"bypassesPlayerLimit\":false}}\n]"
-                ),
+            let extra = format!(
+                ",\n  {{\"uuid\":\"{extra_uuid}\",\"name\":\"Extra\",\"level\":4,\
+                 \"bypassesPlayerLimit\":false}}\n]"
             );
+            let extended = operator_list.replace("\n]", &extra);
             fs::write(&operator_path, extended)
                 .await
                 .expect("operator list should be editable");
@@ -4707,9 +4715,18 @@ fn operator_list_round_trips_across_a_restart_and_mirrors_permissions() {
             let second = offline_server(runtime, &save_root, UNROUTABLE_SERVICES)
                 .await
                 .expect("the server should restart with the same save root");
-            assert!(second.is_operator(operator_uuid), "an operator must survive a restart");
-            assert!(!second.is_operator(builder_uuid), "a builder is not an operator");
-            assert!(second.is_operator(extra_uuid), "a hand-added operator must be imported");
+            assert!(
+                second.is_operator(operator_uuid),
+                "an operator must survive a restart"
+            );
+            assert!(
+                !second.is_operator(builder_uuid),
+                "a builder is not an operator"
+            );
+            assert!(
+                second.is_operator(extra_uuid),
+                "a hand-added operator must be imported"
+            );
             let permissions = fs::read_to_string(&permissions_path)
                 .await
                 .expect("permission file should exist");
