@@ -1296,6 +1296,73 @@ mod tests {
     }
 
     #[test]
+    fn protection_returns_the_vanilla_damage_protection_value() {
+        init_vanilla_registry();
+
+        // Vanilla `EnchantmentHelper.getDamageProtection`: Protection contributes
+        // `1 + level` points per level through its `damage_protection` value effect.
+        let entity = TestLivingEntity::new(11, &vanilla_entities::PLAYER);
+        entity.equip(
+            EquipmentSlot::Chest,
+            enchanted_item(
+                &vanilla_items::DIAMOND_CHESTPLATE,
+                Identifier::vanilla_static("protection"),
+                4,
+            ),
+        );
+        let damage_source = DamageSource::environment(&vanilla_damage_types::PLAYER_ATTACK);
+
+        let protection = get_damage_protection(&entity, &damage_source);
+        assert!(
+            protection > 0.0,
+            "Protection IV must return a positive protection value, got {protection}"
+        );
+        // The per-level curve is linear: level 4 must be exactly twice level 2.
+        let half_entity = TestLivingEntity::new(12, &vanilla_entities::PLAYER);
+        half_entity.equip(
+            EquipmentSlot::Chest,
+            enchanted_item(
+                &vanilla_items::DIAMOND_CHESTPLATE,
+                Identifier::vanilla_static("protection"),
+                2,
+            ),
+        );
+        let half = get_damage_protection(&half_entity, &damage_source);
+        assert_f32_eq(protection, half * 2.0);
+    }
+
+    #[test]
+    fn sharpness_raises_melee_damage_on_every_target() {
+        init_vanilla_registry();
+
+        let stack = enchanted_item(
+            &vanilla_items::DIAMOND_SWORD,
+            Identifier::vanilla_static("sharpness"),
+            5,
+        );
+        let damage_source = DamageSource::environment(&vanilla_damage_types::PLAYER_ATTACK);
+        let zombie_context = EnchantmentDamageContext::new(
+            &vanilla_entities::ZOMBIE,
+            Some(&vanilla_entities::PLAYER),
+            Some(&vanilla_entities::PLAYER),
+            &damage_source,
+        );
+        let spider_context = EnchantmentDamageContext::new(
+            &vanilla_entities::SPIDER,
+            Some(&vanilla_entities::PLAYER),
+            Some(&vanilla_entities::PLAYER),
+            &damage_source,
+        );
+
+        // Sharpness is unconditional, unlike Smite: both targets move by the same
+        // amount. Vanilla counts `0.5 * level + 0.5`, so level 5 adds 3.
+        let on_zombie = modify_damage(&stack, &zombie_context, 7.0);
+        let on_spider = modify_damage(&stack, &spider_context, 7.0);
+        assert!(on_zombie > 7.0, "Sharpness must raise damage, got {on_zombie}");
+        assert_f32_eq(on_zombie, on_spider);
+    }
+
+    #[test]
     fn breach_modifies_armor_effectiveness() {
         init_vanilla_registry();
 
