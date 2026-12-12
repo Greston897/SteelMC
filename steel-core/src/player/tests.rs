@@ -2695,7 +2695,7 @@ fn shield_raise_delay_seconds() -> f32 {
 }
 
 /// Raises the test player's shield until vanilla's block delay has elapsed.
-fn raise_shield(player: &Player) {
+fn raise_shield(player: &Arc<Player>) {
     let player_entity: SharedEntity = Arc::<Player>::clone(player);
     player.inventory.lock().set_item_in_hand(
         InteractionHand::MainHand,
