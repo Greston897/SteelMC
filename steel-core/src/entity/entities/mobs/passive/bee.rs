@@ -20,6 +20,7 @@
 //! * the stinger count on the victim is cosmetic and not modelled.
 
 use std::iter::empty;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 use glam::DVec3;
@@ -79,6 +80,13 @@ pub struct BeeEntity {
     animal_base: AnimalBase,
     entity_data: SyncMutex<BeeEntityData>,
     anger: Arc<BeeAngerState>,
+    /// Lock-free mirror of the synced `HAS_STUNG_FLAG` bit.
+    ///
+    /// `tick_sting_death` and the anger bookkeeping test the sting state on
+    /// every tick of every bee, and reading it through `entity_data` would take
+    /// the same mutex that the synced-data writers contend for. The flag is
+    /// only ever written through `set_has_stung`, so it stays in sync.
+    has_stung: AtomicBool,
 }
 
 // SAFETY: This key is owned by Steel and uniquely identifies `BeeEntity`.
@@ -345,6 +353,7 @@ impl BeeEntity {
             animal_base,
             entity_data: SyncMutex::new(entity_data),
             anger,
+            has_stung: AtomicBool::new(false),
         }
     }
 
@@ -360,13 +369,18 @@ impl BeeEntity {
     }
 
     /// Whether this bee has used its sting.
+    ///
+    /// Reads the lock-free mirror instead of the synced-data mutex: the sting
+    /// countdown runs on every tick of every bee, and the mutex is shared with
+    /// all the other synced field writers.
     #[must_use]
     pub fn has_stung(&self) -> bool {
-        *self.entity_data.lock().flags.get() & HAS_STUNG_FLAG != 0
+        self.has_stung.load(Ordering::Acquire)
     }
 
     /// Sets the synchronized sting flag.
     pub fn set_has_stung(&self, value: bool) {
+        self.has_stung.store(value, Ordering::Release);
         self.set_bee_flag(HAS_STUNG_FLAG, value);
     }
 
@@ -411,8 +425,17 @@ impl BeeEntity {
     /// a fresh target starts the 20–39 second timer, and the anger lapses once
     /// the timer runs out.
     fn update_persistent_anger(&self, world: &World) {
-        let previous_target = self.mob_base().target(|_| true);
+        // Vanilla runs this every tick, but a calm bee with no target has
+        // nothing to update: no stale grudge to clear and no new target to
+        // promote. Both inputs are lock-free reads, so the common "idle bee"
+        // case costs two atomic loads instead of two mutex acquisitions plus a
+        // `can_attack` walk through the combat rules.
         let persistent = *self.anger.persistent_target.lock();
+        if !self.mob_base().has_target_hint() && persistent.is_none() {
+            return;
+        }
+
+        let previous_target = self.mob_base().target(|_| true);
 
         // Vanilla: a dead mob victim ends the grudge right away; dead players
         // are handled by `forgive_dead_players` in the hurt-by goal.

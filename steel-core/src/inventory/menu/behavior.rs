@@ -961,6 +961,18 @@ fn validate_component_hashes(hashed: &HashedPatchMap, patch: &DataComponentPatch
     use rustc_hash::FxHashSet;
     use steel_registry::data_components::ComponentPatchEntry;
 
+    // Fast path: an unmodified stack has an empty patch, and a well-behaved
+    // client reports an empty patch for it too. That is the overwhelmingly
+    // common comparison — menus re-check every slot of every player every tick
+    // — and both set constructions below would be built only to compare two
+    // empty sets.
+    if patch.is_empty()
+        && hashed.removed_components.is_empty()
+        && hashed.added_components.is_empty()
+    {
+        return true;
+    }
+
     // Removed components must match.
     let local_removed: FxHashSet<i32> = patch
         .iter_removed()

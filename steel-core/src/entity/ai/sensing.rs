@@ -16,8 +16,15 @@ impl Sensing {
     }
 
     /// Clears per-tick sensing results.
+    ///
+    /// A mob that never asked for a line-of-sight verdict last tick leaves this
+    /// map empty, which is the common case for a calm mob with no target.
+    /// `HashMap::clear` is a no-op on an empty map but the branch makes that
+    /// explicit for the caller's benefit.
     pub(crate) fn tick(&mut self) {
-        self.visibility.clear();
+        if !self.visibility.is_empty() {
+            self.visibility.clear();
+        }
     }
 
     /// Returns cached line-of-sight for `target_id`, computing it on first use.
