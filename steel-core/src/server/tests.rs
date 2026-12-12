@@ -4740,10 +4740,18 @@ fn operator_list_round_trips_across_a_restart_and_mirrors_permissions() {
 
             // Deleting the line is how an administrator revokes an operator
             // while the server is stopped.
-            let retained: Vec<&str> = extended
+            let mut retained: Vec<String> = extended
                 .lines()
                 .filter(|line| !line.contains(&extra_uuid.to_string()))
+                .map(str::to_owned)
                 .collect();
+            if let Some(last_entry) = retained
+                .iter_mut()
+                .rev()
+                .find(|line| !line.trim_start().starts_with(']'))
+            {
+                *last_entry = last_entry.trim_end_matches(',').to_owned();
+            }
             fs::write(&operator_path, format!("{}\n", retained.join("\n")))
                 .await
                 .expect("operator list should be editable");

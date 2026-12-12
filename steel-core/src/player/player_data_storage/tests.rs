@@ -664,6 +664,66 @@ fn global_file_roundtrip_preserves_last_active_domain() {
 }
 
 #[tokio::test]
+async fn operator_list_distinguishes_missing_from_empty() {
+    let root = temp_storage_root("operator-list-missing-empty");
+    let storage = match FilePlayerDataStorage::new(root.clone()).await {
+        Ok(storage) => storage,
+        Err(error) => panic!("test storage should initialize: {error}"),
+    };
+    let mut seed = PermissionSubjectIndex::new();
+    seed.set(
+        Uuid::from_u128(7),
+        PermissionSubjectState::new(vec!["op".to_owned()], PermissionSet::new()),
+    );
+    let names = BTreeMap::from([(Uuid::from_u128(7), "Steve".to_owned())]);
+
+    assert!(
+        storage
+            .read_operator_list()
+            .await
+            .expect("a missing operator list should not fail")
+            .is_none(),
+        "no file must be distinguishable from an empty list"
+    );
+
+    storage
+        .save_operator_list(b"[]\n")
+        .await
+        .expect("empty operator list should persist");
+    let empty = storage
+        .read_operator_list()
+        .await
+        .expect("empty operator list should read");
+    assert_eq!(empty.as_deref(), Some(&b"[]\n"[..]));
+
+    let file = match super::operators::encode_operator_index(&seed, &names) {
+        Ok(bytes) => bytes,
+        Err(error) => panic!("operator list should encode: {error}"),
+    };
+    storage
+        .save_operator_list(&file)
+        .await
+        .expect("operator list should persist");
+    let persisted = fs::read_to_string(storage.operator_list_file())
+        .await
+        .expect("oplist.json should exist at its documented path");
+    assert!(persisted.contains("\"name\":\"Steve\""), "{persisted}");
+    let reloaded = super::operators::parse_operator_index(
+        &storage
+            .read_operator_list()
+            .await
+            .expect("operator list should read")
+            .expect("operator list should exist"),
+    )
+    .expect("operator list should parse");
+    assert!(reloaded.get(Uuid::from_u128(7)).is_some());
+
+    fs::remove_dir_all(root)
+        .await
+        .expect("temporary storage should be removable");
+}
+
+#[tokio::test]
 async fn permission_subject_snapshot_removes_noncanonical_uuid_key() {
     let root = temp_storage_root("permission-uuid-key");
     let storage = match FilePlayerDataStorage::new(root.clone()).await {
