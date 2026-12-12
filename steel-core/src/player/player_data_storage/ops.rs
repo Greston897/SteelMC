@@ -23,6 +23,10 @@ use uuid::Uuid;
 const DEFAULT_OPERATOR_LEVEL: i32 = 4;
 
 /// One entry of vanilla `ops.json`.
+///
+/// The field names are vanilla's, not Rust's: `bypassesPlayerLimit` is what a
+/// Java server writes and what every vanilla tool expects, so the rename lives
+/// on the field instead of in a hand-written serializer.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct OperatorEntryFile {
