@@ -26,7 +26,8 @@ use super::player_data::{
 use crate::chunk_saver::PersistentEntity;
 use crate::config::StorageSelection;
 use crate::level_data::RespawnData;
-use crate::permission::{PermissionGroupsConfig, PermissionSubjectIndex};
+use crate::permission::PermissionGroupsConfig;
+use crate::permission::PermissionSubjectIndex;
 #[cfg(test)]
 use crate::permission::PermissionSubjectState;
 use crate::player::KnownPlayers;

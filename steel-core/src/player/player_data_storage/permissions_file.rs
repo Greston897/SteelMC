@@ -295,7 +295,7 @@ pub(super) fn parse_permissions_file(
 /// # Errors
 ///
 /// Returns an error when the document cannot be encoded as JSON.
-pub(super) fn encode_permissions_file(
+pub(crate) fn encode_permissions_file(
     groups: &PermissionGroupsConfig,
     subjects: &PermissionSubjectIndex,
     names: &BTreeMap<Uuid, String>,
