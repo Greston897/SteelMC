@@ -623,6 +623,16 @@ impl LivingEntity for BeeEntity {
         &self.living_base
     }
 
+    /// Vanilla `Bee` implements `FlyingAnimal`, so `travelInAir` keeps the
+    /// entity's own horizontal friction instead of the hard-coded `0.98`.
+    ///
+    /// Without this the bee shredded its momentum every tick: it accelerated,
+    /// stalled, and re-accelerated, which reads in game as the bee teleporting
+    /// between positions rather than flying.
+    fn is_flying_animal(&self) -> bool {
+        true
+    }
+
     fn get_health(&self) -> f32 {
         *self.entity_data.lock().living_entity().health.get()
     }
