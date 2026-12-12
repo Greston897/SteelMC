@@ -1,0 +1,240 @@
+name: MSPT paired A/B (branch head versus commit)
+
+# Paired before/after measurement on a single runner.
+#
+# The stress probes themselves are noisy across runners (idle, which is pure
+# scheduling overhead, correlates +0.59 with the Mixed average), so the
+# per-runner speed swings dominate a plain history comparison. This job builds
+# two test executables from two revisions, then alternates them on one runner
+# and reports the percentage delta per scenario and per profiler process.
+#
+# Inputs (workflow_dispatch), or defaults on push:
+#   base_sha  revision to use as the A side (default: the parent of head)
+#   head_sha  revision to use as the B side (default: the pushed commit)
+
+on:
+  push:
+    branches:
+      - arena/79fa1cf9-steelmc
+  workflow_dispatch:
+    inputs:
+      base_sha:
+        description: "A side revision (empty = parent of head)"
+        required: false
+        default: ""
+      head_sha:
+        description: "B side revision (empty = the dispatched commit)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  paired-ab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Resolve the two revisions
+        id: revs
+        shell: bash
+        run: |
+          set -euo pipefail
+          head="${{ inputs.head_sha }}"
+          [ -z "$head" ] && head="$GITHUB_SHA"
+          base="${{ inputs.base_sha }}"
+          [ -z "$base" ] && base="$(git rev-parse "$head^")"
+          git cat-file -e "$base^{commit}"
+          git cat-file -e "$head^{commit}"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+          echo "A side: $base"
+          echo "B side: $head"
+
+      - name: Build both probe executables
+        shell: bash
+        env:
+          RUSTFLAGS: -Dwarnings
+        run: |
+          set -euo pipefail
+          base="${{ steps.revs.outputs.base }}"
+          head="${{ steps.revs.outputs.head }}"
+          mkdir -p "$RUNNER_TEMP/sides" "$RUNNER_TEMP/bins"
+          for side in base head; do
+            rev="$base"
+            [ "$side" = head ] && rev="$head"
+            mkdir -p "$RUNNER_TEMP/sides/$side"
+            git archive "$rev" | tar -x -C "$RUNNER_TEMP/sides/$side"
+          done
+          build_probe() {
+            local dir="$1" label="$2"
+            (cd "$dir" && cargo test --profile evidence -p steel-core --lib \
+              server::mspt_profiler::tests:: --no-run --message-format=json > "$RUNNER_TEMP/$label.json")
+            python3 - "$RUNNER_TEMP/$label.json" "$RUNNER_TEMP/bins/$label" <<'PY'
+          import json, shutil, sys
+          executable = None
+          with open(sys.argv[1], encoding='utf-8') as stream:
+              for line in stream:
+                  item = json.loads(line)
+                  if item.get('reason') == 'compiler-artifact' and item.get('target', {}).get('name') == 'steel_core' and item.get('profile', {}).get('test') and item.get('executable'):
+                      executable = item['executable']
+          if executable is None:
+              raise SystemExit('test executable not found')
+          shutil.copy2(executable, sys.argv[2])
+          PY
+          }
+          build_probe "$RUNNER_TEMP/sides/base" base
+          build_probe "$RUNNER_TEMP/sides/head" head
+
+      - name: Run alternating probe groups
+        shell: bash
+        env:
+          STEEL_MSPT_STRESS_TICKS: "120"
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ab"
+          probes=(
+            server::mspt_profiler::tests::mspt_probe_idle_dimensions_baseline
+            server::mspt_profiler::tests::mspt_probe_entity_crowd_collision_and_ai
+            server::mspt_profiler::tests::mspt_probe_chunk_random_ticks_fluids_and_block_entities
+            server::mspt_profiler::tests::mspt_probe_real_mixed_server_workload_top_100
+            server::mspt_profiler::tests::mspt_probe_single_player_survival
+            server::mspt_profiler::tests::mspt_probe_hundred_players_scale
+          )
+          # Two full passes in opposite order: trend and drift both become visible.
+          for pass in 1 2; do
+            if [ "$pass" = 2 ]; then order='head base'; else order='base head'; fi
+            for side in $order; do
+              out="$RUNNER_TEMP/ab/pass$pass-$side"
+              mkdir -p "$out"
+              for probe in "${probes[@]}"; do
+                STEEL_MSPT_REPORT_DIR="$out" "$RUNNER_TEMP/bins/$side" "$probe" \
+                  --exact --nocapture --test-threads=1 > "$out/$probe.log" 2>&1
+              done
+            done
+          done
+
+      - name: Compare the passes
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/ab" "$RUNNER_TEMP/ab-report.txt" <<'PY'
+          import pathlib
+          import re
+          import statistics
+          import sys
+
+          root = pathlib.Path(sys.argv[1])
+          out_path = pathlib.Path(sys.argv[2])
+
+          SCENARIO = re.compile(r'^SCENARIO: (.+)$')
+          TICK = re.compile(r'^tick_ms: avg=([\d.]+) p50=[\d.]+ p95=([\d.]+) p99=([\d.]+) max=([\d.]+)')
+          PROCESS = re.compile(r'^#\d+\s+\| \w+\s+\| [^|]+ \| ([^|]+?) \| ([\d.]+) \|')
+
+          def read_run(directory):
+              """Return {scenario: (avg,p95,p99,max)} and {process: avg}."""
+              scenarios = {}
+              processes = {}
+              for path in sorted(directory.glob('*.txt')):
+                  for line in path.read_text(encoding='utf-8', errors='replace').splitlines():
+                      found = SCENARIO.match(line)
+                      if found:
+                          current = found.group(1)
+                          continue
+                      found = TICK.match(line)
+                      if found:
+                          scenarios[current] = tuple(float(value) for value in found.groups())
+                          continue
+                      found = PROCESS.match(line)
+                      if found:
+                          processes[found.group(1).strip()] = float(found.group(2))
+              return scenarios, processes
+
+          runs = {}
+          for pass_number in (1, 2):
+              for side in ('base', 'head'):
+                  directory = root / f'pass{pass_number}-{side}'
+                  if directory.is_dir():
+                      runs[(pass_number, side)] = read_run(directory)
+
+          def combined(side):
+              """Median over the passes, which cancels most of the drift."""
+              entries = [value for (pass_number, run_side), value in runs.items() if run_side == side]
+              scenarios, processes = {}, {}
+              if not entries:
+                  return scenarios, processes
+              keys = set.intersection(*(set(scenarios_) for scenarios_, _ in entries)) if entries else set()
+              for key in keys:
+                  columns = list(zip(*(scenarios_[key] for scenarios_, _ in entries)))
+                  scenarios[key] = tuple(statistics.median(column) for column in columns)
+              keys = set.intersection(*(set(processes_) for _, processes_ in entries)) if entries else set()
+              for key in keys:
+                  processes[key] = statistics.median(processes_[key] for _, processes_ in entries)
+              return scenarios, processes
+
+          base_scenarios, base_processes = combined('base')
+          head_scenarios, head_processes = combined('head')
+
+          def percent(old, new):
+              if old <= 0:
+                  return float('nan')
+              return 100.0 * (new - old) / old
+
+          lines = ['=== Paired MSPT A/B (median of two alternating passes) ===', '']
+          lines.append(f"{'scenario':52s} {'A avg':>8s} {'B avg':>8s} {'delta':>8s} {'A p95':>8s} {'B p95':>8s} {'delta':>8s}")
+          for key in sorted(base_scenarios):
+              if key not in head_scenarios:
+                  continue
+              old, new = base_scenarios[key], head_scenarios[key]
+              lines.append(
+                  f'{key[:52]:52s} {old[0]:8.3f} {new[0]:8.3f} {percent(old[0], new[0]):+7.1f}% '
+                  f'{old[1]:8.3f} {new[1]:8.3f} {percent(old[1], new[1]):+7.1f}%'
+              )
+          lines.append('')
+          lines.append(f"{'process':52s} {'A avg':>8s} {'B avg':>8s} {'delta':>8s}")
+          noticeable = []
+          for key in sorted(base_processes, key=lambda name: -base_processes[name]):
+              if key not in head_processes:
+                  continue
+              old, new = base_processes[key], head_processes[key]
+              delta = percent(old, new)
+              lines.append(f'{key[:52]:52s} {old:8.4f} {new:8.4f} {delta:+7.1f}%')
+              # Report only processes large enough for a percentage to mean something.
+              if old >= 0.05 and abs(delta) >= 10.0:
+                  noticeable.append((key, old, new, delta))
+          lines.append('')
+          if noticeable:
+              lines.append('Processes above 0.05 ms/tick with a >=10% delta (candidate regressions/wins):')
+              for key, old, new, delta in noticeable:
+                  lines.append(f'  {key:52s} {old:8.4f} -> {new:8.4f} ({delta:+.1f}%)')
+          else:
+              lines.append('No process above 0.05 ms/tick moved by 10% or more.')
+          report = '\n'.join(lines)
+          out_path.write_text(report, encoding='utf-8')
+          print(report)
+          PY
+
+      - name: Publish the paired report
+        if: always()
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ ! -s "$RUNNER_TEMP/ab-report.txt" ]; then
+            echo "no report was produced" >&2
+            exit 0
+          fi
+          {
+            echo "## Paired MSPT A/B: \`${{ steps.revs.outputs.base }}\` (A) versus \`${{ steps.revs.outputs.head }}\` (B)"
+            echo '```text'
+            cat "$RUNNER_TEMP/ab-report.txt"
+            echo '```'
+          } > "$RUNNER_TEMP/ab-comment.txt"
+          python3 .ci/report.py "Paired MSPT A/B (${{ steps.revs.outputs.base }}..${{ steps.revs.outputs.head }})" "$RUNNER_TEMP/ab-comment.txt"
