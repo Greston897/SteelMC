@@ -483,6 +483,11 @@ class Bot(threading.Thread):
         self._buf = bytearray()
         self.state = STATE_LOGIN
         self.loaded = False
+        # Stage the bot has reached, for diagnostics: 0=connect 1=login
+        # 2=config 3=play-waiting 4=in-world. Reported when a run ends with
+        # nobody in, which is otherwise indistinguishable from "never connected".
+        self.stage = 0
+        self.stage_note = ""
 
         self.x, self.y, self.z = anchor
         self.yaw = 0.0
@@ -712,6 +717,7 @@ class Bot(threading.Thread):
         if self.loaded:
             return
         self.loaded = True
+        self.stage = 4
         self._send(STATE_PLAY, SB_PLAY_PLAYER_LOADED, b"")
 
     def _answer_teleport(self) -> None:
@@ -755,8 +761,11 @@ class Bot(threading.Thread):
             self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             self.sock.settimeout(60)
             self._handshake()
+            self.stage = 1
             self._run_login()
+            self.stage = 2
             self._run_config()
+            self.stage = 3
 
             # Pump packets and move on a 50 ms cadence, in one thread.
             while not self.stop.is_set():
@@ -776,7 +785,8 @@ class Bot(threading.Thread):
                 if self.teleport_id is not None:
                     self._answer_teleport()
         except Exception as error:  # noqa: BLE001 - surfaced in the summary
-            self.error = f"{type(error).__name__}: {error}"
+            self.stage_note = f"failed at stage {self.stage}"
+            self.error = f"{type(error).__name__}: {error} (stage {self.stage})"
             if self.verbose:
                 print(f"[bot {self.index}] {self.error}", file=sys.stderr)
         finally:
@@ -880,6 +890,68 @@ def print_top(rows: list[dict], limit: int = 20) -> None:
         )
 
 
+def run_diagnose(args) -> int:
+    """Connect one bot and narrate every step.
+
+    This exists because "the connection was accepted but no player appeared"
+    has a dozen possible causes (online mode, encryption, compression,
+    server-full, duplicate UUID, a config kick) and the server log does not say
+    which. One traced bot does.
+    """
+    print(f"diagnose: {args.host}:{args.port} (rcon {args.rcon_port})")
+    stop = threading.Event()
+    bot = Bot(0, args.host, args.port, (0.0, 64.0, 0.0), roam_radius=0.0, stop=stop, verbose=True)
+
+    original_recv = bot._recv
+    original_send = bot._send
+
+    def traced_recv() -> tuple[int, Buffer]:
+        packet_id, body = original_recv()
+        print(
+            f"  <- cb {hex(packet_id)} ({len(body.data)} bytes) "
+            f"[stage {bot.stage} comp={bot.compression} enc={bot.cipher is not None}]",
+            flush=True,
+        )
+        return packet_id, body
+
+    def traced_send(state: int, packet_id: int, body: bytes) -> None:
+        print(
+            f"  -> sb {hex(packet_id)} ({len(body)} bytes) "
+            f"[comp={bot.compression} enc={bot.cipher is not None}]",
+            flush=True,
+        )
+        original_send(state, packet_id, body)
+
+    bot._recv = traced_recv
+    bot._send = traced_send
+
+    bot.start()
+    deadline = time.monotonic() + 45.0
+    while time.monotonic() < deadline:
+        if bot.loaded or bot.error or not bot.is_alive():
+            break
+        time.sleep(0.5)
+    stop.set()
+
+    print()
+    if bot.loaded:
+        print(f"RESULT: joined the world (stage {bot.stage}, {bot.packets_in} packets in)")
+        print("The protocol path works; if a 100-bot run still shows nobody in,")
+        print("the server is refusing or dropping them (max_players, whitelist,")
+        print("duplicate names, or the server log will say).")
+        return 0
+
+    print(f"RESULT: did NOT join (stage {bot.stage})")
+    if bot.error:
+        print(f"  error: {bot.error}")
+    else:
+        print("  no error: the server stopped answering")
+    print()
+    print("stage meaning: 0=connecting 1=login 2=configuration 3=waiting for play login 4=in world")
+    print("Look at loadtest-run/server.log for the same moment.")
+    return 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Load-test SteelMC with 100 walking bots and dump the MSPT profiler report."
@@ -900,10 +972,18 @@ def main() -> int:
     parser.add_argument("--start-args", default="", help="extra args for --start-server")
     parser.add_argument("--boot-timeout", type=float, default=180.0)
     parser.add_argument("--verbose", action="store_true")
+    parser.add_argument(
+        "--diagnose",
+        action="store_true",
+        help="connect a single bot and trace every packet/stage, then exit",
+    )
     args = parser.parse_args()
 
     outdir = Path(args.out)
     outdir.mkdir(parents=True, exist_ok=True)
+
+    if args.diagnose:
+        return run_diagnose(args)
 
     server: subprocess.Popen | None = None
     if args.start_server:
@@ -941,10 +1021,25 @@ def main() -> int:
             time.sleep(args.ramp / max(1, len(bots) - 1))
 
     join_deadline = time.monotonic() + args.boot_timeout
+    last_report = 0.0
     while time.monotonic() < join_deadline:
         joined = sum(1 for bot in bots if bot.loaded)
         if joined >= args.bots:
             break
+        # A silent wait is impossible to diagnose: show which stage the bots
+        # are stuck on, once a second, so a stalled run says why it stalled.
+        if time.monotonic() - last_report >= 2.0:
+            last_report = time.monotonic()
+            stages = [0, 0, 0, 0, 0]
+            for bot in bots:
+                if bot.stage < len(stages):
+                    stages[bot.stage] += 1
+            print(
+                f"  joining: {joined}/{args.bots} in world | "
+                f"connecting={stages[0]} login={stages[1]} config={stages[2]} "
+                f"play-wait={stages[3]} | failed={sum(1 for b in bots if b.error)}",
+                flush=True,
+            )
         time.sleep(1.0)
     joined = sum(1 for bot in bots if bot.loaded)
     failed = [bot for bot in bots if bot.error]
@@ -954,6 +1049,26 @@ def main() -> int:
         print(f"failed: {len(failed)} (first: {failed[0].error})", file=sys.stderr)
 
     if joined == 0:
+        # Nothing got in. Print every distinct failure so the next step is
+        # obvious instead of "accepted a connection and nothing happened".
+        seen: dict[str, int] = {}
+        for bot in failed:
+            key = bot.error.split(" (stage")[0] if bot.error else "no error, stalled"
+            seen[key] = seen.get(key, 0) + 1
+        still = [bot for bot in bots if not bot.error and not bot.loaded]
+        stages = {stage: sum(1 for b in still if b.stage == stage) for stage in range(5)}
+        print(
+            "no bot reached the world.\n"
+            f"  stalled (no error): {len(still)} by stage {dict(sorted(stages.items()))}\n"
+            "  (stage 0=connect 1=login 2=config 3=waiting-for-play-login 4=in world)",
+            file=sys.stderr,
+        )
+        for reason, count in sorted(seen.items(), key=lambda kv: -kv[1]):
+            print(f"  {count:>3}x {reason}", file=sys.stderr)
+        print(
+            "\n  Check loadtest-run/server.log for the matching server-side reason.",
+            file=sys.stderr,
+        )
         stop.set()
         _stop_server(server)
         return 1
