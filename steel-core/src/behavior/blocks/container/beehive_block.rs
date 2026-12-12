@@ -473,7 +473,7 @@ mod tests {
         assert!(world.add_player(Arc::clone(&player), ResetReason::InitialJoin));
         let player_entity: SharedEntity = Arc::<Player>::clone(&player);
         // Vanilla only turns bees within four blocks of the breaker on them.
-        player.base.set_position_local(DVec3::new(8.5, 65.0, 8.5));
+        player.base().set_position_local(DVec3::new(8.5, 65.0, 8.5));
         let behavior = BeehiveBlock::new(&vanilla_blocks::BEE_NEST);
         let state = vanilla_blocks::BEE_NEST.default_state();
 
