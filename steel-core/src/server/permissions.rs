@@ -143,26 +143,25 @@ impl Server {
         Ok((updated, result))
     }
 
-    /// Loads the operator set from `oplist.json` and merges it into the
-    /// permission snapshots loaded from `player_permissions.toml`.
+    /// Reconciles the operator set in `oplist.json` with the permission state.
     ///
-    /// `oplist.json` is the only source of operator grants, so an entry added to
-    /// it while the server was stopped is granted on the next start. The
-    /// permission TOML keeps its own richer state: an entry that already exists
-    /// there keeps its groups and rules and only gains the operator group.
+    /// An existing operator list is authoritative: `op` is granted exactly to the
+    /// players it names, so deleting a line is how an administrator revokes an
+    /// operator while the server is stopped. A missing file is the migration
+    /// case — the operator entries already in `player_permissions.toml` are
+    /// written out and nothing is revoked.
     ///
     /// # Errors
     ///
     /// Returns a storage error when a file cannot be read or written.
-    pub(super) async fn import_operator_list(&self) -> io::Result<usize> {
+    pub(super) async fn import_operator_list(&self) -> io::Result<()> {
         let mut states = self.player_permission_states.read().clone();
-        let imported = self.player_data_storage.load_operator_list().await?;
-        if imported.is_empty() {
-            return Ok(0);
-        }
+        let Some(operators) = self.player_data_storage.load_operator_list().await? else {
+            return Ok(());
+        };
 
-        let mut changed = 0;
-        for (uuid, state) in imported.entries() {
+        let mut changed = false;
+        for (uuid, state) in operators.entries() {
             let merged = match states.get(uuid) {
                 Some(existing) => merge_operator_groups(existing, state),
                 None => state.clone(),
@@ -171,19 +170,44 @@ impl Server {
                 continue;
             }
             states.set(uuid, merged);
-            changed += 1;
-        }
-        if changed == 0 {
-            return Ok(0);
+            changed = true;
         }
 
+        let listed = operator_subset(&operators);
+        let mut revoked = Vec::new();
+        for (uuid, state) in states.entries() {
+            if state.groups().iter().any(|group| group == OP_GROUP)
+                && listed.get(uuid).is_none()
+            {
+                let mut groups = state.groups().to_vec();
+                groups.retain(|group| group != OP_GROUP);
+                states.set(
+                    uuid,
+                    PermissionSubjectState::new_with_metadata(
+                        groups,
+                        state.overrides().clone(),
+                        state.metadata_overrides().clone(),
+                    ),
+                );
+                revoked.push(uuid);
+            }
+        }
+        changed |= !revoked.is_empty();
+
+        if !changed {
+            return Ok(());
+        }
         self.player_data_storage
             .save_permission_subjects(&states)
             .await?;
-        *self.player_permission_states.write() = states.clone();
-        self.write_operator_list(&states).await?;
-        log::info!("Imported {changed} operator(s) from oplist.json");
-        Ok(changed)
+        *self.player_permission_states.write() = states;
+        if !revoked.is_empty() {
+            log::info!(
+                "Revoked operator from {} player(s) missing from oplist.json",
+                revoked.len()
+            );
+        }
+        Ok(())
     }
 
     /// Rewrites `oplist.json` from the current published permission state.

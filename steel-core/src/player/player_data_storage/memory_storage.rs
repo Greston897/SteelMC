@@ -18,7 +18,7 @@ struct MemoryState {
     domain_players: FxHashMap<String, FxHashMap<Uuid, PersistentPlayerData>>,
     global_players: FxHashMap<Uuid, GlobalPlayerData>,
     permission_subjects: PermissionSubjectIndex,
-    operator_list: Vec<u8>,
+    operator_list: Option<Vec<u8>>,
     known_players: KnownPlayers,
 }
 
@@ -63,13 +63,12 @@ impl MemoryPlayerDataStorage {
     }
 
     pub(crate) fn save_operator_list(&self, bytes: &[u8]) {
-        self.state.lock().operator_list = bytes.to_vec();
+        self.state.lock().operator_list = Some(bytes.to_vec());
     }
 
-    pub(crate) fn load_operator_list(&self) -> PermissionSubjectIndex {
-        let bytes = self.state.lock().operator_list.clone();
-        super::operators::parse_operator_index(&bytes)
-            .unwrap_or_else(|_| PermissionSubjectIndex::new())
+    pub(crate) fn load_operator_list(&self) -> Option<PermissionSubjectIndex> {
+        let bytes = self.state.lock().operator_list.clone()?;
+        super::operators::parse_operator_index(&bytes).ok()
     }
 
     /// Mirrors the file backend: the publication lock is held across `is_current`

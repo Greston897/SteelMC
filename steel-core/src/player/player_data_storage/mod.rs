@@ -368,11 +368,12 @@ impl PlayerDataStorage {
 
     /// Loads Steel's vanilla-compatible `oplist.json`.
     ///
-    /// A missing file means "no operators", never "keep whatever is in memory":
-    /// the file is the only source of operator grants, so removing an entry is
-    /// exactly how an administrator revokes an operator offline. A corrupt file
-    /// is a startup error rather than a silent wipe, like the permission file.
-    pub async fn load_operator_list(&self) -> io::Result<PermissionSubjectIndex> {
+    /// `None` means the file does not exist, which is different from an existing
+    /// empty list: a missing file lets a server migrate the operators it already
+    /// has in `player_permissions.toml`, while an existing list is authoritative
+    /// and an absent entry revokes the operator. A corrupt file is a startup
+    /// error rather than a silent wipe, like the permission file.
+    pub async fn load_operator_list(&self) -> io::Result<Option<PermissionSubjectIndex>> {
         let bytes = match &self.backend {
             PlayerDataStorageBackend::File(storage) => storage.read_operator_list().await?,
             PlayerDataStorageBackend::Memory(storage) => {
@@ -380,9 +381,9 @@ impl PlayerDataStorage {
             }
         };
         let Some(bytes) = bytes else {
-            return Ok(PermissionSubjectIndex::new());
+            return Ok(None);
         };
-        parse_operator_index(&bytes)
+        parse_operator_index(&bytes).map(Some)
     }
 
     /// Persists the complete operator set as vanilla-shaped `oplist.json`.

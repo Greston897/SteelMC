@@ -14,7 +14,9 @@
 //! written with the extra fields below so the file is a complete, self-contained
 //! backup of the operator set rather than a lossy export. Vanilla readers ignore
 //! unknown fields, and omitting the extra fields on read restores the vanilla
-//! defaults, which is what makes hand-written vanilla files importable.
+//! defaults — every listed entry is an operator, so a line without `groups` is
+//! read as the built-in `op` group. That is what makes hand-written vanilla
+//! entries importable.
 //!
 //! ```json
 //! [{"uuid":"…","name":"Steve","level":4,"bypassesPlayerLimit":false,
@@ -29,10 +31,10 @@ use tokio::io;
 use uuid::Uuid;
 
 use crate::permission::{
-    PermissionEntry, PermissionKey, PermissionMetadataEntry, PermissionMetadataExpression,
-    PermissionMetadataSet, PermissionMetadataValue, PermissionRuleContext,
-    PermissionRuleExpression, PermissionSegment, PermissionSet, PermissionState,
-    PermissionSubjectIndex, PermissionSubjectState,
+    OP_GROUP, PermissionEntry, PermissionKey, PermissionMetadataEntry,
+    PermissionMetadataExpression, PermissionMetadataSet, PermissionMetadataValue,
+    PermissionRuleContext, PermissionRuleExpression, PermissionSegment, PermissionSet,
+    PermissionState, PermissionSubjectIndex, PermissionSubjectState,
 };
 
 /// Vanilla `op-permission-level` default (`server.properties`).
@@ -134,8 +136,15 @@ impl OperatorEntryFile {
                 entry.value,
             ));
         }
+        // Every entry of an operator list is an operator by definition. A vanilla
+        // or hand-written line omits `groups`, so the built-in operator group is
+        // implied rather than lost on read.
+        let mut groups = self.groups;
+        if !groups.iter().any(|group| group == OP_GROUP) {
+            groups.push(OP_GROUP.to_owned());
+        }
         Ok(PermissionSubjectState::new_with_metadata(
-            self.groups,
+            groups,
             overrides,
             metadata,
         ))
@@ -398,6 +407,25 @@ mod tests {
         };
         assert_eq!(state.groups(), ["op".to_owned()].as_slice());
         assert_eq!(state.metadata_overrides().entries(), []);
+    }
+
+    #[test]
+    fn explicit_groups_without_op_gain_the_operator_group() {
+        let uuid = Uuid::from_u128(6);
+        let text = format!(
+            r#"[{{"uuid":"{uuid}","name":"Helper","level":4,"bypassesPlayerLimit":false,
+                "groups":["builder"]}}]"#
+        );
+
+        let parsed = match parse_operator_index(text.as_bytes()) {
+            Ok(parsed) => parsed,
+            Err(error) => panic!("operator list should parse: {error}"),
+        };
+
+        let Some(state) = parsed.get(uuid) else {
+            panic!("operator should be loaded");
+        };
+        assert_eq!(state.groups(), ["builder".to_owned(), "op".to_owned()].as_slice());
     }
 
     #[test]

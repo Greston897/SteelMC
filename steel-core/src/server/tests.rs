@@ -4738,7 +4738,29 @@ fn operator_list_round_trips_across_a_restart_and_mirrors_permissions() {
                 "importing an operator must not drop the other groups"
             );
 
-            shutdown_server(&second, &save_root).await;
+            // Deleting the line is how an administrator revokes an operator
+            // while the server is stopped.
+            let retained: Vec<&str> = extended
+                .lines()
+                .filter(|line| !line.contains(&extra_uuid.to_string()))
+                .collect();
+            fs::write(&operator_path, format!("{}\n", retained.join("\n")))
+                .await
+                .expect("operator list should be editable");
+            drop(second);
+            let third = offline_server(runtime, &save_root, UNROUTABLE_SERVICES)
+                .await
+                .expect("the server should restart after an operator edit");
+            assert!(
+                !third.is_operator(extra_uuid),
+                "a deleted entry must revoke the operator"
+            );
+            assert!(
+                third.is_operator(operator_uuid),
+                "other operators must stay untouched"
+            );
+
+            shutdown_server(&third, &save_root).await;
         });
     });
 }
