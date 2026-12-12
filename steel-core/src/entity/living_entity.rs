@@ -1270,6 +1270,26 @@ pub trait LivingEntity: Entity {
         }
     }
 
+    /// Returns whether the attacker's main-hand weapon carries the vanilla
+    /// `disable_blocking_for_seconds` component (every axe) with a positive value,
+    /// i.e. whether this hit is going to knock the shield down.
+    ///
+    /// Mirrors the lookup `apply_weapon_shield_disable` performs, so the two stay
+    /// in sync about which hits replace the block sound with the shield-break one.
+    fn incoming_weapon_disables_shield(&self, source: &DamageSource) -> bool {
+        let Some(attacker) = source.direct_entity().and_then(|entity| entity.as_living_entity())
+        else {
+            return false;
+        };
+        let mut seconds = 0.0_f32;
+        attacker.with_equipment_slot(EquipmentSlot::MainHand, &mut |stack| {
+            if let Some(weapon) = stack.get(WEAPON) {
+                seconds = weapon.disable_blocking_for_seconds;
+            }
+        });
+        seconds > 0.0
+    }
+
     /// Vanilla `LivingEntity.blockUsingItem`: applies the shield's
     /// `blocks_attacks` damage reduction when the entity blocks an attack that
     /// arrives inside the blocking arc.
@@ -1340,8 +1360,15 @@ pub trait LivingEntity: Entity {
         }
         damage_blocked = damage_blocked.clamp(0.0, damage);
         if damage_blocked > 0.0 {
-            // Vanilla plays the shield's own block sound on a successful block.
-            self.play_sound(&sound_events::ITEM_SHIELD_BLOCK, 1.0, 1.0);
+            // Vanilla `Player.hurtServer` calls `hurtCurrentlyUsedShield`, which plays
+            // `SoundEvents.SHIELD_BLOCK`; an axe hit then runs
+            // `Player.disableBlockingForSeconds`, whose `SHIELD_BREAK` sound replaces
+            // it. Steel used to play both back to back, which reads as a muffled,
+            // non-vanilla thud layered over the block clang. Suppress the block
+            // sound whenever the incoming blow is going to disable the shield.
+            if !self.incoming_weapon_disables_shield(source) {
+                self.play_sound(&sound_events::ITEM_SHIELD_BLOCK, 1.0, 1.0);
+            }
             self.damage_blocking_item(&blocks_attacks, source, damage_blocked);
         }
         damage - damage_blocked

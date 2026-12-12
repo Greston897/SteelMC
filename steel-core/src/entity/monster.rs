@@ -25,6 +25,7 @@ const THUNDERING_SKY_DARKENING: u8 = 10;
 const BRIGHT_LIGHT_NO_ACTION_TIME_INCREMENT: i32 = 2;
 const SKY_LIGHT_SPAWN_ROLL_BOUND: i32 = 32;
 
+
 /// Marks hostile entities, including those outside the `Monster` hierarchy.
 /// Shared rules use this marker to reject leashing.
 pub trait Enemy {}

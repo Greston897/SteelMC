@@ -73,6 +73,18 @@ impl NearestAttackableTargetGoal {
         Self::new_for_players_with_interval(DEFAULT_RANDOM_INTERVAL, must_see, false, selector)
     }
 
+    /// Vanilla `Spider.getTargetPredicate`: a player target that is only acquired
+    /// while the mob itself stands in spawn-darkness.
+    #[must_use]
+    pub(crate) fn new_for_players_in_darkness(
+        must_see: bool,
+        selector: impl Fn(&dyn LivingEntity, &World) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        let mut goal = Self::new_for_players(must_see, selector);
+        goal.target_conditions = goal.target_conditions.clone().only_in_darkness();
+        goal
+    }
+
     #[must_use]
     pub(crate) fn new_for_players_with_interval(
         random_interval: i32,

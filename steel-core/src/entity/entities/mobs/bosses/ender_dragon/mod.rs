@@ -1197,8 +1197,15 @@ impl EnderDragonEntity {
 
     /// The part a damage source is striking, resolved by ray.
     ///
-    /// Falls back to the body when the source carries no position at all, which is
-    /// vanilla's behaviour for positional damage with no reachable origin.
+    /// Vanilla resolves a hit through the part list (`EnderDragon.hurt(LivingEntity)`
+    /// walks the boxes with the attacker's eye ray) and falls back to the body when
+    /// nothing matched. Steel has no per-part entity entities, so the same result is
+    /// derived by clipping the source ray against the eight part boxes.
+    ///
+    /// The ray is extended past the dragon's centre so a melee hit that lands on a
+    /// wing flank, or an arrow that stops short of the body, still resolves to the
+    /// part it actually touched instead of silently degrading to the quarter-damage
+    /// body. Only a source with no position at all falls back to the body.
     fn part_for_damage(&self, source: &DamageSource) -> usize {
         let Some(from) = source.source_position().or_else(|| {
             source
@@ -1208,10 +1215,23 @@ impl EnderDragonEntity {
             return DRAGON_PART_BODY;
         };
         let to = self.position();
-        self.phases
-            .lock()
+        let parts = self.phases.lock();
+        if let Some(part) = parts.parts.hit_part(from, to) {
+            return part;
+        }
+        // The segment from the attacker to the centre can miss every box (the wings
+        // and tail splay far past the hitbox centre). Vanilla would still attribute
+        // such a hit to the part the ray entered first, so search a segment that runs
+        // all the way through the dragon instead of giving up on the body.
+        let direction = to - from;
+        if direction.length_squared() < f64::EPSILON {
+            return DRAGON_PART_BODY;
+        }
+        let beyond = to + direction;
+        parts
             .parts
-            .hit_part(from, to)
+            .hit_part(from, beyond)
+            .or_else(|| parts.parts.closest_part_to(from))
             .unwrap_or(DRAGON_PART_BODY)
     }
 

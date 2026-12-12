@@ -100,9 +100,11 @@ impl CaveSpiderEntity {
 
             let mut target_selector = mob_base.target_selector().lock();
             target_selector.add_goal(1, HurtByTargetGoal::new().set_alert_others(empty()));
+            // Vanilla `CaveSpider` inherits `Spider.getTargetPredicate`, so the
+            // light gate applies here too.
             target_selector.add_goal(
                 2,
-                NearestAttackableTargetGoal::new_for_players(true, |_, _| true),
+                NearestAttackableTargetGoal::new_for_players_in_darkness(true, |_, _| true),
             );
         }
 

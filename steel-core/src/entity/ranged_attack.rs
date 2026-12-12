@@ -93,7 +93,16 @@ pub fn shoot_arrow(
 
     let shared: SharedEntity = Arc::<ArrowEntity>::clone(&arrow);
     if let Err(error) = world.try_add_entity(shared) {
-        log::debug!("failed to spawn mob arrow: {error}");
+        // A failed spawn silently disarms the shooter, which is exactly what a
+        // "skeletons stopped shooting" report looks like. The chunk under the
+        // shooter is normally loaded because the shooter itself lives there, but a
+        // shooter standing on a chunk border can clip its own arrow into a chunk
+        // that is only half-loaded, so surface the reason instead of swallowing it.
+        log::warn!(
+            "failed to spawn mob arrow from {} at {:?}: {error}",
+            shooter.uuid(),
+            from
+        );
         return None;
     }
     Some(arrow)

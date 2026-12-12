@@ -6,9 +6,9 @@
 //! hostile target selector. Daylight burning is driven by the
 //! `minecraft:burn_in_daylight` entity type tag, not by this file.
 //!
-//! Deviations (deliberate, documented in `STATE-26.3-RU.md`):
-//! * vanilla spiders stop being hostile in bright light (they only retaliate);
-//!   Steel keeps the plain hostile target selector, so they always attack.
+//! Hostility follows vanilla `Spider.getTargetPredicate`: spiders only chase a
+//! player while the position they spawned in is dark enough
+//! (`Monster.isDarkEnoughToSpawn`), and merely retaliate in bright light.
 
 use std::iter::empty;
 use std::sync::Weak;
@@ -91,9 +91,11 @@ impl SpiderEntity {
 
             let mut target_selector = mob_base.target_selector().lock();
             target_selector.add_goal(1, HurtByTargetGoal::new().set_alert_others(empty()));
+            // Vanilla `Spider.getTargetPredicate` chains
+            // `super.getTargetPredicate(target) -> isDarkEnoughToSpawn(target)`.
             target_selector.add_goal(
                 2,
-                NearestAttackableTargetGoal::new_for_players(true, |_, _| true),
+                NearestAttackableTargetGoal::new_for_players_in_darkness(true, |_, _| true),
             );
         }
 

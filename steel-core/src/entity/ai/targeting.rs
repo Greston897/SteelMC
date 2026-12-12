@@ -3,9 +3,12 @@ use std::sync::Arc;
 use steel_utils::types::Difficulty;
 
 use crate::entity::LivingEntity;
-use crate::world::World;
+use crate::world::{LevelReader, World};
 
 const MIN_VISIBILITY_DISTANCE_FOR_INVISIBLE_TARGET: f64 = 2.0;
+
+/// Vanilla `Entity.isInDarkEnoughToSpawn` cut-off on the light-curved brightness.
+pub(crate) const DARK_ENOUGH_TO_SPAWN_CUTOFF: f32 = 0.5;
 
 pub(crate) type TargetingSelector = Arc<dyn Fn(&dyn LivingEntity, &World) -> bool + Send + Sync>;
 
@@ -15,6 +18,10 @@ pub(crate) struct TargetingConditions {
     range: f64,
     check_line_of_sight: bool,
     test_invisible: bool,
+    /// Vanilla `DragonHurtByTargetGoal`-style extra gate: the *targeter* must stand
+    /// in a spot dark enough for a monster to spawn. Used by `Spider.getTargetPredicate`
+    /// and `CaveSpider`'s inherited predicate.
+    requires_darkness: bool,
     selector: Option<TargetingSelector>,
 }
 
@@ -35,6 +42,7 @@ impl TargetingConditions {
             range: -1.0,
             check_line_of_sight: true,
             test_invisible: true,
+            requires_darkness: false,
             selector: None,
         }
     }
@@ -42,6 +50,15 @@ impl TargetingConditions {
     #[must_use]
     pub(crate) const fn range(mut self, range: f64) -> Self {
         self.range = range;
+        self
+    }
+
+    /// Vanilla `Spider.getTargetPredicate`: only acquires targets while the
+    /// monster itself stands in a spot dark enough for a monster to spawn,
+    /// i.e. `Monster.isDarkEnoughToSpawn` (`light-curved brightness < 0.5`).
+    #[must_use]
+    pub(crate) const fn only_in_darkness(mut self) -> Self {
+        self.requires_darkness = true;
         self
     }
 
@@ -89,6 +106,18 @@ impl TargetingConditions {
             return !self.is_combat
                 || target.can_be_seen_as_enemy() && world.difficulty() != Difficulty::Peaceful;
         };
+
+        // Vanilla `Spider.getTargetPredicate` adds
+        // `entity -> isDarkEnoughToSpawn(entity)`: a spider only *acquires* a player
+        // while the spider's own feet block is dark enough for a monster to spawn.
+        // Once acquired, `HurtByTargetGoal` still runs without this gate, so a
+        // spider in daylight keeps retaliating exactly like a vanilla one.
+        if self.requires_darkness
+            && world.light_level_dependent_magic_value(targeter.block_position())
+                >= DARK_ENOUGH_TO_SPAWN_CUTOFF
+        {
+            return false;
+        }
 
         // Reject by distance before the expensive survivability predicates.
         //
@@ -165,7 +194,7 @@ mod tests {
     use crate::behavior::init_behaviors;
     use crate::entity::{Entity, EntityBase, LivingEntityBase, Mob, MobBase};
     use crate::test_support::{fresh_test_world, insert_ready_full_chunk};
-    use crate::world::World;
+    use crate::world::{LevelReader, World};
 
     struct HoveringTestMob {
         base: EntityBase,
@@ -264,6 +293,36 @@ mod tests {
                 .ignore_line_of_sight()
                 .test(world.as_ref(), Some(&targeter), &target),
             "the same target should be picked once sight is not required"
+        );
+    }
+
+    #[test]
+    fn darkness_gate_rejects_a_target_across_the_daylight_cutoff() {
+        init_vanilla_registry();
+        init_behaviors();
+        let world_fixture = fresh_test_world("targeting_darkness_gate");
+        let world = &world_fixture.world;
+        let origin = BlockPos::new(0, 64, 0);
+        insert_ready_full_chunk(world, ChunkPos::from_block_pos(origin));
+        let targeter = HoveringTestMob::new(1, DVec3::new(0.5, 64.0, 0.5), Arc::downgrade(world));
+        let target = HoveringTestMob::new(2, DVec3::new(2.5, 64.0, 0.5), Arc::downgrade(world));
+
+        let is_dark =
+            |world: &World| world.light_level_dependent_magic_value(origin) < DARK_ENOUGH_TO_SPAWN_CUTOFF;
+
+        // Whatever the fixture's default light is, the two branches must disagree:
+        // the gate is exactly the vanilla `getLightLevelDependentMagicValue(pos) < 0.5`
+        // comparison, so flipping the gate's expectation has to flip the result.
+        let gated = TargetingConditions::for_non_combat().only_in_darkness();
+        let ungated = TargetingConditions::for_non_combat();
+        assert!(
+            ungated.test(world.as_ref(), Some(&targeter), &target),
+            "the ungated predicate must accept a visible target in any light"
+        );
+        assert_eq!(
+            gated.test(world.as_ref(), Some(&targeter), &target),
+            is_dark(world.as_ref()),
+            "the darkness gate must accept exactly the positions below the vanilla 0.5 cut-off"
         );
     }
 

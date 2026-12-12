@@ -236,6 +236,34 @@ impl DragonParts {
         best.map(|(index, _)| index)
     }
 
+    /// Returns the part whose box is closest to `point`.
+    ///
+    /// Used as the last resort when a damage ray misses every box: vanilla still
+    /// attributes such a hit to a part (the body is the fallback), and picking the
+    /// nearest part is strictly closer to the vanilla attribution than always
+    /// returning the body.
+    #[must_use]
+    pub fn closest_part_to(&self, point: DVec3) -> Option<usize> {
+        let mut best: Option<(usize, f64)> = None;
+        for index in 0..DRAGON_PART_COUNT {
+            let Some(box_) = self.bounding_box(index) else {
+                continue;
+            };
+            let min = box_.min_corner();
+            let max = box_.max_corner();
+            let nearest = DVec3::new(
+                point.x.clamp(min.x, max.x),
+                point.y.clamp(min.y, max.y),
+                point.z.clamp(min.z, max.z),
+            );
+            let distance = nearest.distance_squared(point);
+            if best.is_none_or(|(_, current)| distance < current) {
+                best = Some((index, distance));
+            }
+        }
+        best.map(|(index, _)| index)
+    }
+
     /// Returns the part whose box contains `point`.
     #[must_use]
     pub fn part_containing(&self, point: DVec3) -> Option<usize> {
@@ -359,6 +387,42 @@ mod tests {
         assert_eq!(box_.max_x(), 2.5);
         assert_eq!(box_.min_y(), 100.0);
         assert_eq!(box_.max_y(), 103.0);
+    }
+
+    #[test]
+    fn closest_part_finds_the_flank_a_centre_ray_would_miss() {
+        let mut parts = DragonParts::new();
+        let origin = DVec3::new(0.0, 100.0, 0.0);
+        // Body sits on the centre line; a wing is parked well off to the side, the
+        // way the real wing box splays out past the dragon's 16x8 hitbox centre.
+        parts.tick_part(DRAGON_PART_BODY, origin, DVec3::ZERO);
+        let wing = DVec3::new(6.0, 100.0, 0.0);
+        parts.tick_part(DRAGON_PART_WING1, wing, DVec3::ZERO);
+        for index in [
+            DRAGON_PART_HEAD,
+            DRAGON_PART_NECK,
+            DRAGON_PART_TAIL1,
+            DRAGON_PART_TAIL2,
+            DRAGON_PART_TAIL3,
+            DRAGON_PART_WING2,
+        ] {
+            parts.tick_part(index, DVec3::new(0.0, 500.0, 0.0), DVec3::ZERO);
+        }
+
+        // An attacker standing next to the wing, aiming at the dragon's centre, has a
+        // ray that misses the wing box (it runs above/below the splayed box) and
+        // would otherwise degrade to the body.
+        let attacker = DVec3::new(6.0, 104.0, 0.0);
+        assert_eq!(
+            parts.closest_part_to(attacker),
+            Some(DRAGON_PART_WING1),
+            "a hit beside the wing must resolve to that wing, not the body"
+        );
+        assert_eq!(
+            parts.closest_part_to(DVec3::new(0.5, 101.0, 0.5)),
+            Some(DRAGON_PART_BODY),
+            "a hit on the centre line still resolves to the body"
+        );
     }
 
     #[test]
