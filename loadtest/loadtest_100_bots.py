@@ -275,7 +275,7 @@ class AesCfb8:
 
     `decrypt` cannot use that trick (its inputs are the ciphertext bytes, which
     are exactly what advances the register), so it stays per byte. Bots mostly
-    send, and inbound packets are tiny, so this is the right side to optimise.
+    send, and inbound packets are tiny, so this is the right side to speed up.
     """
 
     def __init__(self, key: bytes, iv: bytes):
@@ -527,7 +527,7 @@ class Bot(threading.Thread):
         Decryption has to happen once per received chunk and the result has to
         be kept, because CFB8 is a stream cipher: decrypting the same bytes
         twice, or decrypting a short read separately from the rest of its
-        chunk, desynchronises the shift register and every later packet is
+        chunk, knocks the shift register out of step and every later packet is
         garbage. The plaintext buffer is what `_read_exact` consumes.
         """
         chunk = self.sock.recv(8192)

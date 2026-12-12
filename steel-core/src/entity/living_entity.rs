@@ -1277,7 +1277,9 @@ pub trait LivingEntity: Entity {
     /// Mirrors the lookup `apply_weapon_shield_disable` performs, so the two stay
     /// in sync about which hits replace the block sound with the shield-break one.
     fn incoming_weapon_disables_shield(&self, source: &DamageSource) -> bool {
-        let Some(attacker) = source.direct_entity().and_then(|entity| entity.as_living_entity())
+        let Some(attacker) = source
+            .direct_entity()
+            .and_then(|entity| entity.as_living_entity())
         else {
             return false;
         };

@@ -307,8 +307,9 @@ mod tests {
         let targeter = HoveringTestMob::new(1, DVec3::new(0.5, 64.0, 0.5), Arc::downgrade(world));
         let target = HoveringTestMob::new(2, DVec3::new(2.5, 64.0, 0.5), Arc::downgrade(world));
 
-        let is_dark =
-            |world: &World| world.light_level_dependent_magic_value(origin) < DARK_ENOUGH_TO_SPAWN_CUTOFF;
+        let is_dark = |world: &World| {
+            world.light_level_dependent_magic_value(origin) < DARK_ENOUGH_TO_SPAWN_CUTOFF
+        };
 
         // Whatever the fixture's default light is, the two branches must disagree:
         // the gate is exactly the vanilla `getLightLevelDependentMagicValue(pos) < 0.5`
