@@ -144,9 +144,7 @@ impl OperatorEntryFile {
             groups.push(OP_GROUP.to_owned());
         }
         Ok(PermissionSubjectState::new_with_metadata(
-            groups,
-            overrides,
-            metadata,
+            groups, overrides, metadata,
         ))
     }
 }
@@ -425,7 +423,10 @@ mod tests {
         let Some(state) = parsed.get(uuid) else {
             panic!("operator should be loaded");
         };
-        assert_eq!(state.groups(), ["builder".to_owned(), "op".to_owned()].as_slice());
+        assert_eq!(
+            state.groups(),
+            ["builder".to_owned(), "op".to_owned()].as_slice()
+        );
     }
 
     #[test]

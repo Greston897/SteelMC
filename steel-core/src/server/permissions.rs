@@ -174,23 +174,27 @@ impl Server {
         }
 
         let listed = operator_subset(&operators);
-        let mut revoked = Vec::new();
-        for (uuid, state) in states.entries() {
-            if state.groups().iter().any(|group| group == OP_GROUP)
-                && listed.get(uuid).is_none()
-            {
+        let revoked: Vec<(Uuid, PermissionSubjectState)> = states
+            .entries()
+            .filter(|(uuid, state)| {
+                state.groups().iter().any(|group| group == OP_GROUP)
+                    && listed.get(*uuid).is_none()
+            })
+            .map(|(uuid, state)| {
                 let mut groups = state.groups().to_vec();
                 groups.retain(|group| group != OP_GROUP);
-                states.set(
+                (
                     uuid,
                     PermissionSubjectState::new_with_metadata(
                         groups,
                         state.overrides().clone(),
                         state.metadata_overrides().clone(),
                     ),
-                );
-                revoked.push(uuid);
-            }
+                )
+            })
+            .collect();
+        for (uuid, stripped) in &revoked {
+            states.set(*uuid, stripped.clone());
         }
         changed |= !revoked.is_empty();
 
