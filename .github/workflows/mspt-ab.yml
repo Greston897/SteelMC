@@ -1,12 +1,13 @@
 name: MSPT paired A/B (branch head versus commit)
 
-# Paired before/after measurement on a single runner.
+# Paired before/after measurement.
 #
-# The stress probes themselves are noisy across runners (idle, which is pure
-# scheduling overhead, correlates +0.59 with the Mixed average), so the
-# per-runner speed swings dominate a plain history comparison. This job builds
-# two test executables from two revisions, then alternates them on one runner
-# and reports the percentage delta per scenario and per profiler process.
+# The stress probes are noisy across runners (idle, which is pure scheduling
+# overhead, correlates +0.59 with the Mixed average), so comparing two CI
+# history points is mostly measuring the runner. This job builds two test
+# executables from two revisions on separate runners, then alternates them on
+# ONE runner and reports the percentage delta per scenario and per profiler
+# process.
 #
 # Inputs (workflow_dispatch), or defaults on push:
 #   base_sha  revision to use as the A side (default: the parent of head)
@@ -31,16 +32,16 @@ permissions:
   contents: write
 
 jobs:
-  paired-ab:
+  resolve:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 10
+    outputs:
+      base: ${{ steps.revs.outputs.base }}
+      head: ${{ steps.revs.outputs.head }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-
-      - uses: Swatinem/rust-cache@v2
-
       - name: Resolve the two revisions
         id: revs
         shell: bash
@@ -54,29 +55,45 @@ jobs:
           git cat-file -e "$head^{commit}"
           echo "base=$base" >> "$GITHUB_OUTPUT"
           echo "head=$head" >> "$GITHUB_OUTPUT"
-          echo "A side: $base"
-          echo "B side: $head"
+          {
+            echo "A side: \`$base\`"
+            echo ""
+            echo "B side: \`$head\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Build both probe executables
+  build:
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [base, head]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ needs.resolve.outputs.base }}
+        if: matrix.side == 'base'
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ needs.resolve.outputs.head }}
+        if: matrix.side == 'head'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # Separate cache namespaces keep the two revisions from thrashing one
+          # cache entry back and forth.
+          prefix-key: v0-mspt-ab-${{ matrix.side }}
+      - name: Build the probe executable
         shell: bash
         env:
           RUSTFLAGS: -Dwarnings
         run: |
           set -euo pipefail
-          base="${{ steps.revs.outputs.base }}"
-          head="${{ steps.revs.outputs.head }}"
-          mkdir -p "$RUNNER_TEMP/sides" "$RUNNER_TEMP/bins"
-          for side in base head; do
-            rev="$base"
-            [ "$side" = head ] && rev="$head"
-            mkdir -p "$RUNNER_TEMP/sides/$side"
-            git archive "$rev" | tar -x -C "$RUNNER_TEMP/sides/$side"
-          done
-          build_probe() {
-            local dir="$1" label="$2"
-            (cd "$dir" && cargo test --profile evidence -p steel-core --lib \
-              server::mspt_profiler::tests:: --no-run --message-format=json > "$RUNNER_TEMP/$label.json")
-            python3 - "$RUNNER_TEMP/$label.json" "$RUNNER_TEMP/bins/$label" <<'PY'
+          cargo test --profile evidence -p steel-core --lib \
+            server::mspt_profiler::tests:: --no-run --message-format=json > "$RUNNER_TEMP/build.json"
+          python3 - "$RUNNER_TEMP/build.json" "$RUNNER_TEMP/probe-${{ matrix.side }}" <<'PY'
           import json, shutil, sys
           executable = None
           with open(sys.argv[1], encoding='utf-8') as stream:
@@ -88,16 +105,35 @@ jobs:
               raise SystemExit('test executable not found')
           shutil.copy2(executable, sys.argv[2])
           PY
-          }
-          build_probe "$RUNNER_TEMP/sides/base" base
-          build_probe "$RUNNER_TEMP/sides/head" head
+          ls -l "$RUNNER_TEMP/probe-${{ matrix.side }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.side }}
+          path: ${{ runner.temp }}/probe-${{ matrix.side }}
+          if-no-files-found: error
+          retention-days: 3
 
+  measure:
+    needs: [resolve, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: probe-base
+          path: ${{ runner.temp }}/bins
+      - uses: actions/download-artifact@v4
+        with:
+          name: probe-head
+          path: ${{ runner.temp }}/bins
       - name: Run alternating probe groups
         shell: bash
         env:
           STEEL_MSPT_STRESS_TICKS: "120"
         run: |
           set -euo pipefail
+          chmod +x "$RUNNER_TEMP"/bins/probe-*
           mkdir -p "$RUNNER_TEMP/ab"
           probes=(
             server::mspt_profiler::tests::mspt_probe_idle_dimensions_baseline
@@ -114,12 +150,12 @@ jobs:
               out="$RUNNER_TEMP/ab/pass$pass-$side"
               mkdir -p "$out"
               for probe in "${probes[@]}"; do
-                STEEL_MSPT_REPORT_DIR="$out" "$RUNNER_TEMP/bins/$side" "$probe" \
-                  --exact --nocapture --test-threads=1 > "$out/$probe.log" 2>&1
+                STEEL_MSPT_REPORT_DIR="$out" "$RUNNER_TEMP/bins/probe-$side" "$probe" \
+                  --exact --nocapture --test-threads=1 > "$out/${probe##*::}.log" 2>&1
               done
             done
           done
-
+          find "$RUNNER_TEMP/ab" -name '*.txt' | sort
       - name: Compare the passes
         shell: bash
         run: |
@@ -142,13 +178,14 @@ jobs:
               scenarios = {}
               processes = {}
               for path in sorted(directory.glob('*.txt')):
+                  current = None
                   for line in path.read_text(encoding='utf-8', errors='replace').splitlines():
                       found = SCENARIO.match(line)
                       if found:
                           current = found.group(1)
                           continue
                       found = TICK.match(line)
-                      if found:
+                      if found and current:
                           scenarios[current] = tuple(float(value) for value in found.groups())
                           continue
                       found = PROCESS.match(line)
@@ -169,11 +206,11 @@ jobs:
               scenarios, processes = {}, {}
               if not entries:
                   return scenarios, processes
-              keys = set.intersection(*(set(scenarios_) for scenarios_, _ in entries)) if entries else set()
+              keys = set.intersection(*(set(scenarios_) for scenarios_, _ in entries))
               for key in keys:
                   columns = list(zip(*(scenarios_[key] for scenarios_, _ in entries)))
                   scenarios[key] = tuple(statistics.median(column) for column in columns)
-              keys = set.intersection(*(set(processes_) for _, processes_ in entries)) if entries else set()
+              keys = set.intersection(*(set(processes_) for _, processes_ in entries))
               for key in keys:
                   processes[key] = statistics.median(processes_[key] for _, processes_ in entries)
               return scenarios, processes
@@ -232,9 +269,9 @@ jobs:
             exit 0
           fi
           {
-            echo "## Paired MSPT A/B: \`${{ steps.revs.outputs.base }}\` (A) versus \`${{ steps.revs.outputs.head }}\` (B)"
+            echo "## Paired MSPT A/B: \`${{ needs.resolve.outputs.base }}\` (A) versus \`${{ needs.resolve.outputs.head }}\` (B)"
             echo '```text'
             cat "$RUNNER_TEMP/ab-report.txt"
             echo '```'
           } > "$RUNNER_TEMP/ab-comment.txt"
-          python3 .ci/report.py "Paired MSPT A/B (${{ steps.revs.outputs.base }}..${{ steps.revs.outputs.head }})" "$RUNNER_TEMP/ab-comment.txt"
+          python3 .ci/report.py "Paired MSPT A/B (${{ needs.resolve.outputs.base }}..${{ needs.resolve.outputs.head }})" "$RUNNER_TEMP/ab-comment.txt"

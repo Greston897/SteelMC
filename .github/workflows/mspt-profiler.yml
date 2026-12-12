@@ -4,6 +4,9 @@ on:
   push:
     branches-ignore:
       - arena/8f77759f-steelmc
+      # The paired A/B job is the measurement that matters on this branch; the
+      # unpaired history series only adds runner noise to the picture.
+      - arena/79fa1cf9-steelmc
   pull_request:
   workflow_dispatch:
 
