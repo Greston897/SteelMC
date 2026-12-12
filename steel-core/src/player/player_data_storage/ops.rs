@@ -175,10 +175,7 @@ mod tests {
     fn a_written_file_parses_back_as_the_same_operators() {
         let first = Uuid::from_u128(11);
         let second = Uuid::from_u128(12);
-        let names = BTreeMap::from([
-            (first, "Steve".to_owned()),
-            (second, "Alex".to_owned()),
-        ]);
+        let names = BTreeMap::from([(first, "Steve".to_owned()), (second, "Alex".to_owned())]);
 
         let bytes = encode_operator_list(&[first, second], &names)
             .expect("ops.json should encode and parse back");
