@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Load-test SteelMC on Linux with 100 walking bots and collect the MSPT report.
 #
-#   ./scripts/loadtest_100_bots.sh                  # uses ./steel in this dir
-#   STEEL_BIN=/opt/steel/steel ./scripts/loadtest_100_bots.sh
-#   ./scripts/loadtest_100_bots.sh --duration 300   # extra args go to the python bot runner
+#   ./loadtest/loadtest_100_bots.sh                  # uses ./steel in this dir
+#   STEEL_BIN=/opt/steel/steel ./loadtest/loadtest_100_bots.sh
+#   ./loadtest/loadtest_100_bots.sh --duration 300   # extra args go to the python bot runner
 #
 # What it does:
 #   1. creates a throwaway server root under ./loadtest-run

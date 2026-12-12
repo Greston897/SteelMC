@@ -14,14 +14,14 @@ Two files:
 cargo build --release -p steel --features stand-alone
 
 # run the test (2 minutes of walking by default)
-./scripts/loadtest_100_bots.sh
+./loadtest/loadtest_100_bots.sh
 ```
 
 Point it at an installed binary or an already-running server:
 
 ```bash
-STEEL_BIN=/opt/steel/steel ./scripts/loadtest_100_bots.sh     # your own build
-./scripts/loadtest_100_bots.py --rcon-password secret         # attach to a live server
+STEEL_BIN=/opt/steel/steel ./loadtest/loadtest_100_bots.sh     # your own build
+./loadtest/loadtest_100_bots.py --rcon-password secret         # attach to a live server
 ```
 
 ## What it actually tests
