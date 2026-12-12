@@ -1358,7 +1358,10 @@ mod tests {
         // amount. Vanilla counts `0.5 * level + 0.5`, so level 5 adds 3.
         let on_zombie = modify_damage(&stack, &zombie_context, 7.0);
         let on_spider = modify_damage(&stack, &spider_context, 7.0);
-        assert!(on_zombie > 7.0, "Sharpness must raise damage, got {on_zombie}");
+        assert!(
+            on_zombie > 7.0,
+            "Sharpness must raise damage, got {on_zombie}"
+        );
         assert_f32_eq(on_zombie, on_spider);
     }
 
