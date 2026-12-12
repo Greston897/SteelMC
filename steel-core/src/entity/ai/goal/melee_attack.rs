@@ -296,6 +296,17 @@ mod tests {
     }
 
     #[test]
+    fn melee_cooldown_stays_the_vanilla_twenty_ticks() {
+        // Vanilla `MeleeAttackGoal` ticks every tick, so `Goal.adjustedTickDelay`
+        // is the identity and the cooldown is exactly 20 ticks; halving it made
+        // every mob attack twice as fast as vanilla.
+        assert_eq!(MeleeAttackGoal::attack_interval(), 20);
+        let mut goal = MeleeAttackGoal::new(1.0, true);
+        goal.reset_attack_cooldown();
+        assert_eq!(goal.get_ticks_until_next_attack(), 20);
+    }
+
+    #[test]
     fn melee_attack_goal_requires_world_to_start() {
         init_vanilla_registry();
         let mut goal = MeleeAttackGoal::new(1.0, true);

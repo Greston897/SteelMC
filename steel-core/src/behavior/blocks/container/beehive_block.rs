@@ -28,7 +28,7 @@ use crate::behavior::{BLOCK_BEHAVIORS, InteractionResult};
 use crate::block_entity::SharedBlockEntity;
 use crate::block_entity::entities::BeehiveBlockEntity;
 use crate::block_entity::{BLOCK_ENTITIES, BlockEntityTicker};
-use crate::entity::{Entity as _, SharedEntity};
+use crate::entity::Entity as _;
 use crate::player::Player;
 use crate::player::advancement::predicate::TriggerContext;
 use crate::player::player_inventory::Prediction;
@@ -470,8 +470,10 @@ mod tests {
         let pos = BlockPos::new(8, 64, 8);
         let _holder = insert_ready_full_chunk(world, ChunkPos::from_block_pos(pos));
         let player = TestPlayerBuilder::new(Arc::clone(world), "HiveBreaker", 1).build();
+        // Vanilla only turns bees within four blocks of the breaker on them.
+        player.base().set_position_local(DVec3::new(8.5, 65.0, 8.5));
         assert!(world.add_player(Arc::clone(&player), ResetReason::InitialJoin));
-        let player_entity: SharedEntity = Arc::clone(&player);
+        let player_entity: SharedEntity = Arc::<Player>::clone(&player);
         let behavior = BeehiveBlock::new(&vanilla_blocks::BEE_NEST);
         let state = vanilla_blocks::BEE_NEST.default_state();
 

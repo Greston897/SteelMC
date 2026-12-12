@@ -3,7 +3,7 @@
 //! Shared `Animal` skeleton plus the vanilla anger and sting mechanics:
 //! * `BeeHurtByOtherGoal` (a `HurtByTargetGoal` whose alert only reaches bees
 //!   with line of sight to the attacker),
-//! * `BeeAttackGoal` (vanilla `MeleeAttackGoal` gated on the NeutralMob anger
+//! * `BeeAttackGoal` (vanilla `MeleeAttackGoal` gated on the `NeutralMob` anger
 //!   state and `has_stung`),
 //! * `BeeBecomeAngryTargetGoal` (nearest-player retarget restricted to the
 //!   persistent anger target or universal anger),
@@ -19,6 +19,7 @@
 //!   the generic `Animal::mob_interact_animal` path.
 //! * the stinger count on the victim is cosmetic and not modelled.
 
+use std::iter::empty;
 use std::sync::{Arc, Weak};
 
 use glam::DVec3;
@@ -85,7 +86,7 @@ unsafe impl DowncastType for BeeEntity {
     const TYPE_KEY: DowncastTypeKey = DowncastTypeKey::new("steel:entity/bee");
 }
 
-/// Vanilla `Bee`'s NeutralMob state: `DATA_ANGER_END_TIME`, the
+/// Vanilla `Bee`'s `NeutralMob` state: `DATA_ANGER_END_TIME`, the
 /// `persistentAngerTarget` reference and `Bee.timeSinceSting`.
 ///
 /// The state lives in a shared handle so the `BeeBecomeAngryTargetGoal`
@@ -152,7 +153,7 @@ impl BeeAttackGoal {
     }
 }
 
-/// Vanilla `Bee.BeeHurtByOtherGoal`: keeps the grudge only while the NeutralMob
+/// Vanilla `Bee.BeeHurtByOtherGoal`: keeps the grudge only while the `NeutralMob`
 /// anger timer runs and alerts bees that can see the attacker.
 struct BeeHurtByOtherGoal {
     inner: HurtByTargetGoal,
@@ -162,7 +163,7 @@ impl BeeHurtByOtherGoal {
     fn new() -> Self {
         Self {
             inner: HurtByTargetGoal::new()
-                .set_alert_others(std::iter::empty::<DowncastTypeKey>())
+                .set_alert_others(empty::<DowncastTypeKey>())
                 .set_alert_line_of_sight_only(),
         }
     }
@@ -386,7 +387,8 @@ impl BeeEntity {
     /// Vanilla `NeutralMob.isAngry`.
     #[must_use]
     pub fn is_angry(&self) -> bool {
-        self.level().is_some_and(|world| self.anger.is_angry(&world))
+        self.level()
+            .is_some_and(|world| self.anger.is_angry(&world))
     }
 
     /// Vanilla `NeutralMob.startPersistentAngerTimer`: the anger runs for
@@ -559,7 +561,8 @@ impl Entity for BeeEntity {
         nbt.insert("HasStung", i8::from(self.has_stung()));
         // Vanilla `NeutralMob.addPersistentAngerSaveData`.
         nbt.insert("anger_end_time", *self.anger.anger_end_time.lock());
-        if let Some(uuid) = *self.anger.persistent_target.lock() {
+        let persistent_target = *self.anger.persistent_target.lock();
+        if let Some(uuid) = persistent_target {
             nbt.insert("angry_at", NbtTag::IntArray(uuid.to_int_array().to_vec()));
         }
     }
@@ -707,8 +710,8 @@ impl Mob for BeeEntity {
     fn custom_server_ai_step(&self) {
         Animal::custom_server_ai_step_animal(self);
         if let Some(world) = self.level() {
-            self.tick_sting_death(world);
-            self.update_persistent_anger(world);
+            self.tick_sting_death(&world);
+            self.update_persistent_anger(&world);
         }
     }
 
@@ -729,7 +732,10 @@ impl PathfinderMob for BeeEntity {}
 
 #[cfg(test)]
 mod tests {
+    use std::io::Cursor;
+
     use glam::DVec3;
+    use simdnbt::borrow::read_compound;
     use steel_registry::{init_vanilla_registry, vanilla_entities, vanilla_mob_effects};
     use steel_utils::ChunkPos;
     use steel_utils::types::Difficulty;
@@ -885,7 +891,7 @@ mod tests {
         let loaded = shared_bee(world, 3, DVec3::new(8.0, 65.0, 9.0));
         let mut bytes = Vec::new();
         nbt.write(&mut bytes);
-        let borrowed = simdnbt::borrow::read_compound(&mut std::io::Cursor::new(&bytes))
+        let borrowed = read_compound(&mut Cursor::new(&bytes))
             .unwrap_or_else(|error| panic!("reborrow failed: {error}"));
         loaded.load_additional((&borrowed).into());
         let loaded_bee = loaded.downcast_ref::<BeeEntity>().expect("bee entity");
