@@ -60,3 +60,6 @@ rustc-ice-*
 # Python bytecode from CI helper scripts
 __pycache__/
 *.pyc
+
+# Load-test scratch output (scripts/loadtest_100_bots.sh)
+/loadtest-run
