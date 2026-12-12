@@ -7,6 +7,7 @@ use crate::player::player_data_storage::file_storage::FilePlayerDataStorage;
 use crate::player::player_data_storage::known_players::{
     KnownPlayersFile, decode_known_players_file, encode_known_players_file,
 };
+use crate::player::player_data_storage::ops::encode_operator_list;
 use crate::player::player_data_storage::stats::PlayerStatsFile;
 use crate::player::player_data_storage::*;
 use std::collections::BTreeMap;
@@ -26,6 +27,14 @@ fn temp_storage_root(name: &str) -> PathBuf {
         .expect("system clock should be after unix epoch")
         .as_nanos();
     env::temp_dir().join(format!("steelmc-player-storage-{name}-{suffix}"))
+}
+
+fn encode_permissions(
+    groups: &PermissionGroupsConfig,
+    subjects: &PermissionSubjectIndex,
+    names: &BTreeMap<Uuid, String>,
+) -> Vec<u8> {
+    encode_permissions_file(groups, subjects, names).expect("permission state should serialize")
 }
 
 fn sample_player_file(data_version: i32) -> PlayerDataFile {
@@ -174,7 +183,7 @@ async fn interrupted_permissions_publication_recovers_before_the_next_update() {
     let groups = PermissionGroupsConfig::default();
     let names = BTreeMap::new();
     storage
-        .save_permissions_file(&groups, &subjects, &names)
+        .save_permissions_file(&encode_permissions(&groups, &subjects, &names))
         .await
         .expect("permissions.json should persist");
 
@@ -208,7 +217,7 @@ async fn interrupted_permissions_publication_recovers_before_the_next_update() {
         PermissionSubjectState::new(vec!["operator".to_owned()], PermissionSet::new()),
     );
     storage
-        .save_permissions_file(&groups, &recovered, &names)
+        .save_permissions_file(&encode_permissions(&groups, &recovered, &names))
         .await
         .expect("an update after recovery should preserve existing subjects");
     let (_, updated) = match storage.load_permissions_file().await {
@@ -234,8 +243,9 @@ async fn corrupt_live_permissions_file_does_not_fall_back_to_its_backup() {
         Uuid::from_u128(42),
         PermissionSubjectState::new(vec!["op".to_owned()], PermissionSet::new()),
     );
+    let groups = PermissionGroupsConfig::default();
     storage
-        .save_permissions_file(&PermissionGroupsConfig::default(), &subjects, &BTreeMap::new())
+        .save_permissions_file(&encode_permissions(&groups, &subjects, &BTreeMap::new()))
         .await
         .expect("permissions.json should persist");
     let path = storage.permissions_file();
@@ -673,7 +683,7 @@ async fn ops_file_distinguishes_missing_from_empty() {
 
     assert!(
         storage
-            .read_ops_file()
+            .load_ops_file()
             .await
             .expect("a missing ops.json should not fail")
             .is_none(),
@@ -684,19 +694,22 @@ async fn ops_file_distinguishes_missing_from_empty() {
         .save_ops_file(b"[]\n")
         .await
         .expect("empty ops.json should persist");
-    let empty = storage
-        .read_ops_file()
-        .await
-        .expect("empty ops.json should read");
-    assert_eq!(empty.as_deref(), Some(&b"[]\n"[..]));
+    assert_eq!(
+        storage
+            .load_ops_file()
+            .await
+            .expect("empty ops.json should read"),
+        Some(vec![])
+    );
 
+    let bytes = encode_operator_list(&[uuid], &names).expect("ops.json should encode");
     storage
-        .save_operator_list(&[uuid], &names)
+        .save_ops_file(&bytes)
         .await
         .expect("ops.json should persist");
     assert_eq!(
         storage
-            .load_operator_list()
+            .load_ops_file()
             .await
             .expect("ops.json should load"),
         Some(vec![uuid])
@@ -758,7 +771,7 @@ async fn permissions_file_snapshot_uses_canonical_uuid_keys() {
         .expect("target should be indexed by UUID");
     assert_eq!(removed.groups(), ["op"]);
     storage
-        .save_permissions_file(&groups, &subjects, &names)
+        .save_permissions_file(&encode_permissions(&groups, &subjects, &names))
         .await
         .expect("updated permission state should persist");
 

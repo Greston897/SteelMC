@@ -36,7 +36,6 @@ use crate::player::player_data_storage::file_storage::FilePlayerDataStorage;
 use crate::player::player_data_storage::memory_storage::MemoryPlayerDataStorage;
 use ops::encode_operator_list;
 pub(crate) use permissions_file::encode_permissions_file;
-use permissions_file::parse_permissions_file;
 use steel_registry::item_stack::ItemStack;
 use steel_utils::{BlockPos, Identifier};
 
@@ -367,16 +366,10 @@ impl PlayerDataStorage {
     pub async fn load_permissions_file(
         &self,
     ) -> io::Result<Option<(PermissionGroupsConfig, PermissionSubjectIndex)>> {
-        let bytes = match &self.backend {
-            PlayerDataStorageBackend::File(storage) => storage.read_permissions_file().await?,
-            PlayerDataStorageBackend::Memory(storage) => {
-                return Ok(storage.load_permissions_file());
-            }
-        };
-        let Some(bytes) = bytes else {
-            return Ok(None);
-        };
-        parse_permissions_file(&bytes).map(Some)
+        match &self.backend {
+            PlayerDataStorageBackend::File(storage) => storage.load_permissions_file().await,
+            PlayerDataStorageBackend::Memory(storage) => storage.load_permissions_file(),
+        }
     }
 
     /// Persists `permissions.json` from the current group config and player state.
@@ -405,13 +398,10 @@ impl PlayerDataStorage {
     /// config already grants, while an existing list is authoritative and an
     /// absent entry revokes the operator.
     pub async fn load_operator_list(&self) -> io::Result<Option<Vec<Uuid>>> {
-        let bytes = match &self.backend {
-            PlayerDataStorageBackend::File(storage) => storage.read_ops_file().await?,
-            PlayerDataStorageBackend::Memory(storage) => {
-                return Ok(storage.load_ops_file());
-            }
-        };
-        ops::operators_from_file(bytes).await
+        match &self.backend {
+            PlayerDataStorageBackend::File(storage) => storage.load_ops_file().await,
+            PlayerDataStorageBackend::Memory(storage) => storage.load_ops_file(),
+        }
     }
 
     /// Persists vanilla `ops.json`.

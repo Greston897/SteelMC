@@ -59,7 +59,7 @@ use crate::level_data::{
     DataPackSelection, GameTimeSource, LevelDataManager, RespawnData, WorldGenerationSettings,
 };
 use crate::permission::{
-    OP_GROUP, PermissionGroupManager, PermissionGroupManagerError, PermissionGroupUpdateError,
+    PermissionGroupManager, PermissionGroupManagerError, PermissionGroupUpdateError,
     PermissionGroupsConfig, PermissionMetadataExpression, PermissionRuleExpression, PermissionSet,
     PermissionSubjectIndex, PermissionSubjectState,
 };
@@ -1135,7 +1135,7 @@ impl Server {
                 world.level_data.read().data().data_packs.clone()
             });
 
-        let mut server = Arc::new(Server {
+        let server = Arc::new(Server {
             damage_history,
             config,
             permission_groups,

@@ -17,7 +17,7 @@ use tokio::fs as async_fs;
 use super::{
     DEFAULT_CONFIG, DEFAULT_WORLDS, FilePermissionGroupStore, LogLevel, RotationTimeFormat,
     SteelConfig,
-    groups::DEFAULT_GROUPS,
+    groups::default_permission_groups,
     server::validate,
 };
 
@@ -45,8 +45,7 @@ fn packaged_configs_parse() {
         "# Documentation: https://steelmc.dev/configuration/world-configuration/\n\n",
     )));
     assert!(!worlds.domains.is_empty());
-    let groups: PermissionGroupsConfig =
-        toml::from_str(DEFAULT_GROUPS).expect("default groups parse");
+    let groups = default_permission_groups().expect("default permissions document parses");
     PermissionGroups::from_config(groups).expect("default groups validate");
 }
 

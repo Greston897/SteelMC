@@ -291,23 +291,30 @@ serverbound-пакеты полностью реализованы, сериал
 
 25. **Операторы не сохранялись между рестартами в ванильном формате:** `/op`
     писал только группу `op` в `global/player_permissions.toml`, а привычного
-    `ops.json` не было вовсе. Теперь при любом изменении прав (включая `/op` и
-    `/deop`) Steel пишет `global/oplist.json` в ванильном формате
-    `[{uuid, name, level, bypassesPlayerLimit}]` плюс поля Steel
-    (`groups`/`allow`/`deny`/`metadata`) для полного снимка.
-    Правила:
-    * существующий `oplist.json` — **авторитетный** список операторов: `op`
-      выдан ровно тем, кто в нём есть, поэтому удаление строки при остановленном
-      сервере снимает оператора (остальные группы и правила сохраняются);
-    * любой записанный в файл игрок считается оператором: ванильная строка без
-      поля `groups` читается как группа `op`, поэтому ручная правка и ванильные
-      инструменты работают;
-    * отсутствующий файл — миграция: операторы, уже лежащие в TOML, просто
-      выписываются в `oplist.json`, ничего не отзывается;
-    * битый JSON — ошибка старта, как и битый `player_permissions.toml`.
+    `ops.json` не было вовсе. Теперь состояние разделено на два файла:
+
+    * `global/ops.json` — **строго ванильный** список
+      `[{uuid, name, level, bypassesPlayerLimit}]` и ничего больше. Его пишут
+      только `/op`/`/deop` и правка операторского набора; лишние поля при
+      чтении отвергаются, поэтому Steel-права в этот файл попасть не могут.
+      Удалённая строка при остановленном сервере снимает только группу `op`,
+      остальные группы и правила игрока остаются.
+    * `global/permissions.json` — группы (`version`, `defaultGroups`, `groups`)
+      и упорядоченный массив `players` (`uuid`, `name`, `groups`, `allow`,
+      `deny`, `metadata`). Группа `op` сюда намеренно не дублируется: её
+      источник правды — `ops.json`.
+    * `config/permissions.json` — тот же документ без `players`, который
+      редактируется в конфиге; при отсутствии создаётся из
+      `package-content/permissions.json`.
+    * Миграции нет: старые `player_permissions.toml`, `oplist.json` и
+      `groups.toml` не читаются, состояние переносится вручную.
+    * Битый JSON, чужая `version` или неизвестное поле — ошибка старта.
+
     Тесты: `operator_list_round_trips_across_a_restart_and_mirrors_permissions`
-    (рестарт, импорт ручной правки, отзыв удалением строки) и
-    `operator_list_distinguishes_missing_from_empty`.
+    (рестарт, импорт ручной правки, отзыв удалением строки),
+    `ops_file_distinguishes_missing_from_empty`,
+    `permissions_file_snapshot_uses_canonical_uuid_keys`,
+    `interrupted_permissions_publication_recovers_before_the_next_update`.
 
 ### 5.2 Оптимизации производительности и отсутствия лагов
 

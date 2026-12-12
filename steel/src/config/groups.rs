@@ -10,7 +10,7 @@
 //! root. Unknown fields are rejected so a typo fails loudly.
 
 use std::{
-    fs, io,
+    collections::BTreeMap, fs, io,
     path::{Path, PathBuf},
 };
 
@@ -22,7 +22,7 @@ use steel_core::permission::{
 };
 use tokio::fs as async_fs;
 
-pub(super) const DEFAULT_GROUPS: &str = include_str!("../../../package-content/groups.toml");
+const DEFAULT_GROUPS: &str = include_str!("../../../package-content/permissions.json");
 
 /// Current `config/permissions.json` layout version.
 const CONFIG_PERMISSIONS_VERSION: u32 = 1;
@@ -33,7 +33,7 @@ const CONFIG_PERMISSIONS_VERSION: u32 = 1;
 pub(super) struct ConfigPermissionsFile {
     pub(super) version: u32,
     pub(super) default_groups: Vec<String>,
-    pub(super) groups: std::collections::BTreeMap<String, PermissionGroupConfig>,
+    pub(super) groups: BTreeMap<String, PermissionGroupConfig>,
 }
 
 /// JSON-backed permission group store.
@@ -119,7 +119,7 @@ pub(super) fn load_or_create_groups(path: &Path) -> Result<PermissionGroupsConfi
     let config = if path.exists() {
         read_groups_file(path)?
     } else {
-        let config = default_groups_config()?;
+        let config = default_permission_groups()?;
         let serialized = serialize_groups_config(&config).map_err(|error| {
             format!(
                 "failed to serialize default permissions {}: {error}",
@@ -170,9 +170,13 @@ fn read_groups_file(path: &Path) -> Result<PermissionGroupsConfig, String> {
     })
 }
 
-/// The packaged default groups, parsed from the shipped `groups.toml` so the
-/// defaults stay defined in exactly one place.
-fn default_groups_config() -> Result<PermissionGroupsConfig, String> {
-    toml::from_str(DEFAULT_GROUPS)
-        .map_err(|error| format!("failed to parse default groups: {error}"))
+/// The packaged default groups, parsed from the shipped `permissions.json` so
+/// the defaults stay defined in exactly one place.
+pub(super) fn default_permission_groups() -> Result<PermissionGroupsConfig, String> {
+    let document: ConfigPermissionsFile = serde_json::from_str(DEFAULT_GROUPS)
+        .map_err(|error| format!("failed to parse default permissions: {error}"))?;
+    Ok(PermissionGroupsConfig {
+        default_groups: document.default_groups,
+        groups: document.groups,
+    })
 }

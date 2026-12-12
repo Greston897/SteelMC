@@ -127,12 +127,12 @@ pub(super) fn encode_operator_list(
 
 /// Returns the operators named in `ops.json`, in file order.
 ///
+/// `None` stays `None` so a caller can tell a missing file from an empty list.
+///
 /// # Errors
 ///
-/// Returns a storage error when the file exists but cannot be read.
-pub(super) async fn operators_from_file(
-    bytes: Option<Vec<u8>>,
-) -> io::Result<Option<Vec<Uuid>>> {
+/// Returns an encoding error when the bytes are not a vanilla operator list.
+pub(super) fn operators_from_file(bytes: Option<Vec<u8>>) -> io::Result<Option<Vec<Uuid>>> {
     let Some(bytes) = bytes else {
         return Ok(None);
     };

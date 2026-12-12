@@ -4671,7 +4671,7 @@ fn operator_list_round_trips_across_a_restart_and_mirrors_permissions() {
             let first = offline_server(runtime, &save_root, UNROUTABLE_SERVICES)
                 .await
                 .expect("the first server should start");
-            let mut states = permission_index(&[
+            let states = permission_index(&[
                 (operator_uuid, vec!["builder".to_owned(), "op".to_owned()]),
                 (builder_uuid, vec!["builder".to_owned()]),
             ]);

@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "defaultGroups": [
+    "default"
+  ],
+  "groups": {
+    "default": {
+      "priority": 0,
+      "inherits": [],
+      "allow": [],
+      "deny": [],
+      "metadata": []
+    },
+    "op": {
+      "priority": 0,
+      "inherits": [],
+      "allow": [
+        "*"
+      ],
+      "deny": [],
+      "metadata": []
+    }
+  }
+}

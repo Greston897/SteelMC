@@ -168,7 +168,7 @@ impl Server {
     /// # Errors
     ///
     /// Returns a storage error when a file cannot be read or written.
-    pub(super) async fn load_permission_state(&mut self) -> io::Result<()> {
+    pub(super) async fn load_permission_state(&self) -> io::Result<()> {
         if let Some((groups, subjects)) = self
             .player_data_storage
             .load_permissions_file()

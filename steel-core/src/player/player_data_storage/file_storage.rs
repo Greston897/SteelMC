@@ -1,11 +1,14 @@
 use super::known_players::{
     KnownPlayersFile, decode_known_players_file, encode_known_players_file,
 };
+use super::ops::operators_from_file;
+use super::permissions_file::parse_permissions_file;
 use super::stats::{PlayerStatsFile, serialize_player_stats_file};
 use super::{
     GLOBAL_PLAYER_DATA_VERSION, GlobalPlayerData, GlobalPlayerDataFile, PlayerDataFile,
     decode_global_file, decode_player_file, encode_global_file, encode_player_file,
 };
+use crate::permission::{PermissionGroupsConfig, PermissionSubjectIndex};
 use crate::player::advancement::PersistedAdvancements;
 use crate::player::advancement::PersistedAdvancementsRef;
 use crate::player::advancement::progress::AdvancementProgress;
@@ -270,13 +273,18 @@ impl FilePlayerDataStorage {
     }
 
     /// Reads `ops.json`, returning `None` when the file does not exist.
-    pub(crate) async fn read_ops_file(&self) -> io::Result<Option<Vec<u8>>> {
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage error when the file cannot be read, or an
+    /// [`io::ErrorKind::InvalidData`] error when it is not a vanilla list.
+    pub(crate) async fn load_ops_file(&self) -> io::Result<Option<Vec<Uuid>>> {
         let path = self.ops_file();
         let _guard = self.file_lock(&path).await;
         if !Self::recover_missing_atomic_path_locked(&path).await? {
             return Ok(None);
         }
-        fs::read(path).await.map(Some)
+        operators_from_file(Some(fs::read(path).await?))
     }
 
     pub(crate) async fn save_ops_file(&self, bytes: &[u8]) -> io::Result<()> {
@@ -286,13 +294,21 @@ impl FilePlayerDataStorage {
     }
 
     /// Reads `permissions.json`, returning `None` when the file does not exist.
-    pub(crate) async fn read_permissions_file(&self) -> io::Result<Option<Vec<u8>>> {
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage error when the file cannot be read, or an
+    /// [`io::ErrorKind::InvalidData`] error when the document is rejected.
+    pub(crate) async fn load_permissions_file(
+        &self,
+    ) -> io::Result<Option<(PermissionGroupsConfig, PermissionSubjectIndex)>> {
         let path = self.permissions_file();
         let _guard = self.file_lock(&path).await;
         if !Self::recover_missing_atomic_path_locked(&path).await? {
             return Ok(None);
         }
-        fs::read(path).await.map(Some)
+        let bytes = fs::read(path).await?;
+        parse_permissions_file(&bytes).map(Some)
     }
 
     pub(crate) async fn save_permissions_file(&self, bytes: &[u8]) -> io::Result<()> {

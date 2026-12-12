@@ -1,8 +1,11 @@
 use rustc_hash::FxHashMap;
 use steel_utils::locks::SyncMutex;
+use tokio::io;
 use uuid::Uuid;
 
 use super::GlobalPlayerData;
+use super::ops::operators_from_file;
+use super::permissions_file::parse_permissions_file;
 use crate::permission::{PermissionGroupsConfig, PermissionSubjectIndex};
 use crate::player::player_data::PersistentPlayerData;
 use crate::player::{KnownPlayers, Player};
@@ -60,17 +63,20 @@ impl MemoryPlayerDataStorage {
 
     pub(crate) fn load_permissions_file(
         &self,
-    ) -> Option<(PermissionGroupsConfig, PermissionSubjectIndex)> {
-        let bytes = self.state.lock().permissions_file.clone()?;
-        super::permissions_file::parse_permissions_file(&bytes).ok()
+    ) -> io::Result<Option<(PermissionGroupsConfig, PermissionSubjectIndex)>> {
+        let Some(bytes) = self.state.lock().permissions_file.clone() else {
+            return Ok(None);
+        };
+        parse_permissions_file(&bytes).map(Some)
     }
 
     pub(crate) fn save_ops_file(&self, bytes: &[u8]) {
         self.state.lock().ops_file = Some(bytes.to_vec());
     }
 
-    pub(crate) fn load_ops_file(&self) -> Option<Vec<u8>> {
-        self.state.lock().ops_file.clone()
+    pub(crate) fn load_ops_file(&self) -> io::Result<Option<Vec<Uuid>>> {
+        let bytes = self.state.lock().ops_file.clone();
+        operators_from_file(bytes)
     }
 
     /// Mirrors the file backend: the publication lock is held across `is_current`

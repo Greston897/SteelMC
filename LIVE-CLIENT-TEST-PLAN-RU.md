@@ -103,7 +103,7 @@ chmod +x steel-x86_64-unknown-linux-gnu
 - Конфиг читается из **`config/config.toml`** относительно cwd. Если файла нет,
   он **создаётся автоматически** из встроенного `package-content/config.toml`
   (`steel/src/config/mod.rs::load_or_create`), рядом создаются `worlds.toml` и
-  `groups.toml`. Значит: запускать бинарь надо в **отдельном пустом каталоге**,
+  `permissions.json`. Значит: запускать бинарь надо в **отдельном пустом каталоге**,
   иначе конфиг появится там, где вы не ждёте.
 - Миры по умолчанию: `overworld`, `the_nether`, `the_end` (`worlds.toml`),
   сохранение в `saves/`, сид случайный (`seed = ""`) — **для воспроизводимых
