@@ -5,6 +5,7 @@ on:
     branches:
       - arena/4abf3571-steelmc
       - arena/9700f1c1-steelmc
+      - arena/79fa1cf9-steelmc
   workflow_dispatch:
     inputs:
       release_tag:
@@ -107,7 +108,8 @@ jobs:
           ### Производительность (MSPT)
           - **Async pathfinding** (аналог Petal/Leaf `0092`): A* выполняется на выделенном пуле `steel-pathfinding-N`, результат применяется на тике дренажом; короткие пути (до 12 блоков) остаются синхронными — ванильное поведение без задержек. Парный A/B на одном раннере (48 зомби, погоня): **p99 −30%, max −53%** (1.49 → 0.71 мс), `mob_tick.ai.goals.running` вдвое дешевле, спайков 2x — ноль против одного.
           - **Распределение ядер**: `[server.threads]` (`cores`, `main_runtime`, `chunk_runtime`, `packet_workers`, `chunk_generation`, `chunk_encoding`) + `async_pathfinding_threads`; CPU-bound пулы суммарно не превышают `cores`, авто-размер cgroup-aware (Docker/Pterodactyl `--cpus`).
-          - **Инвентарь**: fast-path сравнения компонентов для немодифицированных стаков — `broadcast_inventory_changes` больше не гуляет по всем ключам прототипа на каждый слот.
+          - **Инвентарь**: fast-path сравнения компонентов для немодифицированных стаков — `broadcast_inventory_changes` больше не гуляет по всем ключам прототипа на каждый слот. Добавлен ранний выход в `validate_component_hashes` для пустого патча: две `FxHashSet` на каждое сравнение слота больше не строятся.
+          - **Пчёлы**: состояние жала (`has_stung`) читается из lock-free атомика вместо общего мьютекса synced-данных; `update_persistent_anger` выходит по двум атомарным чтениям, когда у пчелы нет цели, и не берёт мьютекс и не обходит боевые правила впустую. Очистка `Sensing` пропускает пустую карту.
           - Ускоренный chunk-encoding пул, параллельный свет, EAR/DAB/предсказывающее пробуждение, scratch-буферы трекера.
 
           ### Проверка и запуск
