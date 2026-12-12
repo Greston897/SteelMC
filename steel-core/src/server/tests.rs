@@ -4708,7 +4708,7 @@ fn operator_list_round_trips_across_a_restart_and_mirrors_permissions() {
                  \"bypassesPlayerLimit\":false}}\n]"
             );
             let extended = operator_list.replace("\n]", &extra);
-            fs::write(&operator_path, extended)
+            fs::write(&operator_path, &extended)
                 .await
                 .expect("operator list should be editable");
 

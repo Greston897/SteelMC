@@ -177,8 +177,7 @@ impl Server {
         let revoked: Vec<(Uuid, PermissionSubjectState)> = states
             .entries()
             .filter(|(uuid, state)| {
-                state.groups().iter().any(|group| group == OP_GROUP)
-                    && listed.get(*uuid).is_none()
+                state.groups().iter().any(|group| group == OP_GROUP) && listed.get(*uuid).is_none()
             })
             .map(|(uuid, state)| {
                 let mut groups = state.groups().to_vec();
