@@ -1003,6 +1003,9 @@ impl Server {
             .load_permission_subjects()
             .await
             .map_err(|error| format!("failed to load player permissions: {error}"))?;
+        // The operator set also lives in a vanilla-shaped `oplist.json`, which is
+        // the only source of operator grants. It is read back after the server
+        // handle exists so a restart cannot silently revoke an operator.
         let known_players = player_data_storage
             .load_known_players()
             .await
@@ -1193,6 +1196,17 @@ impl Server {
             .load_access_lists()
             .await
             .map_err(|error| format!("failed to load whitelist and bans: {error}"))?;
+        // Operator state lives in two files: the permission TOML and the
+        // vanilla-shaped `oplist.json`. Reconcile them before any player can
+        // join so a restart cannot silently revoke an operator.
+        server
+            .import_operator_list()
+            .await
+            .map_err(|error| format!("failed to load operator list: {error}"))?;
+        server
+            .refresh_operator_list_file()
+            .await
+            .map_err(|error| format!("failed to save operator list: {error}"))?;
         // The caller wraps the returned server in `Arc` and only then links it
         // into the worlds, so this stays a plain `Server` and the `Arc` built
         // for the startup-only work above is unwrapped here.

@@ -1,6 +1,8 @@
+use std::collections::BTreeMap;
+
 use steel_utils::Identifier;
 
-use crate::permission::PermissionMetadataValue;
+use crate::permission::{PermissionMetadataValue, PermissionSubjectIndex};
 
 use super::{
     Arc, FnServerJob, OP_GROUP, PermissionGroupManager, PermissionGroupManagerError,
@@ -133,10 +135,91 @@ impl Server {
         self.player_data_storage
             .save_permission_subjects(&states)
             .await?;
+        self.write_operator_list(&states).await?;
 
         *self.player_permission_states.write() = states;
         self.queue_player_permission_refresh(uuid);
         Ok((updated, result))
+    }
+
+    /// Loads the operator set from `oplist.json` and merges it into the
+    /// permission snapshots loaded from `player_permissions.toml`.
+    ///
+    /// `oplist.json` is the only source of operator grants, so an entry added to
+    /// it while the server was stopped is granted on the next start. The
+    /// permission TOML keeps its own richer state: an entry that already exists
+    /// there keeps its groups and rules and only gains the operator group.
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage error when a file cannot be read or written.
+    pub(super) async fn import_operator_list(&self) -> std::io::Result<usize> {
+        let mut states = self.player_permission_states.read().clone();
+        let imported = self.player_data_storage.load_operator_list().await?;
+        if imported.is_empty() {
+            return Ok(0);
+        }
+
+        let mut changed = 0;
+        for (uuid, state) in imported.entries() {
+            let merged = match states.get(uuid) {
+                Some(existing) => merge_operator_groups(existing, state),
+                None => state.clone(),
+            };
+            if states.get(uuid) == Some(&merged) {
+                continue;
+            }
+            states.set(uuid, merged);
+            changed += 1;
+        }
+        if changed == 0 {
+            return Ok(0);
+        }
+
+        self.player_data_storage
+            .save_permission_subjects(&states)
+            .await?;
+        *self.player_permission_states.write() = states.clone();
+        self.write_operator_list(&states).await?;
+        log::info!("Imported {changed} operator(s) from oplist.json");
+        Ok(changed)
+    }
+
+    /// Rewrites `oplist.json` from the current published permission state.
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage or encoding error.
+    pub(super) async fn refresh_operator_list_file(&self) -> std::io::Result<()> {
+        let states = self.player_permission_states.read().clone();
+        self.write_operator_list(&states).await
+    }
+
+    /// Persists the operator entries of `states` to `oplist.json`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage or encoding error.
+    pub(super) async fn write_operator_list(
+        &self,
+        states: &PermissionSubjectIndex,
+    ) -> std::io::Result<()> {
+        let names = self.known_player_names();
+        self.player_data_storage
+            .save_operator_list(&operator_subset(states), &names)
+            .await
+    }
+
+    /// Last known name for each cached player identity.
+    fn known_player_names(&self) -> BTreeMap<Uuid, String> {
+        let known = self.known_players.lock();
+        known
+            .snapshot()
+            .0
+            .entries()
+            .iter()
+            .map(|player| (player.uuid(), player.last_known_name().to_owned()))
+            .collect()
     }
 
     /// Replaces the complete permission group config and refreshes online players.
@@ -221,4 +304,38 @@ impl Server {
             self.resend_player_permission_context(&player);
         }
     }
+}
+
+/// Returns only the entries that carry the built-in operator group.
+fn operator_subset(states: &PermissionSubjectIndex) -> PermissionSubjectIndex {
+    let mut operators = PermissionSubjectIndex::new();
+    for (uuid, state) in states.entries() {
+        if state.groups().iter().any(|group| group == OP_GROUP) {
+            operators.set(uuid, state.clone());
+        }
+    }
+    operators
+}
+
+/// Adds the operator group from `operator` to `existing` without discarding the
+/// groups and rules the permission file already assigned.
+fn merge_operator_groups(
+    existing: &PermissionSubjectState,
+    operator: &PermissionSubjectState,
+) -> PermissionSubjectState {
+    let mut groups = existing.groups().to_vec();
+    for group in operator.groups() {
+        if !groups.iter().any(|current| current == group) {
+            groups.push(group.clone());
+        }
+    }
+    let mut overrides = existing.overrides().clone();
+    for entry in operator.overrides().entries() {
+        overrides.push(entry.clone());
+    }
+    let mut metadata = existing.metadata_overrides().clone();
+    for entry in operator.metadata_overrides().entries() {
+        metadata.push(entry.clone());
+    }
+    PermissionSubjectState::new_with_metadata(groups, overrides, metadata)
 }

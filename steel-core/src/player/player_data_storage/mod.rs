@@ -3,6 +3,7 @@
 mod file_storage;
 mod known_players;
 mod memory_storage;
+mod operators;
 mod permissions;
 mod stats;
 
@@ -10,13 +11,18 @@ mod stats;
 mod tests;
 
 use simdnbt::borrow::NbtCompound as BorrowedNbtCompoundView;
-use std::{io::Cursor, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    io::Cursor,
+    path::PathBuf,
+};
 
 use simdnbt::{ToNbtTag, borrow::read_compound as read_borrowed_compound, owned::NbtTag};
 use tokio::io;
 use uuid::Uuid;
 use wincode::{SchemaRead, SchemaWrite};
 
+use self::operators::{encode_operator_index, parse_operator_index};
 #[cfg(test)]
 use self::permissions::set_permission_subject;
 use super::PlayerRespawnConfig;
@@ -362,6 +368,43 @@ impl PlayerDataStorage {
             PlayerDataStorageBackend::File(storage) => storage.load_permission_subjects().await,
             PlayerDataStorageBackend::Memory(storage) => Ok(storage.load_permission_subjects()),
         }
+    }
+
+    /// Loads Steel's vanilla-compatible `oplist.json`.
+    ///
+    /// A missing file means "no operators", never "keep whatever is in memory":
+    /// the file is the only source of operator grants, so removing an entry is
+    /// exactly how an administrator revokes an operator offline. A corrupt file
+    /// is a startup error rather than a silent wipe, like the permission file.
+    pub async fn load_operator_list(&self) -> io::Result<PermissionSubjectIndex> {
+        let bytes = match &self.backend {
+            PlayerDataStorageBackend::File(storage) => storage.read_operator_list().await?,
+            PlayerDataStorageBackend::Memory(storage) => {
+                return Ok(storage.load_operator_list());
+            }
+        };
+        let Some(bytes) = bytes else {
+            return Ok(PermissionSubjectIndex::new());
+        };
+        parse_operator_index(&bytes)
+    }
+
+    /// Persists the complete operator set as vanilla-shaped `oplist.json`.
+    pub async fn save_operator_list(
+        &self,
+        subjects: &PermissionSubjectIndex,
+        names: &BTreeMap<Uuid, String>,
+    ) -> io::Result<()> {
+        let bytes = encode_operator_index(subjects, names)?;
+        match &self.backend {
+            PlayerDataStorageBackend::File(storage) => {
+                storage.save_operator_list(&bytes).await?;
+            }
+            PlayerDataStorageBackend::Memory(storage) => {
+                storage.save_operator_list(&bytes);
+            }
+        }
+        Ok(())
     }
 
     /// Loads the rebuildable player identity cache, falling back to empty on failure.

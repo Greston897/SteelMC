@@ -4652,6 +4652,91 @@ fn a_second_server_bootstraps_in_the_same_process() {
     });
 }
 
+/// An operator must survive a restart. Steel persists groups in
+/// `global/player_permissions.toml`; `oplist.json` is the vanilla-shaped mirror
+/// that a hand-edited file or an external tool can also feed.
+#[test]
+fn operator_list_round_trips_across_a_restart_and_mirrors_permissions() {
+    with_server_runtime(|runtime| {
+        runtime.block_on(async {
+            let save_root = test_storage_root("operator-list-restart");
+            let operator_uuid = Uuid::from_u128(0x0DE1);
+            let builder_uuid = Uuid::from_u128(0x0DE2);
+            let operator_path = save_root.join("global").join("oplist.json");
+            let permissions_path = save_root.join("global").join("player_permissions.toml");
+
+            let first = offline_server(runtime, &save_root, UNROUTABLE_SERVICES)
+                .await
+                .expect("the first server should start");
+            first
+                .player_data_storage
+                .save_permission_subjects(&permission_index(&[
+                    (operator_uuid, vec!["builder".to_owned(), "op".to_owned()]),
+                    (builder_uuid, vec!["builder".to_owned()]),
+                ]))
+                .await
+                .expect("permission file should be written");
+            *first.player_permission_states.write() = permission_index(&[
+                (operator_uuid, vec!["builder".to_owned(), "op".to_owned()]),
+                (builder_uuid, vec!["builder".to_owned()]),
+            ]);
+            first
+                .refresh_operator_list_file()
+                .await
+                .expect("operator list should be written");
+            let operator_list = fs::read_to_string(&operator_path)
+                .await
+                .expect("oplist.json should exist");
+            assert!(operator_list.contains(&format!("\"uuid\":\"{operator_uuid}\"")), "{operator_list}");
+            assert!(operator_list.contains("\"groups\":[\"builder\",\"op\"]"), "{operator_list}");
+            assert!(!operator_list.contains(&format!("\"uuid\":\"{builder_uuid}\"")), "{operator_list}");
+            drop(first);
+
+            // A hand-added vanilla entry must be imported on the next start.
+            let extra_uuid = Uuid::from_u128(0x0DE3);
+            let extended = operator_list.replace(
+                "\n]",
+                &format!(
+                    ",\n  {{\"uuid\":\"{extra_uuid}\",\"name\":\"Extra\",\"level\":4,\"bypassesPlayerLimit\":false}}\n]"
+                ),
+            );
+            fs::write(&operator_path, extended)
+                .await
+                .expect("operator list should be editable");
+
+            let second = offline_server(runtime, &save_root, UNROUTABLE_SERVICES)
+                .await
+                .expect("the server should restart with the same save root");
+            assert!(second.is_operator(operator_uuid), "an operator must survive a restart");
+            assert!(!second.is_operator(builder_uuid), "a builder is not an operator");
+            assert!(second.is_operator(extra_uuid), "a hand-added operator must be imported");
+            let permissions = fs::read_to_string(&permissions_path)
+                .await
+                .expect("permission file should exist");
+            assert!(permissions.contains("op"), "{permissions}");
+            assert!(
+                second
+                    .player_permission_state(operator_uuid)
+                    .is_some_and(|state| state.groups().iter().any(|group| group == "builder")),
+                "importing an operator must not drop the other groups"
+            );
+
+            shutdown_server(&second, &save_root).await;
+        });
+    });
+}
+
+fn permission_index(entries: &[(Uuid, Vec<String>)]) -> PermissionSubjectIndex {
+    let mut index = PermissionSubjectIndex::new();
+    for (uuid, groups) in entries {
+        index.set(
+            *uuid,
+            PermissionSubjectState::new(groups.clone(), PermissionSet::new()),
+        );
+    }
+    index
+}
+
 /// Skipping the wait must not turn into skipping the fetch. `handle_chat_session_update`
 /// reads the keys with no online-mode gate, as vanilla does, so an offline server that
 /// never fetched them would drop every chat session a player sends.

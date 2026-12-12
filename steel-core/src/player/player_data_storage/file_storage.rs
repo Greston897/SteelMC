@@ -288,6 +288,29 @@ impl FilePlayerDataStorage {
             .await
     }
 
+    /// Reads `oplist.json`, returning `None` when the file does not exist.
+    pub(crate) async fn read_operator_list(&self) -> io::Result<Option<Vec<u8>>> {
+        let path = self.operator_list_file();
+        let _guard = self.file_lock(&path).await;
+        self.read_operator_list_locked(&path).await
+    }
+
+    pub(crate) async fn read_operator_list_locked(
+        &self,
+        path: &Path,
+    ) -> io::Result<Option<Vec<u8>>> {
+        if !Self::recover_missing_atomic_path_locked(path).await? {
+            return Ok(None);
+        }
+        fs::read(path).await.map(Some)
+    }
+
+    pub(crate) async fn save_operator_list(&self, bytes: &[u8]) -> io::Result<()> {
+        let path = self.operator_list_file();
+        let _guard = self.file_lock(&path).await;
+        Self::write_atomic_path_locked(&path, bytes).await
+    }
+
     pub(crate) async fn load_player_permissions_file(&self) -> io::Result<PlayerPermissionsFile> {
         let path = self.player_permissions_file();
         let _guard = self.file_lock(&path).await;
@@ -339,6 +362,11 @@ impl FilePlayerDataStorage {
 
     pub(crate) fn player_permissions_file(&self) -> PathBuf {
         self.global_dir().join("player_permissions.toml")
+    }
+
+    /// Vanilla-shaped operator list next to the other global player data.
+    pub(crate) fn operator_list_file(&self) -> PathBuf {
+        self.global_dir().join("oplist.json")
     }
 
     pub(crate) fn known_players_file(&self) -> PathBuf {
