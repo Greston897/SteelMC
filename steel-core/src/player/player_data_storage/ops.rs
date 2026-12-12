@@ -172,6 +172,21 @@ mod tests {
     }
 
     #[test]
+    fn a_written_file_parses_back_as_the_same_operators() {
+        let first = Uuid::from_u128(11);
+        let second = Uuid::from_u128(12);
+        let names = BTreeMap::from([
+            (first, "Steve".to_owned()),
+            (second, "Alex".to_owned()),
+        ]);
+
+        let bytes = encode_operator_list(&[first, second], &names)
+            .expect("ops.json should encode and parse back");
+        let parsed = parse_operator_list(&bytes).expect("the written file must be vanilla-valid");
+        assert_eq!(parsed, [first, second]);
+    }
+
+    #[test]
     fn empty_list_is_an_empty_json_array() {
         let bytes = match encode_operator_list(&[], &BTreeMap::new()) {
             Ok(bytes) => bytes,
