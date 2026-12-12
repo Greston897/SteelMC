@@ -2742,13 +2742,13 @@ fn a_full_block_absorbs_the_hit_and_reports_no_success() {
     );
 }
 
-/// A hit heavier than the shield can absorb keeps its remainder: the shield
-/// reduces the damage but the rest still lands.
+/// The vanilla shield declares no `damage_reductions`, so its block is total:
+/// even a lethal blow is fully absorbed and reports no success.
 #[test]
-fn a_partial_block_keeps_the_remainder_of_the_hit() {
+fn a_full_block_absorbs_even_a_lethal_hit() {
     init_vanilla_registry();
     init_behaviors();
-    let world_fixture = fresh_test_world("shield_partial_remainder");
+    let world_fixture = fresh_test_world("shield_full_block_lethal");
     let world = &world_fixture.world;
     insert_ready_full_chunk(world, ChunkPos::new(0, 0));
     let player = test_player(Arc::clone(world));
@@ -2760,12 +2760,13 @@ fn a_partial_block_keeps_the_remainder_of_the_hit() {
     let source = DamageSource::environment(&vanilla_damage_types::MOB_ATTACK)
         .with_source_position(attacker_position);
 
-    let before = player.get_health();
-    assert!(player.hurt(world, &source, 12.0), "the remainder must land");
-    let dealt = before - player.get_health();
     assert!(
-        dealt > 0.0 && dealt < 12.0,
-        "the shield must absorb part of the blow: dealt {dealt}"
+        !player.hurt(world, &source, 40.0),
+        "the shield must swallow even a lethal hit"
+    );
+    assert!(
+        (player.get_health() - 20.0).abs() < f32::EPSILON,
+        "a fully blocked lethal hit must leave health untouched"
     );
 }
 
