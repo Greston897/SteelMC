@@ -10,8 +10,8 @@ use crate::permission::{
 
 use super::{
     Arc, FnServerJob, PermissionGroupManager, PermissionGroupManagerError,
-    PermissionGroupUpdateError, PermissionGroupsConfig, PermissionSet, PermissionSubjectState,
-    Player, PlayerPermissionUpdateError, Server, ServerJobContext, Uuid,
+    PermissionGroupUpdateError, PermissionSet, PermissionSubjectState, Player,
+    PlayerPermissionUpdateError, Server, ServerJobContext, Uuid,
 };
 
 const BYPASSES_PLAYER_LIMIT: Identifier =
