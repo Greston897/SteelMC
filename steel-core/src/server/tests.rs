@@ -4656,6 +4656,10 @@ fn a_second_server_bootstraps_in_the_same_process() {
 /// `global/player_permissions.toml`; `oplist.json` is the vanilla-shaped mirror
 /// that a hand-edited file or an external tool can also feed.
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one restart cycle compares the written file, an imported edit, and a revocation"
+)]
 fn operator_list_round_trips_across_a_restart_and_mirrors_permissions() {
     with_server_runtime(|runtime| {
         runtime.block_on(async {
