@@ -470,10 +470,10 @@ mod tests {
         let pos = BlockPos::new(8, 64, 8);
         let _holder = insert_ready_full_chunk(world, ChunkPos::from_block_pos(pos));
         let player = TestPlayerBuilder::new(Arc::clone(world), "HiveBreaker", 1).build();
-        assert!(world.add_player(Arc::clone(&player), ResetReason::InitialJoin));
-        let player_entity: SharedEntity = Arc::<Player>::clone(&player);
         // Vanilla only turns bees within four blocks of the breaker on them.
         player.base().set_position_local(DVec3::new(8.5, 65.0, 8.5));
+        assert!(world.add_player(Arc::clone(&player), ResetReason::InitialJoin));
+        let player_entity: SharedEntity = Arc::<Player>::clone(&player);
         let behavior = BeehiveBlock::new(&vanilla_blocks::BEE_NEST);
         let state = vanilla_blocks::BEE_NEST.default_state();
 
