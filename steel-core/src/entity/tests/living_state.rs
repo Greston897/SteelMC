@@ -247,3 +247,39 @@ fn closest_open_space_direction_skips_full_collision_neighbors() {
         Direction::Up
     );
 }
+
+#[test]
+fn mob_item_use_advances_so_a_bow_can_finish_its_draw() {
+    init_vanilla_registry();
+
+    // A skeleton draws its bow via `living_base().start_using_item`, and
+    // `BowAttackGoal` decides to shoot once `duration - remaining_ticks` reaches
+    // 20. Before mobs ticked their own active use, `remaining_ticks` never moved
+    // and the skeleton drew forever without firing.
+    let entity = LivingFluidTestEntity::new(0.0, 0.0, true);
+    let item = ItemStack::new(&vanilla_items::BOW);
+    assert!(
+        entity
+            .living_base()
+            .start_using_item(InteractionHand::MainHand, &item, 72000)
+    );
+
+    entity.tick_mob_item_use();
+    entity.tick_mob_item_use();
+    entity.tick_mob_item_use();
+
+    let state = entity
+        .living_base()
+        .active_item_use()
+        .expect("the use must still be active");
+    assert_eq!(
+        state.remaining_ticks(),
+        72000 - 3,
+        "each tick must consume exactly one tick of the draw"
+    );
+    assert_eq!(
+        state.duration() - state.remaining_ticks(),
+        3,
+        "the elapsed draw is what BowAttackGoal reads"
+    );
+}

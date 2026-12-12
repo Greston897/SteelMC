@@ -1002,10 +1002,14 @@ impl LivingEntityBase {
     }
 
     /// Decrements active-use remaining ticks and returns the updated state.
+    ///
+    /// Vanilla `updateUsingItem` saturates at zero; an use that reaches zero is
+    /// stopped by its owner, so the counter must never wrap into negatives where a
+    /// later `duration - remaining` would read as a longer draw than the item allows.
     pub fn decrement_active_item_use(&self) -> Option<ActiveItemUseState> {
         let mut state = self.state.lock();
         let active = state.active_item_use.as_mut()?;
-        active.remaining_ticks -= 1;
+        active.remaining_ticks = (active.remaining_ticks - 1).max(0);
         Some(*active)
     }
 

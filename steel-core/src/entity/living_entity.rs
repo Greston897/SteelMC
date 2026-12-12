@@ -2647,6 +2647,28 @@ pub trait LivingEntity: Entity {
         }
     }
 
+    /// Vanilla `LivingEntity.updateUsingItem` for entities without a player
+    /// inventory: advance the active use and drop it once it runs out.
+    ///
+    /// `Player` has its own richer path (item hooks, release behaviour, cooldown),
+    /// so this deliberately only mirrors the countdown, which is all a mob needs:
+    /// `BowAttackGoal` reads `duration - remaining_ticks` to know its draw time and
+    /// stops the use itself immediately after the shot.
+    fn tick_mob_item_use(&self) {
+        if self.as_player().is_some() {
+            return;
+        }
+        let Some(state) = self.living_base().decrement_active_item_use() else {
+            return;
+        };
+        if state.remaining_ticks() == 0 {
+            self.living_base().stop_using_item();
+            if let Some(synced) = self.living_synced_data() {
+                synced.set_using_item_state(false, false);
+            }
+        }
+    }
+
     /// Runs vanilla `LivingEntity.tick`.
     ///
     /// The default `Entity::tick` dispatches living entities here.
@@ -2658,6 +2680,11 @@ pub trait LivingEntity: Entity {
         self.living_base().decrement_invulnerable_time();
         // Vanilla `LivingEntity.tick` decrements `disabledShield` every tick.
         self.living_base().tick_shield_disabled();
+        // Vanilla `LivingEntity.updateUsingItem` runs `Item.onUseTick` and then
+        // counts the use down. Only `Player` had a ticker; a mob's active use
+        // therefore never advanced, so `BowAttackGoal.pull_ticks` stayed at 0 and
+        // skeletons drew the bow forever without ever loosing an arrow.
+        self.tick_mob_item_use();
 
         if self.is_dead_or_dying() {
             self.tick_death();
