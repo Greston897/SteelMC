@@ -169,11 +169,7 @@ impl Server {
     ///
     /// Returns a storage error when a file cannot be read or written.
     pub(super) async fn load_permission_state(&self) -> io::Result<()> {
-        if let Some((groups, subjects)) = self
-            .player_data_storage
-            .load_permissions_file()
-            .await?
-        {
+        if let Some((groups, subjects)) = self.player_data_storage.load_permissions_file().await? {
             self.permission_groups
                 .replace_config(groups)
                 .await
@@ -191,9 +187,7 @@ impl Server {
             Some(operators) => {
                 let revoked = strip_operators(&mut states, &operators);
                 if revoked > 0 {
-                    log::info!(
-                        "Revoked operator from {revoked} player(s) missing from ops.json"
-                    );
+                    log::info!("Revoked operator from {revoked} player(s) missing from ops.json");
                 }
                 operators
             }
@@ -226,11 +220,7 @@ impl Server {
         let names = self.known_player_names();
         let states = self.player_permission_states.read().clone();
         self.player_data_storage
-            .save_permissions_file(
-                &self.permission_groups.config_snapshot(),
-                &states,
-                &names,
-            )
+            .save_permissions_file(&self.permission_groups.config_snapshot(), &states, &names)
             .await?;
         let operators: Vec<Uuid> = states
             .entries()
@@ -264,11 +254,7 @@ impl Server {
         let names = self.known_player_names();
         let states = self.player_permission_states.read().clone();
         self.player_data_storage
-            .save_permissions_file(
-                &self.permission_groups.config_snapshot(),
-                &states,
-                &names,
-            )
+            .save_permissions_file(&self.permission_groups.config_snapshot(), &states, &names)
             .await
     }
 
@@ -324,13 +310,11 @@ impl Server {
     /// Mirrors a group edit into `permissions.json`, which owns group
     /// definitions; `ops.json` never changes from a group edit.
     async fn persist_groups_after_edit(&self) -> Result<(), PermissionGroupManagerError> {
-        self.write_groups_file()
-            .await
-            .map_err(|error| PermissionGroupManagerError::Store(
-                PermissionGroupStoreError::new(format!(
-                    "failed to write permissions.json: {error}"
-                )),
-            ))
+        self.write_groups_file().await.map_err(|error| {
+            PermissionGroupManagerError::Store(PermissionGroupStoreError::new(format!(
+                "failed to write permissions.json: {error}"
+            )))
+        })
     }
 
     fn queue_player_permission_refresh(self: &Arc<Self>, uuid: Uuid) {

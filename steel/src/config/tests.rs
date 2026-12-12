@@ -16,9 +16,7 @@ use tokio::fs as async_fs;
 
 use super::{
     DEFAULT_CONFIG, DEFAULT_WORLDS, FilePermissionGroupStore, LogLevel, RotationTimeFormat,
-    SteelConfig,
-    groups::default_permission_groups,
-    server::validate,
+    SteelConfig, groups::default_permission_groups, server::validate,
 };
 
 fn temp_config_root(name: &str) -> PathBuf {

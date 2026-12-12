@@ -4735,10 +4735,7 @@ fn operator_list_round_trips_across_a_restart_and_mirrors_permissions() {
             assert!(
                 second
                     .player_permission_state(operator_uuid)
-                    .is_some_and(|state| state
-                        .groups()
-                        .iter()
-                        .any(|group| group == "builder")),
+                    .is_some_and(|state| state.groups().iter().any(|group| group == "builder")),
                 "importing an operator must not drop the other groups"
             );
             let permissions = fs::read_to_string(&permissions_path)

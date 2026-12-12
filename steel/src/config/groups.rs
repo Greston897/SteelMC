@@ -10,7 +10,8 @@
 //! root. Unknown fields are rejected so a typo fails loudly.
 
 use std::{
-    collections::BTreeMap, fs, io,
+    collections::BTreeMap,
+    fs, io,
     path::{Path, PathBuf},
 };
 

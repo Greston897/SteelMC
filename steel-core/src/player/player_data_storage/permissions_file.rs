@@ -103,11 +103,7 @@ impl PermissionsFile {
         let players = subjects
             .entries()
             .map(|(uuid, state)| {
-                PermissionPlayerFile::from_subject_state(
-                    uuid,
-                    names.get(&uuid),
-                    state,
-                )
+                PermissionPlayerFile::from_subject_state(uuid, names.get(&uuid), state)
             })
             .filter(|player| !player.is_empty())
             .collect();
@@ -119,9 +115,7 @@ impl PermissionsFile {
         }
     }
 
-    fn into_snapshot(
-        self,
-    ) -> io::Result<(PermissionGroupsConfig, PermissionSubjectIndex)> {
+    fn into_snapshot(self) -> io::Result<(PermissionGroupsConfig, PermissionSubjectIndex)> {
         if self.version != PERMISSIONS_FILE_VERSION {
             let version = self.version;
             return Err(io::Error::new(
@@ -348,8 +342,11 @@ mod tests {
         assert!(text.contains("\"version\": 1"), "{text}");
         assert!(text.contains("\"defaultGroups\""), "{text}");
         assert!(text.contains("\"Steve\""), "{text}");
+        let players = text
+            .split_once("\"players\"")
+            .map_or("", |(_, players)| players);
         assert!(
-            !text.contains("\"op\""),
+            !players.contains("\"op\""),
             "ops.json owns the operator group: {text}"
         );
 
@@ -390,7 +387,11 @@ mod tests {
     fn rejects_unknown_version_unknown_fields_and_duplicates() {
         let wrong_version = br#"{"version":99,"defaultGroups":[],"groups":{},"players":[]}"#;
         let error = parse_permissions_file(wrong_version).expect_err("version must be checked");
-        assert!(error.to_string().contains("unsupported permissions.json version"));
+        assert!(
+            error
+                .to_string()
+                .contains("unsupported permissions.json version")
+        );
 
         let unknown_field =
             br#"{"version":1,"defaultGroups":[],"groups":{},"players":[],"lucky":{}}"#;

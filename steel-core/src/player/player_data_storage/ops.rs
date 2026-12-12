@@ -33,6 +33,7 @@ pub(super) struct OperatorEntryFile {
     /// Vanilla operator permission level.
     level: i32,
     /// Vanilla kick-immunity flag.
+    #[serde(rename = "bypassesPlayerLimit")]
     bypasses_player_limit: bool,
 }
 
@@ -159,8 +160,14 @@ mod tests {
         assert!(text.contains("\"name\":\"Steve\""));
         assert!(text.contains("\"level\":4"));
         assert!(text.contains("\"bypassesPlayerLimit\":false"));
-        assert!(!text.contains("\"groups\""), "permissions must not leak: {text}");
-        assert!(!text.contains("\"allow\""), "permissions must not leak: {text}");
+        assert!(
+            !text.contains("\"groups\""),
+            "permissions must not leak: {text}"
+        );
+        assert!(
+            !text.contains("\"allow\""),
+            "permissions must not leak: {text}"
+        );
         assert!(text.ends_with("\n]\n"));
     }
 
@@ -194,8 +201,10 @@ mod tests {
         let first = Uuid::from_u128(3);
         let second = Uuid::from_u128(4);
         let text = format!(
-            r#"[{{"uuid":"{first}","name":"Steve","level":4,"bypassesPlayerLimit":false}},
-                {{"uuid":"{second}","name":"Alex","level":2,"bypassesPlayerLimit":true}}]"#
+            "[{{\"uuid\":\"{first}\",\"name\":\"Steve\",\"level\":4,\
+             \"bypassesPlayerLimit\":false}},\n \
+             {{\"uuid\":\"{second}\",\"name\":\"Alex\",\"level\":2,\
+             \"bypassesPlayerLimit\":true}}]"
         );
 
         let parsed = match parse_operator_list(text.as_bytes()) {
@@ -211,17 +220,20 @@ mod tests {
         let error = parse_operator_list(b"not json").expect_err("malformed JSON must fail");
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
 
-        let extra = br#"[{"uuid":"00000000-0000-0000-0000-000000000001","name":"A",
-            "level":4,"bypassesPlayerLimit":false,"groups":["op"]}]"#;
+        let extra = "[{\"uuid\":\"00000000-0000-0000-0000-000000000001\",\"name\":\"A\",\
+                      \"level\":4,\"bypassesPlayerLimit\":false,\
+                      \"groups\":[\"op\"]}]";
         assert!(
-            parse_operator_list(extra).is_err(),
+            parse_operator_list(extra.as_bytes()).is_err(),
             "ops.json must stay vanilla-only"
         );
 
         let uuid = Uuid::from_u128(5);
         let duplicate = format!(
-            r#"[{{"uuid":"{uuid}","name":"A","level":4,"bypassesPlayerLimit":false}},
-               {{"uuid":"{uuid}","name":"B","level":4,"bypassesPlayerLimit":false}}]"#
+            "[{{\"uuid\":\"{uuid}\",\"name\":\"A\",\"level\":4,\
+             \"bypassesPlayerLimit\":false}},\n \
+             {{\"uuid\":\"{uuid}\",\"name\":\"B\",\"level\":4,\
+             \"bypassesPlayerLimit\":false}}]"
         );
         let error = parse_operator_list(duplicate.as_bytes())
             .expect_err("duplicate operator UUIDs must be rejected");

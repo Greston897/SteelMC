@@ -456,7 +456,6 @@ impl PlayerDataStorage {
             }
         }
     }
-
 }
 
 /// Player data layout written by builds before the warden spawn tracker.

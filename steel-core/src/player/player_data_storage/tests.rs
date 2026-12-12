@@ -708,10 +708,7 @@ async fn ops_file_distinguishes_missing_from_empty() {
         .await
         .expect("ops.json should persist");
     assert_eq!(
-        storage
-            .load_ops_file()
-            .await
-            .expect("ops.json should load"),
+        storage.load_ops_file().await.expect("ops.json should load"),
         Some(vec![uuid])
     );
     let persisted = fs::read_to_string(storage.ops_file())
@@ -1132,7 +1129,10 @@ async fn in_memory_permission_files_round_trip() {
         .await
         .expect("ops.json should be stored");
     assert_eq!(
-        storage.load_operator_list().await.expect("ops.json should load"),
+        storage
+            .load_operator_list()
+            .await
+            .expect("ops.json should load"),
         Some(vec![uuid])
     );
 }
