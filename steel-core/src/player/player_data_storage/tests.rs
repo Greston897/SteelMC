@@ -740,7 +740,7 @@ async fn permissions_file_snapshot_uses_canonical_uuid_keys() {
     let mut seed = PermissionSubjectIndex::new();
     seed.set(
         target_uuid,
-        PermissionSubjectState::new(vec!["op".to_owned()], PermissionSet::new()),
+        PermissionSubjectState::new(vec!["builder".to_owned()], PermissionSet::new()),
     );
     seed.set(
         control_uuid,
@@ -769,7 +769,7 @@ async fn permissions_file_snapshot_uses_canonical_uuid_keys() {
     let removed = subjects
         .remove(target_uuid)
         .expect("target should be indexed by UUID");
-    assert_eq!(removed.groups(), ["op"]);
+    assert_eq!(removed.groups(), ["builder"]);
     storage
         .save_permissions_file(&encode_permissions(&groups, &subjects, &names))
         .await

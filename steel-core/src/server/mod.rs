@@ -58,10 +58,12 @@ use crate::chunk_saver::{ChunkStorage, PersistentEntity, registry::WorldStorageR
 use crate::level_data::{
     DataPackSelection, GameTimeSource, LevelDataManager, RespawnData, WorldGenerationSettings,
 };
+#[cfg(any(test, feature = "test-framework"))]
+use crate::permission::PermissionGroupsConfig;
 use crate::permission::{
     PermissionGroupManager, PermissionGroupManagerError, PermissionGroupUpdateError,
-    PermissionGroupsConfig, PermissionMetadataExpression, PermissionRuleExpression, PermissionSet,
-    PermissionSubjectIndex, PermissionSubjectState,
+    PermissionMetadataExpression, PermissionRuleExpression, PermissionSet, PermissionSubjectIndex,
+    PermissionSubjectState,
 };
 use crate::player::chunk_sender::{ChunkSender, EncodedChunk};
 use crate::player::connection::NetworkConnection;

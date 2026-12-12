@@ -22,7 +22,7 @@
 //! }
 //! ```
 //!
-//! The shape follows LuckPerms' mental model — ordered `players` entries, groups
+//! The shape follows `LuckPerms`' mental model — ordered `players` entries, groups
 //! with `inherits`/`priority`, allow/deny rule strings and typed metadata — so an
 //! API or plugin can read and write it directly. Unknown fields are rejected so
 //! a typo fails at startup instead of being silently ignored, and the `version`
@@ -135,7 +135,7 @@ impl PermissionsFile {
         let mut subjects = PermissionSubjectIndex::new();
         let mut seen: Vec<Uuid> = Vec::with_capacity(self.players.len());
         for player in self.players {
-            let uuid = player.into_uuid()?;
+            let uuid = player.parse_uuid()?;
             if seen.contains(&uuid) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -203,11 +203,11 @@ impl PermissionPlayerFile {
         }
     }
 
-    fn is_empty(&self) -> bool {
+    const fn is_empty(&self) -> bool {
         self.groups.is_empty() && self.allow.is_empty() && self.deny.is_empty()
     }
 
-    fn into_uuid(&self) -> io::Result<Uuid> {
+    fn parse_uuid(&self) -> io::Result<Uuid> {
         Uuid::parse_str(&self.uuid).map_err(|error| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
