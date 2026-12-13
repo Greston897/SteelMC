@@ -644,6 +644,13 @@ mod tests {
         use crate::behavior::PlacementOrientation;
 
         let hit_pos = clicked_face.opposite().relative(target);
+        if world.get_block_state(hit_pos).is_air() {
+            world.set_block(
+                hit_pos,
+                vanilla_blocks::STONE.default_state(),
+                UpdateFlags::UPDATE_ALL,
+            );
+        }
         let hit = BlockHitResult {
             location: DVec3::new(
                 f64::from(target.x()) + 0.5,
