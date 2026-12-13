@@ -108,6 +108,12 @@ impl HopperMinecartEntity {
         *self.enabled.lock() = enabled;
     }
 
+    /// Shared handle for Vanilla container-entity transfers.
+    #[must_use]
+    pub fn container(&self) -> Shared<SimpleContainer> {
+        Arc::clone(&self.container)
+    }
+
     /// Returns a copy of the items held by this hopper.
     #[must_use]
     pub fn items(&self) -> Vec<ItemStack> {

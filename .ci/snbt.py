@@ -271,18 +271,12 @@ def parse(text: str) -> Tag:
 
 
 def from_reply(reply: str) -> Tag:
-    """Extract exactly one complete SNBT value from an RCON `/data get` reply."""
-    starts = [index for index, char in enumerate(reply) if char in "{["]
-    for start in starts[:24]:
-        try:
-            value = Parser(reply[start:]).parse()
-        except SnbtError:
-            continue
-        if value.kind in {"compound", "list", "byte_array", "int_array", "long_array"}:
-            return value
-    # `/data get <target> <scalar-path>` ends with a scalar rather than a
-    # compound. Search candidate delimiters from the right; quoted component
-    # strings earlier in the reply cannot make this accept a truncated value.
+    """Extract exactly one complete SNBT value from an RCON `/data get` reply.
+
+    Entity display names and Steel's RCON prefix may themselves contain `[...]`.
+    Prefer the value after a message delimiter and scan candidates from the
+    right so a bracketed name can never masquerade as the returned NBT list.
+    """
     starts = [index + 2 for index in range(len(reply) - 1) if reply[index:index + 2] == ": "]
     starts.append(0)
     for start in reversed(starts):
@@ -290,6 +284,14 @@ def from_reply(reply: str) -> Tag:
             return Parser(reply[start:]).parse()
         except SnbtError:
             continue
+    starts = [index for index, char in enumerate(reply) if char in "{["]
+    for start in reversed(starts[-48:]):
+        try:
+            value = Parser(reply[start:]).parse()
+        except SnbtError:
+            continue
+        if value.kind in {"compound", "list", "byte_array", "int_array", "long_array"}:
+            return value
     raise SnbtError(f"no complete SNBT value in reply: {reply[:240]!r}")
 
 

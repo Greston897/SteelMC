@@ -376,8 +376,7 @@ fn translated(key: &'static str, fallback: String, args: Vec<TextComponent>) -> 
 #[cfg(test)]
 mod data_result_tests {
     use super::*;
-    use simdnbt::owned::NbtList::Empty;
-    use simdnbt::owned::NbtList::Int;
+    use simdnbt::owned::NbtList::{Byte, Empty, Int};
 
     #[test]
     fn storage_merge_preserves_nested_fields_and_replaces_lists() {
@@ -386,24 +385,21 @@ mod data_result_tests {
         outer.insert("replace", 1_i8);
         let mut target = NbtCompound::new();
         target.insert("outer", NbtTag::Compound(outer));
-        target.insert("list", simdnbt::owned::NbtList::Byte(vec![1, 2]));
+        target.insert("list", Byte(vec![1, 2]));
 
         let mut outer_patch = NbtCompound::new();
         outer_patch.insert("replace", 2_i8);
         outer_patch.insert("added", 3_i8);
         let mut patch = NbtCompound::new();
         patch.insert("outer", NbtTag::Compound(outer_patch));
-        patch.insert("list", simdnbt::owned::NbtList::Byte(vec![9]));
+        patch.insert("list", Byte(vec![9]));
 
         merge_storage_compound(&mut target, &patch);
         let outer = target.compound("outer").expect("outer compound");
         assert_eq!(outer.get("keep"), Some(&NbtTag::Byte(7)));
         assert_eq!(outer.get("replace"), Some(&NbtTag::Byte(2)));
         assert_eq!(outer.get("added"), Some(&NbtTag::Byte(3)));
-        assert_eq!(
-            target.get("list"),
-            Some(&NbtTag::List(simdnbt::owned::NbtList::Byte(vec![9])))
-        );
+        assert_eq!(target.get("list"), Some(&NbtTag::List(Byte(vec![9]))));
     }
 
     #[test]

@@ -77,12 +77,8 @@ fn custom_spawner_light_ranges_decode_vanilla_interval_forms() {
     for (tag, expected) in [
         (NbtTag::Int(0), LightRange { min: 0, max: 0 }),
         (NbtTag::Byte(5), LightRange { min: 5, max: 5 }),
-        (
-            NbtTag::List(NbtList::Int(vec![2, 7])),
-            LightRange { min: 2, max: 7 },
-        ),
-        (NbtTag::IntArray(vec![2, 7]), LightRange { min: 2, max: 7 }),
         (NbtTag::Compound(compound), LightRange { min: 2, max: 7 }),
+        (NbtTag::Compound(NbtCompound::new()), LightRange::DEFAULT),
     ] {
         for key in ["block_light_limit", "sky_light_limit"] {
             let mut root = NbtCompound::new();
@@ -104,22 +100,16 @@ fn custom_spawner_light_ranges_decode_vanilla_interval_forms() {
 }
 
 #[test]
-fn custom_spawner_light_ranges_default_malformed_but_reject_out_of_bounds() {
-    for (tag, expected) in [
-        (
-            NbtTag::List(NbtList::Int(vec![7, 2])),
-            Some(LightRange::DEFAULT),
-        ),
-        (
-            NbtTag::List(NbtList::Int(vec![2])),
-            Some(LightRange::DEFAULT),
-        ),
-        (
-            NbtTag::Compound(NbtCompound::new()),
-            Some(LightRange::DEFAULT),
-        ),
-        (NbtTag::Int(16), None),
-        (NbtTag::List(NbtList::Int(vec![-1, 7])), None),
+fn custom_spawner_light_ranges_reject_non_vanilla_and_out_of_bounds_forms() {
+    let mut reversed = NbtCompound::new();
+    reversed.insert("min_inclusive", 7);
+    reversed.insert("max_inclusive", 2);
+    for tag in [
+        NbtTag::List(NbtList::Int(vec![2, 7])),
+        NbtTag::IntArray(vec![2, 7]),
+        NbtTag::Compound(reversed),
+        NbtTag::Int(16),
+        NbtTag::Int(-1),
     ] {
         let mut root = NbtCompound::new();
         root.insert("block_light_limit", tag);
@@ -127,8 +117,7 @@ fn custom_spawner_light_ranges_default_malformed_but_reject_out_of_bounds() {
         root.write(&mut bytes);
         let borrowed = read_compound(&mut Cursor::new(bytes.as_slice()))
             .expect("light range NBT should be readable");
-        let rules = CustomSpawnRules::from_nbt(&(&borrowed).into());
-        assert_eq!(rules.map(|rules| rules.block_light_limit), expected);
+        assert!(CustomSpawnRules::from_nbt(&(&borrowed).into()).is_none());
     }
 }
 

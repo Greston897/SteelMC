@@ -850,8 +850,8 @@ fn vanilla_26_3_grand_unified_full_server_parity_and_no_lag_suite() {
     }
     crafter_be.set_disabled_slots(1 << 8);
     assert!(
-        crafter_be.start_crafting(&world),
-        "crafter must match 1x2 stick recipe via positioned shrinking"
+        crafter_be.dispense_from(&world),
+        "crafter must match and dispense the 1x2 stick recipe via positioned shrinking"
     );
     world.set_block(crafter_pos, air, UpdateFlags::UPDATE_ALL);
 

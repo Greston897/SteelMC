@@ -15,12 +15,14 @@
 //! player who opened it and the book itself is the block entity's only item, so
 //! the menu has no player inventory at all.
 
-use steel_registry::{vanilla_items, vanilla_menu_types};
+use steel_registry::data_components::vanilla_components::BREWING_FUEL;
+use steel_registry::recipe::PotionIngredient;
+use steel_registry::{REGISTRY, vanilla_items, vanilla_menu_types};
 
 use crate::block_entity::entities::BrewingStandBlockEntity;
 use crate::inventory::menu::kinds::BasicKind;
 use crate::inventory::prelude::*;
-use crate::player::player_inventory::PlayerInventory;
+use crate::player::player_inventory::{PlayerInventory, Prediction};
 use steel_utils::Downcast as _;
 
 /// Builds the dispenser/dropper grid menu.
@@ -76,34 +78,64 @@ pub fn brewing_stand(
 ) -> Menu {
     let container = container.into();
     let mut builder = MenuBuilder::new(&vanilla_menu_types::BREWING_STAND, container_id);
-    let stand = builder.section(&container, 5);
+    let bottles = builder.section_at(
+        container.clone(),
+        [0, 1, 2],
+        SectionKind::custom(|container, index| {
+            Box::new(crate::inventory::slots::BrewingPotionSlot::new(
+                container.clone(),
+                index,
+            ))
+        }),
+    );
+    let ingredient = builder.section_at(
+        container.clone(),
+        [3],
+        SectionKind::restricted(|_, stack| REGISTRY.recipes.is_brewing_reagent(stack)),
+    );
+    let fuel_slot = builder.section_at(
+        container.clone(),
+        [4],
+        SectionKind::restricted(|_, stack| stack.get(BREWING_FUEL).is_some()),
+    );
     let player = builder.player_inventory(&inventory);
-    // Vanilla `BrewingStandMenu` publishes two data slots: the elapsed brew
-    // ticks (`BrewTime`) and the remaining fuel uses (`Fuel`), which is what
-    // drives the progress bar and the fuel gauge in the screen.
+    // Vanilla 26.3 publishes remaining/total brew ticks and fuel uses.
     let brew_time = builder.data_slot(0);
     let fuel = builder.data_slot(0);
+    let total_brew_time = builder.data_slot(0);
+    let total_fuel = builder.data_slot(0);
 
-    builder.route(stand, player.all(), FillDirection::Backward);
-    builder.route(player.all(), stand, FillDirection::Forward);
     builder.build(BrewingStandMenuKind {
         container,
+        bottles,
+        ingredient,
+        fuel_slot,
+        player,
         brew_time,
         fuel,
+        total_brew_time,
+        total_fuel,
     })
 }
 
 /// State handles for the brewing stand screen.
 ///
-/// Vanilla publishes two data slots through `BrewingStandMenu`: `BrewTime` and
-/// the remaining fuel uses, which drive the progress bar and the fuel gauge.
+/// Vanilla 26.3 publishes four data slots through `BrewingStandMenu`.
 pub struct BrewingStandMenuKind {
     /// The stand's container, used to find the block entity for its data slots.
     container: ContainerRef,
-    /// Elapsed brew ticks, vanilla `BrewingStandMenu.DATA_BREW_TIME`.
+    bottles: Section,
+    ingredient: Section,
+    fuel_slot: Section,
+    player: PlayerInventorySections,
+    /// Remaining brew ticks, vanilla `DATA_BREW_TIME` (0).
     pub brew_time: DataSlot,
-    /// Remaining fuel uses, vanilla `BrewingStandMenu.DATA_FUEL_USES`.
+    /// Remaining fuel uses, vanilla `DATA_FUEL_USES` (1).
     pub fuel: DataSlot,
+    /// Total ticks of the current brew, vanilla `DATA_TOTAL_BREW_TIME` (2).
+    pub total_brew_time: DataSlot,
+    /// Uses supplied by the current fuel item, vanilla `DATA_TOTAL_FUEL_USES` (3).
+    pub total_fuel: DataSlot,
 }
 
 // SAFETY: This Steel-owned key uniquely identifies the concrete menu kind
@@ -116,7 +148,7 @@ unsafe impl steel_utils::DowncastType for BrewingStandMenuKind {
 impl BrewingStandMenuKind {
     /// Publishes the vanilla data slots.
     ///
-    /// The two values live on the block entity, so the menu reaches it through
+    /// The values live on the block entity, so the menu reaches it through
     /// the container's owner: `ContainerRef::level` + `owner_pos` identify the
     /// block entity, and `Downcast::downcast_ref` gets the concrete stand.
     fn update_data(&self, behavior: &mut MenuBehavior, container: &ContainerRef) {
@@ -135,9 +167,11 @@ impl BrewingStandMenuKind {
         else {
             return;
         };
-        let [brew_time, fuel] = stand.menu_data();
+        let [brew_time, fuel, total_brew_time, total_fuel] = stand.menu_data();
         self.brew_time.set(behavior, brew_time);
         self.fuel.set(behavior, fuel);
+        self.total_brew_time.set(behavior, total_brew_time);
+        self.total_fuel.set(behavior, total_fuel);
     }
 }
 
@@ -160,6 +194,115 @@ impl MenuKind for BrewingStandMenuKind {
     ) {
         let _ = guard;
         self.update_data(behavior, &self.container);
+    }
+
+    fn quick_move(
+        &mut self,
+        behavior: &mut MenuBehavior,
+        guard: &mut ContainerLockGuard,
+        slot_index: usize,
+        player: &Player,
+    ) -> Option<ItemStack> {
+        if slot_index >= behavior.slots().len() {
+            return Some(ItemStack::empty());
+        }
+        let clicked = behavior.slots()[slot_index].get_item(guard).clone();
+        if clicked.is_empty() {
+            return Some(ItemStack::empty());
+        }
+        let mut remaining = clicked.clone();
+        let from_stand = self.bottles.contains(slot_index)
+            || self.ingredient.contains(slot_index)
+            || self.fuel_slot.contains(slot_index);
+
+        let move_to = |guard: &mut ContainerLockGuard,
+                       stack: &mut ItemStack,
+                       target: Section,
+                       direction: FillDirection| {
+            behavior.move_item_stack_to(
+                guard,
+                slot_index,
+                stack,
+                target.start(),
+                target.end(),
+                direction,
+            )
+        };
+
+        let moved;
+        if !from_stand && clicked.get(BREWING_FUEL).is_some() {
+            // Vanilla's fuel branch deliberately returns EMPTY after a
+            // successful fuel transfer. `AbstractContainerMenu.doClick` treats
+            // EMPTY as "stop repeating quickMoveStack", which prevents the
+            // remainder of a partial fuel transfer from immediately spilling
+            // into the reagent slot on a second internal pass.
+            if move_to(
+                guard,
+                &mut remaining,
+                self.fuel_slot,
+                FillDirection::Forward,
+            ) {
+                // Java mutates the source ItemStack in place and returns before
+                // `setByPlayer` / `setChanged` / `onTake`. Mirror that mutation
+                // without running the tail callbacks that Steel normally uses
+                // to publish a cloned working stack.
+                *behavior.slots()[slot_index].get_item_mut(guard) = remaining;
+                return Some(ItemStack::empty());
+            }
+            if !REGISTRY.recipes.is_brewing_reagent(&clicked) {
+                return Some(ItemStack::empty());
+            }
+            moved = move_to(
+                guard,
+                &mut remaining,
+                self.ingredient,
+                FillDirection::Forward,
+            );
+        } else if from_stand {
+            moved = move_to(
+                guard,
+                &mut remaining,
+                self.player.all(),
+                FillDirection::Backward,
+            );
+        } else if REGISTRY.recipes.is_brewing_reagent(&clicked) {
+            moved = move_to(
+                guard,
+                &mut remaining,
+                self.ingredient,
+                FillDirection::Forward,
+            );
+        } else if PotionIngredient::is_potion_input(&clicked) {
+            moved = move_to(guard, &mut remaining, self.bottles, FillDirection::Forward);
+        } else if self.player.main().contains(slot_index) {
+            moved = move_to(
+                guard,
+                &mut remaining,
+                self.player.hotbar(),
+                FillDirection::Forward,
+            );
+        } else if self.player.hotbar().contains(slot_index) {
+            moved = move_to(
+                guard,
+                &mut remaining,
+                self.player.main(),
+                FillDirection::Forward,
+            );
+        } else {
+            moved = false;
+        }
+
+        if !moved {
+            return Some(ItemStack::empty());
+        }
+        behavior.update_quick_move_source(guard, slot_index, &remaining, &clicked);
+        if remaining.count() == clicked.count() {
+            return Some(ItemStack::empty());
+        }
+        if let Some(leftover) = behavior.slots()[slot_index].on_take(guard, &clicked, player) {
+            player.add_item_or_drop_with_guard(guard, leftover, Prediction::Predicted);
+        }
+        Some(clicked)
     }
 }
 
@@ -221,5 +364,137 @@ mod tests {
         let container = SimpleContainer::new(1).into_shared();
         let menu = lectern(0, container);
         assert_eq!(menu.behavior().slot_count(), 1);
+    }
+
+    fn brewing_fixture(name: &str) -> (crate::test_support::TestWorld, Player, Menu) {
+        use std::sync::Arc;
+
+        use crate::bootstrap::init_globals;
+        use crate::test_support::{TestPlayerBuilder, fresh_test_world};
+
+        init_globals();
+        let world = fresh_test_world(name);
+        let player = TestPlayerBuilder::new(Arc::clone(&world.world), "Brewer", 1).build();
+        let container = SimpleContainer::new(5).into_shared();
+        let menu = brewing_stand(Arc::clone(&player.inventory), 1, container);
+        (world, player, menu)
+    }
+
+    fn set_menu_item(menu: &Menu, slot: usize, stack: ItemStack) {
+        let mut guard = menu.behavior().lock_all_containers();
+        menu.behavior().slots()[slot].set_item(&mut guard, stack);
+    }
+
+    fn menu_item(menu: &Menu, slot: usize) -> ItemStack {
+        let guard = menu.behavior().lock_all_containers();
+        menu.behavior().slots()[slot].get_item(&guard).clone()
+    }
+
+    #[test]
+    fn brewing_slots_enforce_vanilla_placement_and_single_bottle_stacks() {
+        let (_world, _player, menu) = brewing_fixture("brewing_menu_slot_rules");
+        let stone = ItemStack::new(&vanilla_items::STONE);
+        let potion = ItemStack::new(&vanilla_items::POTION);
+        let wart = ItemStack::new(&vanilla_items::NETHER_WART);
+        let powder = ItemStack::new(&vanilla_items::BLAZE_POWDER);
+        let slots = menu.behavior().slots();
+        for slot in slots.iter().take(5) {
+            assert!(!slot.may_place(&stone));
+        }
+        for slot in &slots[..3] {
+            assert!(slot.may_place(&potion));
+            assert!(slot.may_place(&ItemStack::new(&vanilla_items::GLASS_BOTTLE)));
+            assert!(!slot.may_place(&wart));
+            let guard = menu.behavior().lock_all_containers();
+            assert_eq!(slot.get_max_stack_size(&guard), 1);
+        }
+        assert!(slots[3].may_place(&wart));
+        assert!(!slots[3].may_place(&potion));
+        assert!(slots[4].may_place(&powder));
+        assert!(!slots[4].may_place(&wart));
+    }
+
+    #[test]
+    fn brewing_quick_move_uses_fuel_reagent_potion_then_inventory_priority() {
+        use crate::inventory::click::Click;
+
+        let (_world, player, mut menu) = brewing_fixture("brewing_menu_quick_move_priority");
+        let quick_move = |menu: &mut Menu, slot| {
+            menu.clicked(Click::QuickMove { slot }, &player);
+        };
+
+        // Blaze powder is both fuel and a strength-potion reagent. Fuel wins.
+        set_menu_item(
+            &menu,
+            5,
+            ItemStack::with_count(&vanilla_items::BLAZE_POWDER, 2),
+        );
+        quick_move(&mut menu, 5);
+        assert_eq!(menu_item(&menu, 4).count(), 2);
+        assert!(menu_item(&menu, 3).is_empty());
+        assert!(menu_item(&menu, 5).is_empty());
+
+        // Once fuel cannot accept the item, the same stack falls back to reagent.
+        set_menu_item(
+            &menu,
+            4,
+            ItemStack::with_count(&vanilla_items::BLAZE_POWDER, 64),
+        );
+        set_menu_item(
+            &menu,
+            5,
+            ItemStack::with_count(&vanilla_items::BLAZE_POWDER, 2),
+        );
+        quick_move(&mut menu, 5);
+        assert_eq!(menu_item(&menu, 3).count(), 2);
+        assert!(menu_item(&menu, 5).is_empty());
+
+        // A successful partial fuel move does not spill the remainder into the
+        // reagent slot during the same shift-click.
+        set_menu_item(&menu, 3, ItemStack::empty());
+        set_menu_item(
+            &menu,
+            4,
+            ItemStack::with_count(&vanilla_items::BLAZE_POWDER, 63),
+        );
+        set_menu_item(
+            &menu,
+            5,
+            ItemStack::with_count(&vanilla_items::BLAZE_POWDER, 2),
+        );
+        quick_move(&mut menu, 5);
+        assert_eq!(menu_item(&menu, 4).count(), 64);
+        assert!(menu_item(&menu, 3).is_empty());
+        assert_eq!(menu_item(&menu, 5).count(), 1);
+
+        quick_move(&mut menu, 5); // fuel is full now, so the last powder becomes reagent
+        assert_eq!(menu_item(&menu, 3).count(), 1);
+
+        set_menu_item(&menu, 6, ItemStack::new(&vanilla_items::POTION));
+        quick_move(&mut menu, 6);
+        assert!(menu_item(&menu, 0).is(&vanilla_items::POTION));
+
+        // Glass bottles are potion inputs, and PotionSlot caps each slot at
+        // one. `doClick` repeats quickMoveStack while the source keeps the same
+        // item, filling both remaining bottle slots and leaving one behind.
+        set_menu_item(
+            &menu,
+            7,
+            ItemStack::with_count(&vanilla_items::GLASS_BOTTLE, 3),
+        );
+        quick_move(&mut menu, 7);
+        assert_eq!(menu_item(&menu, 1).count(), 1);
+        assert_eq!(menu_item(&menu, 2).count(), 1);
+        assert_eq!(menu_item(&menu, 7).count(), 1);
+
+        // Ordinary main-inventory items move to the hotbar, not the stand.
+        set_menu_item(&menu, 8, ItemStack::new(&vanilla_items::STONE));
+        quick_move(&mut menu, 8);
+        assert!(menu_item(&menu, 32).is(&vanilla_items::STONE));
+        assert!(menu_item(&menu, 8).is_empty());
+        assert!(
+            (0..5).all(|slot| !menu_item(&menu, slot).is(&vanilla_items::STONE)),
+            "stone must not enter any brewing slot"
+        );
     }
 }

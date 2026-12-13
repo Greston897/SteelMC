@@ -15,9 +15,10 @@ use std::{
 
 use glam::DVec3;
 use rustc_hash::FxHashMap;
+use simdnbt::FromNbtTag as _;
+use simdnbt::borrow::NbtCompound as BorrowedNbtCompoundView;
 use simdnbt::owned::{NbtCompound, NbtTag};
 use steel_protocol::packets::game::{CRemoveMobEffect, CUpdateMobEffect, MobEffectPacketFlags};
-use steel_registry::RegistryEntry;
 use steel_registry::attribute::AttributeRef;
 use steel_registry::data_components::vanilla_components::SwingAnimation;
 use steel_registry::entity_data::ParticleList;
@@ -25,13 +26,16 @@ use steel_registry::entity_type::EntityTypeRef;
 use steel_registry::item_stack::ItemStack;
 use steel_registry::items::ItemRef;
 use steel_registry::mob_effect::MobEffectRef;
-use steel_registry::mob_effect_instance::INFINITE_EFFECT_DURATION;
+use steel_registry::mob_effect_instance::{
+    INFINITE_EFFECT_DURATION, MobEffectInstance as RegistryMobEffectInstance,
+    MobEffectInstanceDetails,
+};
 use steel_registry::vanilla_attributes;
 use steel_registry::vanilla_entity_data::VanillaLivingEntityData;
 use steel_registry::vanilla_mob_effects;
+use steel_utils::BlockPos;
 use steel_utils::locks::{IntoShared, Shared, SyncMutex};
 use steel_utils::types::InteractionHand;
-use steel_utils::{BlockPos, Identifier};
 use uuid::Uuid;
 
 use crate::behavior::MOB_EFFECT_BEHAVIORS;
@@ -184,6 +188,42 @@ impl MobEffectInstance {
         let mut nbt = self.details_to_vanilla_nbt();
         nbt.insert("id", self.effect.key.to_string());
         nbt
+    }
+
+    /// Converts the canonical registry codec model without dropping hidden fallbacks.
+    #[must_use]
+    pub(crate) fn from_registry_instance(instance: &RegistryMobEffectInstance) -> Self {
+        fn hidden(effect: MobEffectRef, details: &MobEffectInstanceDetails) -> MobEffectInstance {
+            MobEffectInstance {
+                effect,
+                duration: details.duration(),
+                amplifier: details.amplifier(),
+                ambient: details.ambient(),
+                visible: details.show_particles(),
+                show_icon: details.show_icon(),
+                hidden_effect: details
+                    .hidden_effect()
+                    .map(|next| Box::new(hidden(effect, next))),
+            }
+        }
+
+        Self {
+            effect: instance.effect(),
+            duration: instance.duration(),
+            amplifier: instance.amplifier(),
+            ambient: instance.ambient(),
+            visible: instance.show_particles(),
+            show_icon: instance.show_icon(),
+            hidden_effect: instance
+                .hidden_effect()
+                .map(|details| Box::new(hidden(instance.effect(), details))),
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn with_duration_override(mut self, duration: i32) -> Self {
+        self.duration = duration;
+        self
     }
 
     fn details_to_vanilla_nbt(&self) -> NbtCompound {
@@ -1261,6 +1301,19 @@ impl LivingEntityBase {
             return Vec::new();
         }
         self.active_mob_effects.lock().values().cloned().collect()
+    }
+
+    /// Restores `LivingEntity.active_effects` after a disk load or `/summon`.
+    /// Unknown effects and malformed entries are skipped like Vanilla's codec list.
+    pub(crate) fn load_active_effects(&self, nbt: BorrowedNbtCompoundView<'_, '_>) {
+        let Some(entries) = nbt.list("active_effects").and_then(|list| list.compounds()) else {
+            return;
+        };
+        for entry in entries {
+            if let Some(effect) = RegistryMobEffectInstance::from_nbt_tag(entry.as_tag()) {
+                self.add_mob_effect(MobEffectInstance::from_registry_instance(&effect));
+            }
+        }
     }
 
     /// Adds or updates active vanilla mob-effect state.

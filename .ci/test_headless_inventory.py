@@ -45,6 +45,13 @@ class SnbtTests(unittest.TestCase):
         self.assertEqual(snbt.from_reply("Storage steel:results has the following contents: 1b"), snbt.Tag("byte", 1))
         self.assertEqual(snbt.from_reply("1"), snbt.Tag("int", 1))
 
+    def test_reply_extraction_ignores_bracketed_entity_names(self) -> None:
+        reply = '[Item] has the following entity data: {id:"minecraft:cooked_beef",count:1}'
+        self.assertEqual(
+            snbt.from_reply(reply),
+            snbt.parse('{id:"minecraft:cooked_beef",count:1}'),
+        )
+
     def test_malformed_values_rejected(self) -> None:
         for bad in (
             "{a:1", "[1,2", "{a 1}", "{a:1,a:2}", '"unterminated',

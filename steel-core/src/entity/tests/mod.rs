@@ -341,6 +341,37 @@ fn command_data_compare_nbt_contains_implemented_living_data() {
 }
 
 #[test]
+fn living_active_effects_survive_entity_spawn_data_reload() {
+    init_vanilla_registry();
+    init_behaviors();
+    let source = LivingFluidTestEntity::new(0.0, 0.0, true);
+    source.add_mob_effect(
+        ActiveMobEffect::with_duration(vanilla_mob_effects::SPEED, 6_000, 0).with_visible(true),
+    );
+    let mut saved = source.nbt_for_data_compare();
+    let Some(NbtTag::List(NbtList::Compound(effects))) = saved.get_mut("active_effects") else {
+        panic!("active effects should be serialized");
+    };
+    let mut hidden = NbtCompound::new();
+    hidden.insert("duration", 40);
+    hidden.insert("show_icon", true);
+    effects[0].insert("hidden_effect", NbtTag::Compound(hidden));
+
+    let mut bytes = Vec::new();
+    saved.write(&mut bytes);
+    let borrowed = read_compound(&mut Cursor::new(bytes.as_slice())).expect("entity NBT");
+    let restored = LivingFluidTestEntity::new(0.0, 0.0, true);
+    restored.apply_spawn_data((&borrowed).into());
+
+    let effect = restored
+        .mob_effect(vanilla_mob_effects::SPEED)
+        .expect("active effect should be restored");
+    assert_eq!(effect.duration(), 6_000);
+    let packed = effect.to_vanilla_nbt();
+    assert!(packed.compound("hidden_effect").is_some());
+}
+
+#[test]
 fn kill_uses_vanilla_living_and_non_living_paths() {
     init_vanilla_registry();
     init_behaviors();

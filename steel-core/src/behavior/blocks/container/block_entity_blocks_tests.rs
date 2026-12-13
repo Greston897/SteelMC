@@ -767,3 +767,272 @@ fn dispenser_places_shulker_boxes_with_the_expected_facing_and_keeps_blocked_ite
     );
     assert_eq!(container.lock().get_item(0).count(), 1);
 }
+
+fn crafter_fixture(name: &str) -> (TestWorld, ContainerRef, ContainerRef) {
+    init_globals();
+    let fixture = fresh_test_world(name);
+    let world = &fixture.world;
+    insert_ready_full_chunk(world, ChunkPos::from_block_pos(SOURCE));
+    world.set_block(
+        TARGET,
+        vanilla_blocks::BARREL.default_state(),
+        UpdateFlags::UPDATE_ALL,
+    );
+    world.set_block(
+        SOURCE,
+        vanilla_blocks::CRAFTER
+            .default_state()
+            .set_value(&BlockStateProperties::ORIENTATION, FrontAndTop::EastUp),
+        UpdateFlags::UPDATE_ALL,
+    );
+    let output = world
+        .get_block_entity(TARGET)
+        .and_then(ContainerRef::from_block_entity)
+        .expect("output barrel");
+    let grid = world
+        .get_block_entity(SOURCE)
+        .and_then(ContainerRef::from_block_entity)
+        .expect("crafter grid");
+    (fixture, grid, output)
+}
+
+#[test]
+fn crafter_rising_edge_crafts_on_the_fourth_game_tick() {
+    let (fixture, grid, output) = crafter_fixture("crafter_four_tick_activation");
+    let world = &fixture.world;
+    {
+        let mut guard = grid.lock();
+        guard.set_item(0, ItemStack::with_count(&vanilla_items::OAK_PLANKS, 2));
+        guard.set_item(3, ItemStack::with_count(&vanilla_items::OAK_PLANKS, 2));
+    }
+    world.set_block(
+        SOURCE.above(),
+        vanilla_blocks::REDSTONE_BLOCK.default_state(),
+        UpdateFlags::UPDATE_ALL,
+    );
+    assert!(world.has_scheduled_block_tick(SOURCE, &vanilla_blocks::CRAFTER));
+    let holder = world.get_block_entity(SOURCE).expect("crafter entity");
+    let crafter = holder
+        .downcast_ref::<CrafterBlockEntity>()
+        .expect("crafter");
+    assert_eq!(crafter.triggered(), 1);
+
+    for tick in 0..3 {
+        tick_test_world(world, tick, true);
+    }
+    assert!(output.lock().get_item(0).is_empty());
+    tick_test_world(world, 3, true);
+    assert!(ItemStack::is_same_item_same_components(
+        output.lock().get_item(0),
+        &ItemStack::with_count(&vanilla_items::STICK, 4),
+    ));
+    assert_eq!(grid.lock().get_item(0).count(), 1);
+    assert_eq!(grid.lock().get_item(3).count(), 1);
+    assert!(
+        world
+            .get_block_state(SOURCE)
+            .get_value(&BlockStateProperties::CRAFTING)
+    );
+
+    crafter.set_crafting_ticks_remaining(6);
+    for _ in 0..5 {
+        crafter.tick(world);
+    }
+    assert!(
+        world
+            .get_block_state(SOURCE)
+            .get_value(&BlockStateProperties::CRAFTING)
+    );
+    crafter.tick(world);
+    assert!(
+        !world
+            .get_block_state(SOURCE)
+            .get_value(&BlockStateProperties::CRAFTING)
+    );
+}
+
+#[test]
+fn crafter_falling_edge_does_not_cancel_an_already_scheduled_craft() {
+    let (fixture, grid, output) = crafter_fixture("crafter_falling_edge_scheduled");
+    let world = &fixture.world;
+    {
+        let mut guard = grid.lock();
+        guard.set_item(0, ItemStack::new(&vanilla_items::OAK_PLANKS));
+        guard.set_item(3, ItemStack::new(&vanilla_items::OAK_PLANKS));
+    }
+    world.set_block(
+        SOURCE.above(),
+        vanilla_blocks::REDSTONE_BLOCK.default_state(),
+        UpdateFlags::UPDATE_ALL,
+    );
+    world.set_block(
+        SOURCE.above(),
+        vanilla_blocks::AIR.default_state(),
+        UpdateFlags::UPDATE_ALL,
+    );
+    assert!(
+        !world
+            .get_block_state(SOURCE)
+            .get_value(&BlockStateProperties::TRIGGERED)
+    );
+    for tick in 0..4 {
+        tick_test_world(world, tick, true);
+    }
+    assert_eq!(output.lock().get_item(0).count(), 4);
+}
+
+#[test]
+fn crafter_dispenses_main_result_before_slot_ordered_remainders() {
+    let (fixture, grid, output) = crafter_fixture("crafter_result_and_remainders");
+    {
+        let mut guard = grid.lock();
+        for slot in 0..3 {
+            guard.set_item(slot, ItemStack::new(&vanilla_items::MILK_BUCKET));
+        }
+        guard.set_item(3, ItemStack::new(&vanilla_items::SUGAR));
+        guard.set_item(4, ItemStack::new(&vanilla_items::EGG));
+        guard.set_item(5, ItemStack::new(&vanilla_items::SUGAR));
+        for slot in 6..9 {
+            guard.set_item(slot, ItemStack::new(&vanilla_items::WHEAT));
+        }
+    }
+    let holder = fixture
+        .world
+        .get_block_entity(SOURCE)
+        .expect("crafter entity");
+    let crafter = holder
+        .downcast_ref::<CrafterBlockEntity>()
+        .expect("crafter");
+    assert!(crafter.dispense_from(&fixture.world));
+    let output = output.lock();
+    assert!(output.get_item(0).is(&vanilla_items::CAKE));
+    for slot in 1..=3 {
+        assert!(output.get_item(slot).is(&vanilla_items::BUCKET));
+    }
+    assert!(grid.lock().items().iter().all(ItemStack::is_empty));
+}
+
+#[test]
+fn system_insertion_is_one_slot_ordered_pass_not_merge_all_then_empty() {
+    use steel_utils::locks::IntoShared as _;
+
+    let destination = crate::inventory::container::SimpleContainer::from_items(vec![
+        ItemStack::with_count(&vanilla_items::STONE, 60),
+        ItemStack::empty(),
+        ItemStack::with_count(&vanilla_items::STONE, 1),
+    ])
+    .into_shared();
+    let target = ContainerTarget::Containers {
+        containers: smallvec::smallvec![ContainerRef::from(&destination)],
+        block_entity: None,
+        is_crafter: false,
+    };
+    let mut moving = ItemStack::with_count(&vanilla_items::STONE, 10);
+    assert!(try_insert_into_container(
+        &target,
+        Direction::Up,
+        &mut moving,
+    ));
+    assert!(moving.is_empty());
+    let destination = destination.lock();
+    assert_eq!(destination.get_item(0).count(), 64);
+    assert_eq!(destination.get_item(1).count(), 6);
+    assert_eq!(destination.get_item(2).count(), 1);
+}
+
+#[test]
+fn double_chest_target_is_right_then_left_from_either_half_and_notifies_both() {
+    use steel_registry::blocks::properties::ChestType;
+
+    use crate::chunk::{Chunk, status::ChunkStatus};
+
+    init_globals();
+    let fixture = fresh_test_world("crafter_double_chest_compound_target");
+    let world = &fixture.world;
+    // Facing north: LEFT connects east to RIGHT. Put the pair across a chunk
+    // boundary so each half has an independently observable dirty flag.
+    let left_pos = BlockPos::new(15, 64, 8);
+    let right_pos = BlockPos::new(16, 64, 8);
+    let left_chunk = insert_ready_full_chunk(world, ChunkPos::from_block_pos(left_pos));
+    let right_chunk = insert_ready_full_chunk(world, ChunkPos::from_block_pos(right_pos));
+    let facing_north = vanilla_blocks::CHEST
+        .default_state()
+        .set_value(&BlockStateProperties::HORIZONTAL_FACING, Direction::North);
+    world.set_block(
+        left_pos,
+        facing_north.set_value(&BlockStateProperties::CHEST_TYPE, ChestType::Left),
+        UpdateFlags::UPDATE_ALL,
+    );
+    world.set_block(
+        right_pos,
+        facing_north.set_value(&BlockStateProperties::CHEST_TYPE, ChestType::Right),
+        UpdateFlags::UPDATE_ALL,
+    );
+    assert_eq!(
+        world
+            .get_block_state(left_pos)
+            .get_value(&BlockStateProperties::CHEST_TYPE),
+        ChestType::Left
+    );
+    assert_eq!(
+        world
+            .get_block_state(right_pos)
+            .get_value(&BlockStateProperties::CHEST_TYPE),
+        ChestType::Right
+    );
+
+    let left = ContainerRef::from_block_entity(
+        world.get_block_entity(left_pos).expect("left chest entity"),
+    )
+    .expect("left chest container");
+    let right = ContainerRef::from_block_entity(
+        world
+            .get_block_entity(right_pos)
+            .expect("right chest entity"),
+    )
+    .expect("right chest container");
+    right
+        .lock()
+        .set_item(0, ItemStack::with_count(&vanilla_items::STONE, 63));
+
+    for queried in [left_pos, right_pos] {
+        let target = container_target_at(world, queried).expect("compound chest target");
+        let ContainerTarget::Containers { containers, .. } = target else {
+            panic!("chest target must expose its composed containers");
+        };
+        assert_eq!(containers.len(), 2);
+        assert_eq!(containers[0].container_id(), right.container_id());
+        assert_eq!(containers[1].container_id(), left.container_id());
+    }
+
+    left_chunk
+        .try_chunk(ChunkStatus::Full)
+        .expect("left full chunk")
+        .clear_dirty();
+    right_chunk
+        .try_chunk(ChunkStatus::Full)
+        .expect("right full chunk")
+        .clear_dirty();
+    let target = container_target_at(world, left_pos).expect("compound target from LEFT");
+    let mut moving = ItemStack::with_count(&vanilla_items::STONE, 64);
+    assert!(try_insert_into_container(
+        &target,
+        Direction::Down,
+        &mut moving,
+    ));
+    assert!(moving.is_empty());
+    // Vanilla's single ordered pass tops up RIGHT slot 0 before putting the
+    // remaining 63 into LEFT slot 0, even though the LEFT half was queried.
+    assert_eq!(right.lock().get_item(0).count(), 64);
+    assert_eq!(left.lock().get_item(0).count(), 63);
+    assert!(
+        left_chunk
+            .try_chunk(ChunkStatus::Full)
+            .is_some_and(Chunk::is_dirty)
+    );
+    assert!(
+        right_chunk
+            .try_chunk(ChunkStatus::Full)
+            .is_some_and(Chunk::is_dirty)
+    );
+}

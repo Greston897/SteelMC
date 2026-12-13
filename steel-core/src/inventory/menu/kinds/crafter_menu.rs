@@ -7,8 +7,8 @@
 //! - Slot 45: a display slot for the unused result the client builds
 //!
 //! Vanilla `CrafterMenu` shows the grid, mirrors the block entity's
-//! `disabled_slots` bitmask into data slot 0 and lets the client toggle a slot
-//! while the cursor is empty (the `SContainerSlotStateChanged` packet, handled
+//! nine slot states into data slots 0-8 and `triggered` into data slot 9, and
+//! lets the client toggle a slot while the cursor is empty (the `SContainerSlotStateChanged` packet, handled
 //! by [`Player::handle_container_slot_state_changed`]). A disabled grid slot
 //! refuses placement, exactly like vanilla's `CrafterSlot.mayPlace`, and a slot
 //! that already holds an item can never be disabled.
@@ -63,7 +63,14 @@ pub fn crafter(
     // Slot 45 exists client-side but is never usable; vanilla `CrafterMenu`
     // adds it as a result slot that stays empty forever.
     builder.section_all_with(SimpleContainer::new(1).into_shared(), SectionKind::Display);
-    let disabled_slots = builder.data_slot(initial_mask as i16);
+    // Vanilla `CrafterBlockEntity` exposes nine slot-state entries followed by
+    // the persistent `triggered` latch, not Steel's former packed bitmask.
+    let slot_states: [DataSlot; CRAFTER_SLOTS] =
+        std::array::from_fn(|slot| builder.data_slot(i16::from(initial_mask & (1 << slot) != 0)));
+    let initial_triggered = crafter
+        .downcast_ref::<CrafterBlockEntity>()
+        .map_or(0, CrafterBlockEntity::triggered);
+    let triggered = builder.data_slot(initial_triggered as i16);
 
     builder.route(grid, player.all(), FillDirection::Forward);
     builder.route(
@@ -82,8 +89,10 @@ pub fn crafter(
         block_pos,
         crafter,
         mask,
-        disabled_slots,
+        slot_states,
+        triggered,
         last_synced: u16::MAX,
+        last_synced_triggered: i32::MIN,
     })
 }
 
@@ -93,10 +102,13 @@ pub struct CrafterKind {
     crafter: SharedBlockEntity,
     /// The mask shared with the grid's placement rule.
     mask: Arc<SyncMutex<u16>>,
-    /// Data slot 0, mirrors the block entity's disabled mask.
-    disabled_slots: DataSlot,
-    /// Last mask pushed to the client, so `on_tick` only syncs on change.
+    /// Vanilla container-data indices 0-8: one boolean per grid slot.
+    slot_states: [DataSlot; CRAFTER_SLOTS],
+    /// Vanilla container-data index 9: the block entity's edge latch.
+    triggered: DataSlot,
+    /// Last values pushed to the client, so `on_tick` only syncs changes.
     last_synced: u16,
+    last_synced_triggered: i32,
 }
 
 // SAFETY: This Steel-owned key uniquely identifies the concrete menu kind
@@ -111,15 +123,22 @@ impl CrafterKind {
         self.crafter.downcast_ref::<CrafterBlockEntity>()
     }
 
-    /// Pushes the block entity's mask into the data slot when it changed.
-    fn sync_mask(&mut self, behavior: &mut MenuBehavior) {
-        let mask = self.entity().map_or(0, CrafterBlockEntity::disabled_slots);
-        if mask == self.last_synced {
-            return;
+    /// Pushes Vanilla's ten `ContainerData` values when they change.
+    fn sync_data(&mut self, behavior: &mut MenuBehavior) {
+        let (mask, triggered) = self.entity().map_or((0, 0), |entity| {
+            (entity.disabled_slots(), entity.triggered())
+        });
+        if mask != self.last_synced {
+            *self.mask.lock() = mask;
+            self.last_synced = mask;
+            for (slot, data) in self.slot_states.iter().enumerate() {
+                data.set(behavior, i16::from(mask & (1 << slot) != 0));
+            }
         }
-        *self.mask.lock() = mask;
-        self.last_synced = mask;
-        self.disabled_slots.set(behavior, mask as i16);
+        if triggered != self.last_synced_triggered {
+            self.last_synced_triggered = triggered;
+            self.triggered.set(behavior, triggered as i16);
+        }
     }
 
     /// Applies a slot-state toggle coming from `SContainerSlotStateChanged`.
@@ -158,7 +177,7 @@ impl CrafterKind {
         }
         *self.mask.lock() = next;
         self.last_synced = next;
-        self.disabled_slots.set(behavior, next as i16);
+        self.slot_states[slot].set(behavior, i16::from(disabled));
         true
     }
 }
@@ -180,7 +199,7 @@ impl MenuKind for CrafterKind {
         _player: &Player,
     ) {
         // Seed the client with the persisted mask before the first render.
-        self.sync_mask(behavior);
+        self.sync_data(behavior);
     }
 
     fn on_tick(
@@ -191,7 +210,7 @@ impl MenuKind for CrafterKind {
     ) {
         // The crafter ticker can change the mask (e.g. it consumes a slot), so
         // poll instead of relying on the menu to be the only writer.
-        self.sync_mask(behavior);
+        self.sync_data(behavior);
     }
 
     /// Vanilla `CrafterMenu.slotClicked`: right-clicking a grid slot with an

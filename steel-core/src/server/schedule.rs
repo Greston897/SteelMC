@@ -15,6 +15,16 @@
 use steel_utils::Identifier;
 use steel_utils::locks::SyncMutex;
 
+use super::Server;
+
+impl Server {
+    /// Vanilla `ServerFunctionManager` reads the overworld's shared game clock.
+    /// The default domain's configured primary is Steel's overworld equivalent.
+    pub(crate) fn schedule_game_time(&self) -> u64 {
+        u64::try_from(self.overworld().game_time()).unwrap_or(0)
+    }
+}
+
 /// How a new schedule combines with an existing one of the same name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScheduleMode {
@@ -43,7 +53,7 @@ pub struct ScheduledCommand {
     pub key: String,
     /// The command to run when the tick arrives.
     pub command: String,
-    /// `tick_count` value at which the command runs.
+    /// Overworld `gameTime` value at which the command runs.
     pub due_tick: u64,
 }
 

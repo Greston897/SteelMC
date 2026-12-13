@@ -44,13 +44,13 @@ impl ComposterBlock {
     }
     /// Attempts one automated insertion. Accepted items are consumed by the caller,
     /// including unsuccessful probabilistic layer rolls, as in vanilla.
-    pub(crate) fn insert(world: &Arc<World>, pos: BlockPos, stack: &ItemStack) -> bool {
+    pub(crate) fn insert(world: &World, pos: BlockPos, stack: &ItemStack) -> bool {
         let mut random = LegacyRandom::from_seed(rand::random());
         Self::insert_with_random(world, pos, stack, &mut random)
     }
 
     fn insert_with_random(
-        world: &Arc<World>,
+        world: &World,
         pos: BlockPos,
         stack: &ItemStack,
         random: &mut impl Random,
@@ -85,7 +85,7 @@ impl ComposterBlock {
     }
 
     /// Empties a ready composter without spawning loot (hopper extraction).
-    pub(crate) fn empty(world: &Arc<World>, pos: BlockPos) -> bool {
+    pub(crate) fn empty(world: &World, pos: BlockPos) -> bool {
         let state = world.get_block_state(pos);
         if state.get_block() != &vanilla_blocks::COMPOSTER || state.get_value(LEVEL_COMPOSTER) != 8
         {
@@ -288,6 +288,70 @@ mod tests {
         assert!(ComposterBlock::empty(world, POS));
         assert_eq!(level(world), 0);
         assert!(!ComposterBlock::empty(world, POS));
+    }
+
+    #[test]
+    fn worldly_target_accepts_only_one_top_insert_per_temporary_input_container() {
+        use crate::behavior::blocks::{container_target_at, try_insert_into_container};
+
+        let fixture = fixture("composter_worldly_one_shot_input", 0);
+        let target = container_target_at(&fixture.world, POS).expect("composter input target");
+        assert_eq!(
+            target.max_stack_size(&ItemStack::new(&vanilla_items::PUMPKIN_PIE)),
+            1
+        );
+        let mut moving = ItemStack::with_count(&vanilla_items::PUMPKIN_PIE, 2);
+        assert!(try_insert_into_container(
+            &target,
+            Direction::Up,
+            &mut moving,
+        ));
+        assert_eq!(moving.count(), 1);
+        assert_eq!(level(&fixture.world), 1);
+        assert!(!try_insert_into_container(
+            &target,
+            Direction::Up,
+            &mut moving,
+        ));
+        assert_eq!(moving.count(), 1);
+        assert_eq!(level(&fixture.world), 1);
+
+        let fresh = container_target_at(&fixture.world, POS).expect("fresh input view");
+        assert!(!try_insert_into_container(
+            &fresh,
+            Direction::North,
+            &mut moving,
+        ));
+        assert!(try_insert_into_container(
+            &fresh,
+            Direction::Up,
+            &mut moving,
+        ));
+        assert!(moving.is_empty());
+        assert_eq!(level(&fixture.world), 2);
+    }
+
+    #[test]
+    fn worldly_target_exposes_no_insertion_at_full_or_ready_levels() {
+        use crate::behavior::blocks::{container_target_at, try_insert_into_container};
+
+        for input_level in [7, 8] {
+            let fixture = fixture("composter_worldly_closed_input", input_level);
+            let target = container_target_at(&fixture.world, POS).expect("composter target");
+            let pie = ItemStack::new(&vanilla_items::PUMPKIN_PIE);
+            assert_eq!(
+                target.max_stack_size(&pie),
+                if input_level == 7 { 64 } else { 1 },
+            );
+            let mut moving = pie;
+            assert!(!try_insert_into_container(
+                &target,
+                Direction::Up,
+                &mut moving,
+            ));
+            assert_eq!(moving.count(), 1);
+            assert_eq!(level(&fixture.world), input_level);
+        }
     }
 
     #[test]

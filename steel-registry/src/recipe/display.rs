@@ -141,7 +141,13 @@ mod tests {
         let mut missing = Vec::new();
         for recipe in crate::REGISTRY.recipes.iter() {
             total += 1;
-            if display_for_recipe(recipe).is_none() {
+            // `BrewingRecipe` inherits `Recipe.display() == List.of()` in 26.3.
+            if recipe
+                .downcast_data::<crate::recipe::BrewingRecipe>()
+                .is_some()
+            {
+                assert!(display_for_recipe(recipe).is_none());
+            } else if display_for_recipe(recipe).is_none() {
                 missing.push(recipe.key().to_string());
             }
         }

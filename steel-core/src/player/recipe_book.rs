@@ -17,14 +17,12 @@ use steel_protocol::packets::game::{
 };
 use steel_registry::items::ItemRef;
 use steel_registry::recipe::{
-    CookingRecipe, Ingredient, SmithingRecipe, StonecuttingRecipe, UntypedRecipeRef,
+    BrewingRecipe, CookingRecipe, Ingredient, SmithingRecipe, StonecuttingRecipe, UntypedRecipeRef,
     display_for_recipe,
 };
 use steel_registry::slot_display::{RecipeDisplay, SlotDisplay};
-use steel_registry::{REGISTRY, RegistryEntry as _, RegistryExt as _, vanilla_items};
+use steel_registry::{REGISTRY, RegistryEntry as _};
 use steel_utils::Identifier;
-
-use crate::block_entity::entities::potion_brewing;
 
 /// The four recipe book tabs, in packet order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -379,6 +377,8 @@ fn property_sets() -> Vec<(Identifier, Vec<i32>)> {
     let mut blast_furnace_input = BTreeSet::new();
     let mut smoker_input = BTreeSet::new();
     let mut campfire_input = BTreeSet::new();
+    let mut brewing_input = BTreeSet::new();
+    let mut brewing_reagent = BTreeSet::new();
 
     for recipe in REGISTRY.recipes.iter() {
         match recipe.recipe_type().key.path.as_ref() {
@@ -386,6 +386,14 @@ fn property_sets() -> Vec<(Identifier, Vec<i32>)> {
             "blasting" => insert_cooking_input(&mut blast_furnace_input, recipe),
             "smoking" => insert_cooking_input(&mut smoker_input, recipe),
             "campfire_cooking" => insert_cooking_input(&mut campfire_input, recipe),
+            "brewing" => {
+                if let Some(data) = recipe.downcast_data::<BrewingRecipe>() {
+                    // Vanilla's property-set collector uses only the item
+                    // ingredients, not their potion predicates.
+                    insert_ingredient_items(&mut brewing_input, &data.input.ingredient);
+                    insert_ingredient_items(&mut brewing_reagent, &data.reagent.ingredient);
+                }
+            }
             "smithing" => {
                 if let Some(data) = recipe.downcast_data::<SmithingRecipe>() {
                     match data {
@@ -407,23 +415,6 @@ fn property_sets() -> Vec<(Identifier, Vec<i32>)> {
                 }
             }
             _ => {}
-        }
-    }
-
-    let mut brewing_input = BTreeSet::new();
-    for item in [
-        &*vanilla_items::POTION,
-        &*vanilla_items::SPLASH_POTION,
-        &*vanilla_items::LINGERING_POTION,
-        &*vanilla_items::GLASS_BOTTLE,
-    ] {
-        insert_item_id(&mut brewing_input, item);
-    }
-
-    let mut brewing_reagent = BTreeSet::new();
-    for mix in potion_brewing::POTION_MIXES {
-        if let Some(item) = REGISTRY.items.by_key(&mix.ingredient) {
-            insert_item_id(&mut brewing_reagent, item);
         }
     }
 
@@ -527,8 +518,8 @@ fn leak_items(items: Vec<ItemRef>) -> &'static [ItemRef] {
 mod tests {
     use std::io::Cursor;
 
-    use steel_registry::init_vanilla_registry;
     use steel_registry::item_stack_template::ItemStackTemplate;
+    use steel_registry::{RegistryEntry as _, init_vanilla_registry, vanilla_items};
     use steel_utils::codec::VarInt;
     use steel_utils::serial::{ReadFrom as _, WriteTo as _};
 
@@ -787,6 +778,39 @@ mod tests {
             bytes.len(),
             "update_recipes must have no unread trailing bytes"
         );
+    }
+
+    #[test]
+    fn brewing_property_sets_come_from_all_registered_recipes() {
+        init_vanilla_registry();
+        let sets = property_sets();
+        let inputs = &sets
+            .iter()
+            .find(|(key, _)| key.path.as_ref() == "brewing_input")
+            .expect("brewing_input property set")
+            .1;
+        let reagents = &sets
+            .iter()
+            .find(|(key, _)| key.path.as_ref() == "brewing_reagent")
+            .expect("brewing_reagent property set")
+            .1;
+        assert_eq!(inputs.len(), 3);
+        assert!(!inputs.contains(&vanilla_items::GLASS_BOTTLE.id() as i32));
+        for item in [
+            &*vanilla_items::GUNPOWDER,
+            &*vanilla_items::DRAGON_BREATH,
+            &*vanilla_items::TURTLE_HELMET,
+            &*vanilla_items::BREEZE_ROD,
+            &*vanilla_items::SLIME_BLOCK,
+            &*vanilla_items::STONE,
+            &*vanilla_items::COBWEB,
+        ] {
+            assert!(
+                reagents.contains(&(item.id() as i32)),
+                "missing {}",
+                item.key
+            );
+        }
     }
 
     #[test]

@@ -24,8 +24,8 @@ use crate::behavior::block::{
 use crate::behavior::context::{BlockHitResult, BlockPlaceContext, InteractionResult};
 use crate::behavior::{InventoryAccess, PlacementSource};
 use crate::block_entity::{BLOCK_ENTITIES, BlockEntityTicker, entities::ChestBlockEntity};
-use crate::inventory::container::calculate_redstone_signal_from_container;
-use crate::inventory::lock::{ContainerLockGuard, ContainerRef};
+use crate::inventory::container::calculate_redstone_signal_from_containers;
+use crate::inventory::lock::ContainerLockGuard;
 use crate::inventory::menu::kinds::{chest, double_chest};
 use crate::player::Player;
 use crate::world::LevelReader;
@@ -83,15 +83,15 @@ impl ChestBlock {
         &self,
         world: &Arc<World>,
         pos: BlockPos,
-        state: BlockStateId,
+        _state: BlockStateId,
         player: &Player,
     ) -> InteractionResult {
-        let Some(container_ref) = world
-            .get_block_entity(pos)
-            .and_then(ContainerRef::from_block_entity)
+        let Some(containers) =
+            super::chest_container::chest_containers_at(world.as_ref(), pos, false)
         else {
             return InteractionResult::Pass;
         };
+        let container_ref = containers[0].clone();
 
         // Vanilla tracks viewers on the block entity so a double chest opens both
         // halves and the comparator sees a consistent count.
@@ -108,17 +108,9 @@ impl ChestBlock {
         }
 
         let inventory = Arc::clone(&player.inventory);
-        // Vanilla `ChestBlock.use`: a double chest opens one six-row menu backed
-        // by both halves, a single chest opens three rows.
-        let second_half = if state.get_value(&BlockStateProperties::CHEST_TYPE) == ChestType::Single
-        {
-            None
-        } else {
-            let (dx, dy, dz) = connected_direction(state).offset();
-            world
-                .get_block_entity(pos.offset(dx, dy, dz))
-                .and_then(ContainerRef::from_block_entity)
-        };
+        // `chest_containers_at` has already put RIGHT before LEFT, even when
+        // the player interacted with the LEFT half.
+        let second_half = containers.get(1).cloned();
         player.open_menu(
             // Vanilla titles this menu with `container.chest`.
             TextComponent::plain("Chest"),
@@ -415,20 +407,20 @@ impl BlockBehavior for TrappedChestBlock {
     }
 }
 
-/// Comparator signal from the block entity inventory at `pos`.
-fn container_signal(world: &dyn LevelReader, pos: BlockPos) -> i32 {
-    let Some(container_ref) = world
-        .get_block_entity(pos)
-        .and_then(ContainerRef::from_block_entity)
-    else {
+/// Comparator signal from the Vanilla-composed chest inventory at `pos`.
+fn container_signal(world: &World, pos: BlockPos) -> i32 {
+    let Some(containers) = super::chest_container::chest_containers_at(world, pos, false) else {
         return 0;
     };
-    let guard = ContainerLockGuard::lock_all(&[&container_ref]);
-    guard
-        .get(container_ref.container_id())
-        .map_or(0, |container| {
-            calculate_redstone_signal_from_container(container)
-        })
+    let guard = ContainerLockGuard::lock_all(&containers);
+    let locked: Vec<&dyn crate::inventory::container::Container> = containers
+        .iter()
+        .filter_map(|container| guard.get(container.container_id()))
+        .collect();
+    if locked.len() != containers.len() {
+        return 0;
+    }
+    calculate_redstone_signal_from_containers(&locked)
 }
 
 /// Vanilla `ChestBlock` connector: pairs this half with a same-facing chest on
@@ -504,12 +496,6 @@ fn update_double_chest(
         state = state.set_value(&BlockStateProperties::CHEST_TYPE, ChestType::Single);
     }
 
-    if neighbor_type.is_some()
-        && state.get_value(&BlockStateProperties::CHEST_TYPE) != ChestType::Single
-        && connected_direction(state) == direction
-    {
-        return neighbor_state.with_properties_of(state);
-    }
     state
 }
 

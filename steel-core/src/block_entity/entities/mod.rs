@@ -30,7 +30,6 @@ mod jukebox;
 mod lectern;
 mod piston_moving;
 mod potent_sulfur;
-pub mod potion_brewing;
 mod shulker_box;
 mod sign;
 mod skull;

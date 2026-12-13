@@ -282,7 +282,7 @@ fn partial_swap_overflow_is_discarded_in_creative() {
 }
 
 #[test]
-fn crafter_menu_toggles_the_block_entity_mask_through_data_slot_zero() {
+fn crafter_menu_syncs_vanilla_slot_states_and_triggered_data() {
     init_vanilla_registry();
     init_behaviors();
     init_block_entities();
@@ -312,7 +312,11 @@ fn crafter_menu_toggles_the_block_entity_mask_through_data_slot_zero() {
         .downcast_ref::<CrafterBlockEntity>()
         .expect("crafter block entity type");
     assert_eq!(crafter_entity.disabled_slots() & (1 << 3), 1 << 3);
-    assert_eq!(menu.behavior().get_data(0), Some(1 << 3));
+    assert_eq!(menu.behavior().get_data(0), Some(0));
+    assert_eq!(menu.behavior().get_data(3), Some(1));
+    crafter_entity.set_triggered(true);
+    menu.on_tick(&player);
+    assert_eq!(menu.behavior().get_data(9), Some(1));
 
     // Disabling twice is a no-op.
     assert!(!menu.set_crafter_slot_state(3, true));

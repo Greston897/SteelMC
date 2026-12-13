@@ -25,45 +25,28 @@ impl LightRange {
         max: MAX_LIGHT_LEVEL as i32,
     };
     fn from_nbt(tag: Option<BorrowedNbtTag<'_, '_>>) -> Option<Self> {
-        let range = tag
-            .and_then(|tag| {
-                if let Some(value) = tag.codec_i32() {
-                    return Some(Self {
-                        min: value,
-                        max: value,
-                    });
-                }
-                let (min, max) = if let Some(compound) = tag.compound() {
-                    (
-                        compound.get("min_inclusive")?.codec_i32()?,
-                        compound.get("max_inclusive")?.codec_i32()?,
-                    )
-                } else {
-                    let values = if let Some(list) = tag.list() {
-                        list.to_owned()
-                            .as_nbt_tags()
-                            .iter()
-                            .map(NbtNumeric::codec_i32)
-                            .collect::<Option<Vec<_>>>()?
-                    } else if let Some(values) = tag.int_array() {
-                        values
-                    } else if let Some(values) = tag.long_array() {
-                        values.into_iter().map(|value| value as i32).collect()
-                    } else {
-                        tag.byte_array()?
-                            .iter()
-                            .map(|value| i32::from(*value as i8))
-                            .collect()
-                    };
-                    let [min, max] = values.as_slice() else {
-                        return None;
-                    };
-                    (*min, *max)
-                };
-                (min <= max).then_some(Self { min, max })
-            })
-            .unwrap_or(Self::DEFAULT);
-        (range.min >= Self::DEFAULT.min && range.max <= Self::DEFAULT.max).then_some(range)
+        let Some(tag) = tag else {
+            return Some(Self::DEFAULT);
+        };
+        // Vanilla's inclusive-range codec accepts one integer or a compound;
+        // lists and NBT arrays are not alternative spellings of this codec.
+        let (min, max) = if let Some(value) = tag.codec_i32() {
+            (value, value)
+        } else if let Some(compound) = tag.compound() {
+            let optional_bound = |key: &str, default: i32| {
+                compound
+                    .get(key)
+                    .map_or(Some(default), |tag| tag.codec_i32())
+            };
+            (
+                optional_bound("min_inclusive", Self::DEFAULT.min)?,
+                optional_bound("max_inclusive", Self::DEFAULT.max)?,
+            )
+        } else {
+            return None;
+        };
+        (min >= Self::DEFAULT.min && max <= Self::DEFAULT.max && min <= max)
+            .then_some(Self { min, max })
     }
 
     fn to_nbt(self) -> NbtCompound {

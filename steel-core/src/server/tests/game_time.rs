@@ -5,7 +5,9 @@ use steel_utils::Identifier;
 use super::*;
 use crate::config::{DomainConfig, StorageSelection, WorldEntryConfig};
 
+use crate::command::queue::PendingCommandExecutionQueue;
 use crate::level_data::LevelData;
+use crate::server::schedule::ScheduleMode;
 use crate::server::world_tick_workers::WorldTickWorkers;
 use crate::test_support::{TestEntity, test_domain};
 use crate::world::tick_scheduler::TickPriority;
@@ -142,6 +144,111 @@ fn game_time_domains_freeze_steps_sprint_and_transfer_damage() {
         drop(workers);
         derived.remove_player_for_world_change(&player);
         assert!(server.remove_online_player_sync(&player).is_some());
+        stop_game_time_test_worlds(&server).await;
+        server.cancel_token.cancel();
+    });
+}
+
+#[test]
+fn scheduled_commands_follow_default_domain_game_time_across_freeze_and_steps() {
+    let first = test_domain("schedule_primary", &["overworld"]);
+    let second = test_domain("schedule_other", &["overworld"]);
+    for _ in 0..500 {
+        second.advance_domain_game_times();
+    }
+    let primary = Arc::clone(first.default_world("schedule_primary").expect("primary"));
+    let other = Arc::clone(second.default_world("schedule_other").expect("other"));
+    assert_eq!(primary.game_time(), 0);
+    assert_eq!(other.game_time(), 500);
+    let domains: Vec<_> = [&first, &second]
+        .into_iter()
+        .map(|map| ResolvedDomainConfig {
+            name: map.domain().to_owned(),
+            default_world: map
+                .default_world(map.domain())
+                .expect("primary")
+                .key
+                .clone(),
+            worlds: map.values().map(|world| world.key.clone()).collect(),
+        })
+        .collect();
+    let loaded = [primary, other];
+    let runtime = Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let server = test_server_with_worlds(
+            "schedule_primary".to_owned(),
+            &domains,
+            &loaded,
+            PermissionSubjectIndex::new(),
+        )
+        .await
+        .expect("server");
+        let workers = WorldTickWorkers::spawn(server.worlds.values()).expect("workers");
+        let mut pending = PendingCommandExecutionQueue::new();
+        let storage_key = Identifier::new_static("steel", "schedule_probe");
+        let ran = || {
+            server
+                .command_storage
+                .get("schedule_primary")
+                .expect("primary command storage")
+                .get(&storage_key)
+                .byte("ran")
+                == Some(1)
+        };
+        let mut tick = |server: &Arc<Server>, expected_runs: bool| {
+            let (iteration, runs) = server.advance_server_tick();
+            assert_eq!(runs, expected_runs);
+            server.tick_scheduled_commands();
+            server.tick_command_requests(&mut pending);
+            iteration
+        };
+
+        server.schedules.schedule(
+            "probe".to_owned(),
+            "data merge storage steel:schedule_probe {ran:1b}".to_owned(),
+            server.schedule_game_time() + 2,
+            ScheduleMode::Replace,
+        );
+        server.tick_rate_manager.write().set_frozen(true);
+        let mut iteration = 0;
+        for _ in 0..20 {
+            iteration = tick(&server, false);
+            server
+                .tick_worlds_game(&workers, iteration, false)
+                .await
+                .expect("frozen tick");
+        }
+        assert!(server.current_tick() >= 20);
+        assert_eq!(server.schedule_game_time(), 0);
+        assert_eq!(server.schedules.len(), 1);
+        assert!(!ran());
+
+        assert!(server.tick_rate_manager.write().step_game_if_paused(2));
+        for _ in 0..2 {
+            iteration = tick(&server, true);
+            server
+                .tick_worlds_game(&workers, iteration, true)
+                .await
+                .expect("stepped tick");
+        }
+        assert_eq!(server.schedule_game_time(), 2);
+        assert_eq!(server.schedules.len(), 1);
+        assert!(!ran());
+
+        // FunctionManager.tick still runs on a frozen server iteration and now
+        // observes the game time reached by the second stepped world tick.
+        let current = tick(&server, false);
+        server
+            .tick_worlds_game(&workers, current, false)
+            .await
+            .expect("frozen release tick");
+        assert!(server.schedules.is_empty());
+        assert!(ran());
+
+        drop(workers);
         stop_game_time_test_worlds(&server).await;
         server.cancel_token.cancel();
     });

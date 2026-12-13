@@ -384,16 +384,42 @@ pub fn calculate_redstone_signal_from_container(container: &(impl Container + ?S
         return 0;
     }
 
-    let mut total_percent: f32 = 0.0;
-
-    for i in 0..size {
-        let item = container.get_item(i);
+    let mut total_percent = 0.0_f32;
+    for item in container.items() {
         if !item.is_empty() {
             let max_stack = container.get_max_stack_size_for_item(item);
             total_percent += item.count() as f32 / max_stack as f32;
         }
     }
+    total_percent /= size as f32;
 
+    // Vanilla `Mth.lerpDiscrete(totalPercent, 0, 15)` gives every non-empty
+    // container at least one signal level, then distributes the other 14.
+    (total_percent * 14.0).floor() as i32 + i32::from(total_percent > 0.0)
+}
+
+/// Comparator fullness for a Vanilla-style compound container. Fullness is
+/// summed before dividing by the combined slot count; averaging the signals of
+/// the individual containers rounds twice and can differ by one redstone level.
+#[must_use]
+pub fn calculate_redstone_signal_from_containers(containers: &[&dyn Container]) -> i32 {
+    let size: usize = containers
+        .iter()
+        .map(|container| container.get_container_size())
+        .sum();
+    if size == 0 {
+        return 0;
+    }
+
+    let mut total_percent = 0.0_f32;
+    for container in containers {
+        for item in container.items() {
+            if !item.is_empty() {
+                let max_stack = container.get_max_stack_size_for_item(item);
+                total_percent += item.count() as f32 / max_stack as f32;
+            }
+        }
+    }
     total_percent /= size as f32;
 
     // Vanilla `Mth.lerpDiscrete(totalPercent, 0, 15)` gives every non-empty

@@ -23,6 +23,7 @@ import shutil
 import subprocess
 import sys
 import time
+import traceback
 from typing import Any, Callable, Iterable
 
 import live_server_smoke as smoke
@@ -212,6 +213,9 @@ class PackBuilder:
             "data merge storage steel:merge_probe {done:0b,outer:{keep:7b,replace:1b},list:[1b,2b],scalar:1}",
             "data merge storage steel:merge_probe {outer:{replace:2b,added:3b},list:[9b],scalar:{nested:1b}}",
             "data merge storage steel:merge_probe {done:1b}",
+        ])
+        self.write("schedule_probe", [
+            "data merge storage steel:schedule_probe {done:1b}",
         ])
 
     def write(self, name: str, lines: list[str]) -> str:
@@ -542,6 +546,8 @@ class EngineRun:
         commands = [
             "forceload add 0 0 255 159",
             "forceload add -16 -48 287 -16",
+            "forceload add -8 -48 "
+            f"{max(row['x'] for row in self.manifest['biomes']) + 8} -16",
             "forceload add 256 0 1455 15",
             "forceload add 0 352 767 415",
             "forceload add 768 352 1408 415",
@@ -552,9 +558,8 @@ class EngineRun:
         self.command("forceload query")
 
     def step_ticks(self, ticks: int) -> None:
-        # RCON requests run before the world tick on Steel, while scheduled
-        # functions use a different clock there. Observe the gameplay clock:
-        # only the frozen poll *after* the Nth world tick can see this value.
+        # Observe the gameplay clock rather than wall-clock sleeps: only the
+        # frozen poll *after* the Nth world tick can see this value.
         before = self.command_result("time query gametime")
         reply = self.command(f"tick step {ticks}")
         target = (before + ticks) % TIME_QUERY_MODULUS
@@ -678,6 +683,33 @@ class EngineRun:
         self.assert_or_compare(
             group, "nested_compound_and_list", export_tag(actual_tag), difference is None
         )
+
+    def test_schedule_clock(self) -> None:
+        group = "schedule_game_clock"
+        self.book.group(group, 1)
+        target = "steel:schedule_probe"
+        function = "steel_headless:schedule_probe"
+        self.command("schedule clear " + function)
+        self.command(f"data merge storage {target} {{done:0b}}")
+        self.command(f"schedule function {function} 2t replace")
+        # Thousands of wall-clock server ticks elapse at rate 10000, but the
+        # gameplay clock is frozen and therefore must not release the entry.
+        time.sleep(0.15)
+        pending = self.data(target, "done").number() == 0
+        ran = False
+        detail: Any = None
+        if pending:
+            try:
+                self.step_ticks(2)
+                self.wait_storage(target, "done", timeout=5)
+                ran = True
+            except Exception as error:
+                detail = str(error)
+        actual = {"pending_while_frozen": pending, "ran_after_game_ticks": ran}
+        if detail is not None:
+            actual["error"] = detail
+        self.assert_or_compare(group, "freeze_then_step_2", actual, pending and ran)
+        self.command("schedule clear " + function)
 
     def block_function_dependent(self, group: str, rows: list[dict[str, Any]]) -> bool:
         if self.function_store_ok:
@@ -899,18 +931,18 @@ class EngineRun:
             if not restart:
                 self.command(f"gamerule {name} {str(rule['changed']).lower()}")
                 expected = rule["changed"]
-                actual = self.command_result(f"gamerule {name}")
-                expected_result = int(expected) if rule["type"] == "bool" else expected
-                ok = actual == expected_result
-                self.assert_or_compare(group, rule["id"], {"query_result": actual}, ok)
-                if rule["persisted"] != rule["changed"]:
-                    self.command(f"gamerule {name} {str(rule['persisted']).lower()}")
+                case_id = rule["id"]
+                field = "query_result"
             else:
                 expected = rule["persisted"]
-                actual = self.command_result(f"gamerule {name}")
-                expected_result = int(expected) if rule["type"] == "bool" else expected
-                ok = actual == expected_result
-                self.assert_or_compare(group, rule["id"], {"persisted_result": actual}, ok)
+                case_id = rule["id"] + "/restart"
+                field = "persisted_result"
+            actual = self.command_result(f"gamerule {name}")
+            expected_result = int(expected) if rule["type"] == "bool" else expected
+            ok = actual == expected_result
+            self.assert_or_compare(group, case_id, {field: actual}, ok)
+            if not restart and rule["persisted"] != rule["changed"]:
+                self.command(f"gamerule {name} {str(rule['persisted']).lower()}")
 
     def test_biomes(self, restart: bool) -> None:
         group = "biomes_restart" if restart else "biomes_fill_predicate"
@@ -926,7 +958,12 @@ class EngineRun:
             self.command(f"setblock {scratch} minecraft:barrier strict")
             self.command(f"setblock {scratch} minecraft:air strict")
             if not restart:
-                changed = self.command_result(f"fillbiome {pos} {pos} {row['biome']}") > 0
+                # `execute if biome` uses BiomeManager's seed-dependent quart
+                # offset. Fill the surrounding quart cells as well; a single
+                # boundary cell can leave the queried block in its old biome.
+                x, y, z = row["x"], row["y"], row["z"]
+                area = f"{x - 4} {y - 4} {z - 4} {x + 4} {y + 4} {z + 4}"
+                changed = self.command_result(f"fillbiome {area} {row['biome']}") > 0
             else:
                 changed = True
             positive = self.condition(f"biome {pos} {row['biome']}")
@@ -1093,39 +1130,48 @@ class EngineRun:
         rows = self.manifest["cooking"]
         self.book.group(group, len(rows))
         for case in rows:
-            selected = 0 if self.vanilla else self.oracle["selections"].get(case["id"], 0)
-            inputs = enumerate(case["inputs"]) if self.vanilla else [(selected, case["inputs"][selected])]
-            last_error = ""
-            for choice, input_stack in inputs:
-                try:
-                    actual = self.run_cooking_case(case, input_stack)
-                    entries = compound_items(import_tag(actual["items"]))
-                    expected = (canonical_stack_id(case["expected"]["id"]), case["expected"].get("count", 1))
-                    if case["block"] == "minecraft:campfire":
-                        dropped = actual["dropped"]
-                        outputs = [
-                            (tag["value"]["id"]["value"], tag["value"].get("count", {"value": 1})["value"])
-                            for tag in dropped
-                        ]
-                        oracle_ok = outputs == [expected] and not entries
+            try:
+                selected = 0 if self.vanilla else self.oracle["selections"].get(case["id"], 0)
+                inputs = enumerate(case["inputs"]) if self.vanilla else [(selected, case["inputs"][selected])]
+                last_error = ""
+                for choice, input_stack in inputs:
+                    try:
+                        actual = self.run_cooking_case(case, input_stack)
+                        entries = compound_items(import_tag(actual["items"]))
+                        expected = (canonical_stack_id(case["expected"]["id"]), case["expected"].get("count", 1))
+                        if case["block"] == "minecraft:campfire":
+                            dropped = actual["dropped"]
+                            outputs = [
+                                (tag["value"]["id"]["value"], tag["value"].get("count", {"value": 1})["value"])
+                                for tag in dropped
+                            ]
+                            oracle_ok = outputs == [expected] and not entries
+                        else:
+                            outputs = [item_identity(entry)[:2] for entry in entries if entry.get("Slot", snbt.Tag("byte", -1)).number() == 2]
+                            oracle_ok = outputs == [expected]
+                    except Exception as error:
+                        last_error = f"{type(error).__name__}: {error}"
+                        continue
+                    if self.vanilla and not oracle_ok:
+                        last_error = f"input {choice}: expected {expected}, output {outputs}"
+                        continue
+                    if self.vanilla:
+                        self.book.selections[case["id"]] = choice
+                        self.book.observations[case["id"]] = actual
+                        self.book.record(group, case["id"], True)
                     else:
-                        outputs = [item_identity(entry)[:2] for entry in entries if entry.get("Slot", snbt.Tag("byte", -1)).number() == 2]
-                        oracle_ok = outputs == [expected]
-                except Exception as error:
-                    last_error = str(error)
-                    continue
-                if self.vanilla and not oracle_ok:
-                    last_error = f"input {choice}: expected {expected}, output {outputs}"
-                    continue
-                if self.vanilla:
-                    self.book.selections[case["id"]] = choice
-                    self.book.observations[case["id"]] = actual
-                    self.book.record(group, case["id"], True)
+                        self.compare_nbt_pair(group, case["id"], actual)
+                    break
                 else:
-                    self.compare_nbt_pair(group, case["id"], actual)
-                break
-            else:
-                self.book.record(group, case["id"], False, last_error, oracle_error=self.vanilla)
+                    self.book.record(group, case["id"], False, last_error, oracle_error=self.vanilla)
+            except Exception:
+                detail = traceback.format_exc(limit=8)
+                print(f"[{self.engine}] cooking case {case['id']} failed:\n{detail}", flush=True)
+                self.book.record(
+                    group, case["id"], False,
+                    {"traceback": detail, "last_commands": self.transcript[-6:]},
+                    oracle_error=self.vanilla,
+                )
 
     def test_brewing(self) -> None:
         group = "brewing_recipes"
@@ -1173,6 +1219,7 @@ class EngineRun:
             phases: list[tuple[str, Callable[[], None]]] = [
                 ("function store preflight", self.test_function_primitives),
                 ("command storage merge", self.test_storage_merge),
+                ("schedule gameplay clock", self.test_schedule_clock),
                 ("block placement + predicates", lambda: self.test_blocks(pack_index["blocks"], False)),
                 ("items and components", lambda: self.test_items_and_components(False)),
                 ("block entity NBT", lambda: self.test_block_entities(False)),

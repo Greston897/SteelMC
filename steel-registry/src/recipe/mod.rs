@@ -1,5 +1,6 @@
 //! Typed, plugin-extensible recipe registries and vanilla recipe data.
 
+mod brewing;
 mod crafting;
 mod display;
 mod ingredient;
@@ -9,6 +10,7 @@ mod single_item;
 mod smithing;
 mod types;
 
+pub use brewing::{BrewingInput, BrewingRecipe, PotionIngredient, PotionsPredicate};
 pub use crafting::{
     BannerDuplicateRecipe, BookCloningRecipe, CraftingInput, CraftingRecipe, DecoratedPotRecipe,
     DyeRecipe, FireworkRocketRecipe, FireworkStarFadeRecipe, FireworkStarRecipe, ImbueRecipe,

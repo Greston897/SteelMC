@@ -14,6 +14,7 @@ mod beacon_block;
 mod beehive_block;
 mod block_entity_blocks;
 mod chest_block;
+pub(crate) mod chest_container;
 mod chiseled_bookshelf_block;
 mod copper_chest_block;
 mod crafting_table_block;

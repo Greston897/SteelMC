@@ -473,6 +473,15 @@ impl HopperBlockEntity {
         *self.cooldown.lock() = value;
     }
 
+    /// Vanilla `tryMoveInItem`: an external system filling an empty hopper
+    /// delays its next transfer by eight ticks unless a custom cooldown is set.
+    pub(crate) fn on_external_insert_into_empty(&self) {
+        let mut cooldown = self.cooldown.lock();
+        if *cooldown <= MOVE_COOLDOWN_TICKS {
+            *cooldown = MOVE_COOLDOWN_TICKS;
+        }
+    }
+
     /// Vanilla decrements before testing readiness, so a cooldown of eight
     /// permits another transfer on the eighth tick, not the ninth.
     fn advance_transfer_cooldown(&self) -> bool {

@@ -48,13 +48,15 @@ use crate::behavior::context::{BlockHitResult, BlockPlaceContext, InteractionRes
 use crate::behavior::items::BoneMealItem;
 use crate::behavior::items::FlintAndSteelItem;
 use crate::behavior::waxables::get_waxed_from_normal_variant;
-use crate::behavior::{BlockItem, InventoryAccess};
+use crate::behavior::{BlockItem, InventoryAccess, PlacementSource};
 use crate::block_entity::BLOCK_ENTITIES;
 use crate::block_entity::BlockEntityTicker;
-use crate::block_entity::entities::CrafterBlockEntity;
+use crate::block_entity::SharedBlockEntity;
+use crate::block_entity::entities::{CrafterBlockEntity, HopperBlockEntity};
 use crate::entity::entities::objects::projectiles::AbstractArrow as _;
 use crate::entity::entities::{
-    ArrowEntity, ExperienceBottleEntity, FireworkRocketEntity, ItemEntity, LingeringPotionEntity,
+    ArrowEntity, ChestBoatEntity, ChestMinecartEntity, ChestRaftEntity, ExperienceBottleEntity,
+    FireworkRocketEntity, HopperMinecartEntity, ItemEntity, LingeringPotionEntity,
     SmallFireballEntity, SnowballEntity, SpectralArrowEntity, SplashPotionEntity, ThrownEggEntity,
     WindChargeEntity,
 };
@@ -529,56 +531,247 @@ fn replace_or_store_dispensed_result(
     spawn_dropped_item(world, pos, facing, replacement);
 }
 
-/// Tries to insert a single item stack into `destination` on `side`.
-fn try_insert_into_container(
-    destination: &ContainerRef,
+/// A block or living entity container resolved like Vanilla
+/// `HopperBlockEntity.getContainerAt`.
+pub(crate) enum ContainerTarget<'a> {
+    Containers {
+        /// One container, or a double chest in Vanilla `RIGHT`, `LEFT` order.
+        containers: smallvec::SmallVec<[ContainerRef; 2]>,
+        block_entity: Option<SharedBlockEntity>,
+        is_crafter: bool,
+    },
+    Composter {
+        world: &'a World,
+        pos: BlockPos,
+        accepts_input: bool,
+        max_stack_size: i32,
+        /// Vanilla creates one temporary `InputContainer` per `addItem` call.
+        /// Its `setChanged` consumes the input and disables any further insert
+        /// through that same temporary view.
+        changed: std::cell::Cell<bool>,
+    },
+}
+
+impl ContainerTarget<'_> {
+    #[must_use]
+    pub(crate) fn is_crafter(&self) -> bool {
+        match self {
+            Self::Containers { is_crafter, .. } => *is_crafter,
+            Self::Composter { .. } => false,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn max_stack_size(&self, stack: &ItemStack) -> i32 {
+        match self {
+            Self::Containers { containers, .. } => {
+                let guard = ContainerLockGuard::lock_all(containers);
+                containers
+                    .first()
+                    .and_then(|container| guard.get(container.container_id()))
+                    .map_or(0, |container| container.get_max_stack_size_for_item(stack))
+            }
+            Self::Composter { max_stack_size, .. } => (*max_stack_size).min(stack.max_stack_size()),
+        }
+    }
+}
+
+fn entity_container(entity: &SharedEntity) -> Option<ContainerRef> {
+    if !entity.is_alive() {
+        return None;
+    }
+    if let Some(cart) = entity.downcast_ref::<ChestMinecartEntity>() {
+        cart.unpack_loot();
+        let inventory = cart.container();
+        return Some(ContainerRef::from(&inventory));
+    }
+    if let Some(cart) = entity.downcast_ref::<HopperMinecartEntity>() {
+        let inventory = cart.container();
+        return Some(ContainerRef::from(&inventory));
+    }
+    if let Some(boat) = entity.downcast_ref::<ChestBoatEntity>() {
+        let inventory = boat.container();
+        return Some(ContainerRef::from(&inventory));
+    }
+    if let Some(raft) = entity.downcast_ref::<ChestRaftEntity>() {
+        let inventory = raft.container();
+        return Some(ContainerRef::from(&inventory));
+    }
+    None
+}
+
+/// Resolves a `WorldlyContainerHolder` first, then a block container (including
+/// double chests), then a random living container entity in the target block's
+/// unit AABB, as Vanilla `HopperBlockEntity.getContainerAt` does.
+#[must_use]
+pub(crate) fn container_target_at(world: &World, pos: BlockPos) -> Option<ContainerTarget<'_>> {
+    let state = world.get_block_state(pos);
+    if state.get_block() == &steel_registry::vanilla_blocks::COMPOSTER {
+        let level = state.get_value(&BlockStateProperties::LEVEL_COMPOSTER);
+        return Some(ContainerTarget::Composter {
+            world,
+            pos,
+            accepts_input: level < 7,
+            // InputContainer and OutputContainer override this to 1;
+            // EmptyContainer retains SimpleContainer's default of 64.
+            max_stack_size: if level == 7 { 64 } else { 1 },
+            changed: std::cell::Cell::new(false),
+        });
+    }
+    if let Some(containers) = super::chest_container::chest_containers_at(world, pos, true) {
+        return Some(ContainerTarget::Containers {
+            containers,
+            block_entity: None,
+            is_crafter: false,
+        });
+    }
+    if let Some(block_entity) = world.get_block_entity(pos)
+        && let Some(container) = ContainerRef::from_block_entity(Arc::clone(&block_entity))
+    {
+        let is_crafter = block_entity.downcast_ref::<CrafterBlockEntity>().is_some();
+        let mut containers = smallvec::SmallVec::new();
+        containers.push(container);
+        return Some(ContainerTarget::Containers {
+            containers,
+            block_entity: Some(block_entity),
+            is_crafter,
+        });
+    }
+    let (x, y, z) = (f64::from(pos.x()), f64::from(pos.y()), f64::from(pos.z()));
+    let bounds = steel_utils::WorldAabb::new(x, y, z, x + 1.0, y + 1.0, z + 1.0);
+    let candidates: Vec<ContainerRef> = world
+        .get_entities_in_aabb(&bounds)
+        .iter()
+        .filter_map(entity_container)
+        .collect();
+    if candidates.is_empty() {
+        return None;
+    }
+    let container = candidates[rand::random_range(0..candidates.len())].clone();
+    let mut containers = smallvec::SmallVec::new();
+    containers.push(container);
+    Some(ContainerTarget::Containers {
+        containers,
+        block_entity: None,
+        is_crafter: false,
+    })
+}
+
+/// Vanilla `HopperBlockEntity.addItem`/`tryMoveInItem` for a system with no
+/// source hopper (`CrafterBlock` and `DropperBlock`). Mutates `stack` to its
+/// overflow and reports whether at least one item moved.
+pub(crate) fn try_insert_into_container(
+    target: &ContainerTarget<'_>,
     side: Direction,
-    stack: &ItemStack,
+    stack: &mut ItemStack,
 ) -> bool {
-    let dest_id = destination.container_id();
-    let mut guard = ContainerLockGuard::lock_all(&[destination]);
-    let slots: Vec<usize> = {
+    if stack.is_empty() {
+        return false;
+    }
+    let ContainerTarget::Containers {
+        containers,
+        block_entity,
+        ..
+    } = target
+    else {
+        let ContainerTarget::Composter {
+            world,
+            pos,
+            accepts_input,
+            changed,
+            ..
+        } = target
+        else {
+            unreachable!()
+        };
+        if !accepts_input
+            || changed.get()
+            || side != Direction::Up
+            || stack
+                .get(steel_registry::data_components::vanilla_components::COMPOSTABLE)
+                .is_none()
+        {
+            return false;
+        }
+        let single = stack.copy_with_count(1);
+        if !crate::behavior::blocks::ComposterBlock::insert(world, *pos, &single) {
+            return false;
+        }
+        stack.shrink(1);
+        changed.set(true);
+        return true;
+    };
+
+    let mut guard = ContainerLockGuard::lock_all(containers);
+    let mut slots = Vec::new();
+    let mut was_empty = true;
+    for destination in containers {
+        let dest_id = destination.container_id();
         let Some(container) = guard.get(dest_id) else {
             return false;
         };
+        was_empty &= container.is_empty();
         match container.slots_for_face(side) {
-            Some(s) => s.to_vec(),
-            None => (0..container.get_container_size()).collect(),
+            Some(face_slots) => {
+                slots.extend(face_slots.iter().map(|slot| (dest_id, *slot)));
+            }
+            None => {
+                slots.extend((0..container.get_container_size()).map(|slot| (dest_id, slot)));
+            }
         }
-    };
-    let Some(container) = guard.get_mut(dest_id) else {
-        return false;
-    };
-    // First pass: merge into compatible non-full stacks.
-    for &idx in &slots {
-        if !container.can_place_item_through_face(idx, stack, side) {
-            continue;
+    }
+
+    let mut changed = false;
+    for (dest_id, slot) in slots {
+        if stack.is_empty() {
+            break;
         }
-        let existing = container.get_item(idx);
-        let limit = existing
-            .max_stack_size()
-            .min(container.get_max_stack_size());
-        if !existing.is_empty()
-            && ItemStack::is_same_item_same_components(existing, stack)
-            && existing.count() < limit
+        let Some(container) = guard.get_mut(dest_id) else {
+            return false;
+        };
+        if !container.can_place_item(slot, stack)
+            || !container.can_place_item_through_face(slot, stack, side)
         {
-            container.get_item_mut(idx).grow(1);
-            guard.set_changed(dest_id);
-            return true;
-        }
-    }
-    // Second pass: place into first empty allowed slot.
-    for &idx in &slots {
-        if !container.can_place_item_through_face(idx, stack, side) {
             continue;
         }
-        if container.get_item(idx).is_empty() {
-            container.set_item(idx, stack.copy_with_count(1));
-            guard.set_changed(dest_id);
-            return true;
+        let (empty, mergeable, space) = {
+            let existing = container.get_item(slot);
+            (
+                existing.is_empty(),
+                existing.count() <= existing.max_stack_size()
+                    && ItemStack::is_same_item_same_components(existing, stack),
+                stack.max_stack_size() - existing.count(),
+            )
+        };
+        if empty {
+            container.set_item(slot, stack.clone());
+            *stack = ItemStack::empty();
+            changed = true;
+        } else if mergeable && space > 0 {
+            let count = stack.count().min(space);
+            container.get_item_mut(slot).grow(count);
+            stack.shrink(count);
+            changed = true;
         }
     }
-    false
+    if changed {
+        // `CompoundContainer.setChanged` marks both halves, even when only one
+        // half received an item. `ContainerLockGuard` releases all locks around
+        // each owner callback and reacquires them in pointer-ID order.
+        for destination in containers {
+            let _ = guard.set_changed(destination.container_id());
+        }
+    }
+    drop(guard);
+    if changed
+        && was_empty
+        && let Some(hopper) = block_entity
+            .as_ref()
+            .and_then(|entity| entity.downcast_ref::<HopperBlockEntity>())
+    {
+        hopper.on_external_insert_into_empty();
+    }
+    changed
 }
 
 /// Vanilla `DispenserBlock.getDispensePosition(source)`: the block center
@@ -1090,15 +1283,12 @@ fn drop_from(world: &Arc<World>, pos: BlockPos, state: BlockStateId) -> bool {
         return false;
     };
 
-    let single = snapshot.copy_with_count(1);
+    let mut single = snapshot.copy_with_count(1);
     let target_pos = pos.relative(facing);
-    if let Some(destination) = world
-        .get_block_entity(target_pos)
-        .and_then(ContainerRef::from_block_entity)
+    if let Some(target) = container_target_at(world, target_pos)
+        && try_insert_into_container(&target, facing.opposite(), &mut single)
     {
-        if try_insert_into_container(&destination, facing.opposite(), &single) {
-            let _ = container.lock().remove_item(slot, 1);
-        }
+        let _ = container.lock().remove_item(slot, 1);
         return true;
     }
 
@@ -1140,7 +1330,12 @@ fn default_item_launch(
 }
 
 /// Spawns an ordinary dispensed item, never with the projectile launch speed.
-fn spawn_dropped_item(world: &Arc<World>, pos: BlockPos, facing: Direction, stack: ItemStack) {
+pub(crate) fn spawn_dropped_item(
+    world: &Arc<World>,
+    pos: BlockPos,
+    facing: Direction,
+    stack: ItemStack,
+) {
     use steel_utils::random::legacy_random::LegacyRandom;
 
     let mut random = LegacyRandom::from_seed(rand::random());
@@ -1360,15 +1555,55 @@ impl BlockBehavior for CrafterBlock {
     /// Vanilla `CrafterBlock.getStateForPlacement`: the front face points back
     /// at the player, expressed through the `orientation` property.
     fn get_state_for_placement(&self, context: &BlockPlaceContext<'_>) -> Option<BlockStateId> {
-        Some(self.block.default_state().set_value(
-            &BlockStateProperties::ORIENTATION,
-            FrontAndTop::from_front_and_top(context.get_nearest_looking_direction().opposite()),
-        ))
+        let front = context.get_nearest_looking_direction().opposite();
+        let top = match front {
+            Direction::Down => context.horizontal_direction().opposite(),
+            Direction::Up => context.horizontal_direction(),
+            Direction::North | Direction::South | Direction::East | Direction::West => {
+                Direction::Up
+            }
+        };
+        let orientation = match (front, top) {
+            (Direction::Down, Direction::North) => FrontAndTop::DownNorth,
+            (Direction::Down, Direction::South) => FrontAndTop::DownSouth,
+            (Direction::Down, Direction::West) => FrontAndTop::DownWest,
+            (Direction::Down, _) => FrontAndTop::DownEast,
+            (Direction::Up, Direction::North) => FrontAndTop::UpNorth,
+            (Direction::Up, Direction::South) => FrontAndTop::UpSouth,
+            (Direction::Up, Direction::West) => FrontAndTop::UpWest,
+            (Direction::Up, _) => FrontAndTop::UpEast,
+            (Direction::North, _) => FrontAndTop::NorthUp,
+            (Direction::South, _) => FrontAndTop::SouthUp,
+            (Direction::East, _) => FrontAndTop::EastUp,
+            (Direction::West, _) => FrontAndTop::WestUp,
+        };
+        Some(
+            self.block
+                .default_state()
+                .set_value(&BlockStateProperties::ORIENTATION, orientation)
+                .set_value(
+                    &BlockStateProperties::TRIGGERED,
+                    context.world.has_neighbor_signal(context.place_pos()),
+                ),
+        )
     }
 
-    /// Vanilla `CrafterBlock.neighborChanged`: a rising redstone edge starts the
-    /// crafting sequence; the falling edge clears `triggered` once the counter
-    /// has run out.
+    fn set_placed_by(
+        &self,
+        state: BlockStateId,
+        world: &Arc<World>,
+        pos: BlockPos,
+        _source: &PlacementSource<'_>,
+    ) {
+        // `getStateForPlacement` and the block-entity constructor already latch
+        // `triggered`; placement only schedules Vanilla's delayed activation.
+        if state.get_value(&BlockStateProperties::TRIGGERED) {
+            world.schedule_block_tick_default(pos, self.block, 4);
+        }
+    }
+
+    /// Vanilla `CrafterBlock.neighborChanged`. Unlike dispensers and droppers,
+    /// crafters deliberately do not use quasi-connectivity (`pos.above()`).
     fn handle_neighbor_changed(
         &self,
         state: BlockStateId,
@@ -1377,47 +1612,35 @@ impl BlockBehavior for CrafterBlock {
         _source_block: BlockRef,
         _moved_by_piston: bool,
     ) {
-        let powered = world.get_best_neighbor_signal(pos) > 0;
-        if powered {
-            let Some(block_entity) = world.get_block_entity(pos) else {
-                return;
-            };
-            let Some(crafter) = block_entity.downcast_ref::<CrafterBlockEntity>() else {
-                return;
-            };
-            // The block entity is ticked every game tick whenever the crafter
-            // block entity ticker is registered, so starting the counter here
-            // is enough; `serverTick` decrements it and fires the craft.
-            //
-            // Redstone carries no player attribution in Steel, so the crafter
-            // credits the nearest player within reach: the one whose
-            // `crafter_recipe_crafted` vanilla would fire when the crafter is
-            // powered next to them.
-            let mut powering_player = None;
-            world.players.iter_players(|_uuid, player| {
-                // Within eight blocks on every axis, which covers vanilla's
-                // four-block interaction range with slack for the sequence delay.
-                let player_pos = player.block_position();
-                let within = (player_pos.x() - pos.x()).abs() <= 8
-                    && (player_pos.y() - pos.y()).abs() <= 8
-                    && (player_pos.z() - pos.z()).abs() <= 8;
-                if within {
-                    powering_player = Some(player.gameprofile.id());
-                    false
-                } else {
-                    true
-                }
-            });
-            crafter.set_triggering_player(powering_player);
+        let powered = world.has_neighbor_signal(pos);
+        let was_powered = state.get_value(&BlockStateProperties::TRIGGERED);
+        let Some(holder) = world.get_block_entity(pos) else {
+            return;
+        };
+        let Some(crafter) = holder.downcast_ref::<CrafterBlockEntity>() else {
+            return;
+        };
+        if powered && !was_powered {
             let _ = crafter.start_crafting(world);
-        } else if state.get_value(&BlockStateProperties::TRIGGERED) {
-            // The sequence finished or the signal dropped: mirror the falling
-            // edge into the block state.
+        } else if !powered && was_powered {
             world.set_block(
                 pos,
-                state.set_value(&BlockStateProperties::TRIGGERED, false),
+                state
+                    .set_value(&BlockStateProperties::TRIGGERED, false)
+                    .set_value(&BlockStateProperties::CRAFTING, false),
                 UpdateFlags::UPDATE_CLIENTS,
             );
+            crafter.set_triggered(false);
+        }
+    }
+
+    /// Vanilla `CrafterBlock.tick`. A falling edge clears the visual and latch
+    /// states but does not cancel an activation that was already scheduled.
+    fn tick(&self, _state: BlockStateId, world: &Arc<World>, pos: BlockPos) {
+        if let Some(holder) = world.get_block_entity(pos)
+            && let Some(crafter) = holder.downcast_ref::<CrafterBlockEntity>()
+        {
+            let _ = crafter.dispense_from(world);
         }
     }
 
@@ -1446,8 +1669,16 @@ impl BlockBehavior for CrafterBlock {
         pos: BlockPos,
         _direction: Direction,
     ) -> i32 {
-        container_signal(world, pos)
+        world
+            .get_block_entity(pos)
+            .and_then(|entity| {
+                entity
+                    .downcast_ref::<CrafterBlockEntity>()
+                    .map(CrafterBlockEntity::redstone_signal)
+            })
+            .unwrap_or(0)
     }
+
     fn get_block_entity_ticker(
         &self,
         _world: &Arc<World>,

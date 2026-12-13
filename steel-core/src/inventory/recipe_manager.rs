@@ -158,8 +158,17 @@ pub fn get_remaining_items(
 ) -> Option<(Vec<ItemStack>, PositionedCraftingInput)> {
     let positioned = crafting.as_positioned_input();
     let recipe = find_recipe(crafting)?;
-    let mut remainders: Vec<_> = positioned
-        .input
+    let remainders = get_remaining_items_for_recipe(recipe, &positioned.input);
+    Some((remainders, positioned))
+}
+
+/// Interprets `CraftingRecipe.getRemainingItems` for an already matched recipe.
+#[must_use]
+pub fn get_remaining_items_for_recipe(
+    recipe: CraftingRecipeRef,
+    input: &CraftingInput,
+) -> Vec<ItemStack> {
+    let mut remainders: Vec<_> = input
         .items
         .iter()
         .map(|stack| {
@@ -173,7 +182,7 @@ pub fn get_remaining_items(
 
     match recipe.data() {
         CraftingRecipe::BannerDuplicate(_) => {
-            for (slot, stack) in positioned.input.items.iter().enumerate() {
+            for (slot, stack) in input.items.iter().enumerate() {
                 if remainders[slot].is_empty()
                     && stack
                         .get(BANNER_PATTERNS)
@@ -184,7 +193,7 @@ pub fn get_remaining_items(
             }
         }
         CraftingRecipe::BookCloning(_) => {
-            for (slot, stack) in positioned.input.items.iter().enumerate() {
+            for (slot, stack) in input.items.iter().enumerate() {
                 if remainders[slot].is_empty() && stack.has(WRITTEN_BOOK_CONTENT) {
                     remainders[slot] = stack.copy_with_count(1);
                     break;
@@ -193,8 +202,7 @@ pub fn get_remaining_items(
         }
         _ => {}
     }
-
-    Some((remainders, positioned))
+    remainders
 }
 
 fn assemble_dye(recipe: &DyeRecipe, input: &CraftingInput) -> ItemStack {

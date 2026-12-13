@@ -87,27 +87,20 @@ fn schedule_function(
     };
 
     let server = context.source().server();
-    let due_tick = server.current_tick().saturating_add(delay);
-    let replaced = server
+    let due_tick = server.schedule_game_time().saturating_add(delay);
+    server
         .schedules
         .schedule_function(&function, due_tick, mode);
 
-    let message = if replaced == 0 {
-        schedule_message(
-            "commands.schedule.created.function",
-            "Scheduled function %s in %s ticks at gametime %s",
-            vec![TextComponent::from(function.to_string())],
-        )
-    } else {
-        schedule_message(
-            "commands.schedule.created.function",
-            "Scheduled function %s in %s ticks at gametime %s",
-            vec![
-                TextComponent::from(function.to_string()),
-                TextComponent::from(replaced.to_string()),
-            ],
-        )
-    };
+    let message = schedule_message(
+        "commands.schedule.created.function",
+        "Scheduled function %s in %s ticks at gametime %s",
+        vec![
+            TextComponent::from(function.to_string()),
+            TextComponent::from(delay.to_string()),
+            TextComponent::from(due_tick.to_string()),
+        ],
+    );
     context.source().send_success(&message, false);
     Ok(1)
 }

@@ -4242,6 +4242,9 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
             self.base().set_visual_fire(has_visual_fire != 0);
         }
 
+        if let Some(living) = self.as_living_entity() {
+            living.living_base().load_active_effects(nbt);
+        }
         self.load_additional(nbt);
         self.set_old_position_to_current();
         self.base().set_old_rotation_to_current();

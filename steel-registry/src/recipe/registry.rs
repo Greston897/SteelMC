@@ -5,7 +5,7 @@ use steel_utils::{Downcast as _, DowncastType, Identifier};
 
 use super::{
     ErasedRecipe, Recipe, RecipeData, RecipeInput, RecipeMatches, RecipeType, RecipeTypeEntryRef,
-    RecipeTypeRegistry,
+    RecipeTypeRegistry, vanilla_recipe_types,
 };
 
 /// Type-erased recipe reference returned by all-recipe and key lookup APIs.
@@ -334,6 +334,27 @@ impl RecipeRegistry {
         self.matching(recipe_type, input).next()
     }
 
+    /// Tests Vanilla's `BREWING_INPUTS` item-only property set. Potion predicates
+    /// are checked later by `BrewingRecipe::matches`, not by the item property set.
+    #[must_use]
+    pub fn is_brewing_input(&self, stack: &crate::item_stack::ItemStack) -> bool {
+        !stack.is_empty()
+            && self
+                .by_type(&vanilla_recipe_types::BREWING)
+                .iter()
+                .any(|recipe| recipe.data().input.ingredient.test(stack))
+    }
+
+    /// Tests Vanilla's `BREWING_REAGENTS` item-only property set.
+    #[must_use]
+    pub fn is_brewing_reagent(&self, stack: &crate::item_stack::ItemStack) -> bool {
+        !stack.is_empty()
+            && self
+                .by_type(&vanilla_recipe_types::BREWING)
+                .iter()
+                .any(|recipe| recipe.data().reagent.ingredient.test(stack))
+    }
+
     #[must_use]
     pub const fn len(&self) -> usize {
         self.recipes.len()
@@ -437,8 +458,15 @@ mod tests {
     fn every_extracted_recipe_is_present_in_its_operational_type_bucket() {
         init_vanilla_registry();
 
-        assert_eq!(REGISTRY.recipe_types.len(), 7);
-        assert_eq!(REGISTRY.recipes.len(), 1_763);
+        assert_eq!(REGISTRY.recipe_types.len(), 8);
+        assert_eq!(REGISTRY.recipes.len(), 2_042);
+        assert_eq!(
+            REGISTRY
+                .recipes
+                .by_type(&vanilla_recipe_types::BREWING)
+                .len(),
+            279
+        );
         assert_eq!(
             REGISTRY
                 .recipes

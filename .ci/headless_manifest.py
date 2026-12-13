@@ -438,13 +438,19 @@ def extra_item_barrels(repo: Path, datapack: Path) -> tuple[list[dict[str, Any]]
                 "RequiredPlayerRange": 16, "SpawnRange": 4,
                 "SpawnData": {
                     "entity": {"id": "minecraft:pig", "Tags": ["steel_spawner"]},
-                    "custom_spawn_rules": {"sky_light_limit": [0, 15], "block_light_limit": [0, 15]},
+                    "custom_spawn_rules": {
+                        "sky_light_limit": {"min_inclusive": 1, "max_inclusive": 14},
+                        "block_light_limit": {"min_inclusive": 2, "max_inclusive": 12},
+                    },
                 },
                 "SpawnPotentials": [{
                     "weight": 1,
                     "data": {
                         "entity": {"id": "minecraft:sheep", "Tags": ["steel_potential"]},
-                        "custom_spawn_rules": {"sky_light_limit": [0, 15], "block_light_limit": [0, 15]},
+                        "custom_spawn_rules": {
+                            "sky_light_limit": {"min_inclusive": 1, "max_inclusive": 14},
+                            "block_light_limit": {"min_inclusive": 2, "max_inclusive": 12},
+                        },
                     },
                 }],
             },
@@ -529,7 +535,10 @@ def biome_cases(datapack: Path) -> list[dict[str, Any]]:
     return [{
         "id": "biome/" + key.removeprefix("minecraft:"), "ordinal": index,
         "biome": key, "negative": ids[(index + 1) % len(ids)],
-        "x": index * 4, "y": 100, "z": -32,
+        # BiomeManager adds a seed-dependent offset inside a quart cell. Keep
+        # cases one full chunk apart so the padded fill around each probe cannot
+        # overlap a neighbouring case.
+        "x": index * 16, "y": 100, "z": -32,
     } for index, key in enumerate(ids)]
 
 
@@ -823,8 +832,9 @@ def build_manifest(repo: Path, datapack: Path, summary: Path) -> dict[str, Any]:
     manifest["runtime_case_counts"] = runtime_counts
     digest_payload = {
         key: manifest[key] for key in (
-            "block_states", "item_barrels", "components", "entities", "biomes",
-            "gamerules", "effects", "loot_tables", "crafting", "cooking", "brewing",
+            "block_states", "item_barrels", "components", "potions", "enchantments",
+            "block_entity_fixtures", "entities", "biomes", "gamerules", "effects",
+            "loot_tables", "crafting", "deferred_special_crafting", "cooking", "brewing",
         )
     }
     manifest["manifest_sha256"] = hashlib.sha256(

@@ -584,8 +584,8 @@ impl Server {
     /// Each command is submitted through the ordinary request queue, so a
     /// scheduled function runs with console permissions and cannot starve the
     /// tick loop — the queue caps how many run per tick.
-    fn tick_scheduled_commands(self: &Arc<Self>) {
-        let tick = self.current_tick();
+    pub(super) fn tick_scheduled_commands(self: &Arc<Self>) {
+        let tick = self.schedule_game_time();
         let due = self.schedules.due(tick);
         if due.is_empty() {
             return;
@@ -602,8 +602,12 @@ impl Server {
                     command = %scheduled.command,
                     "Command queue full while running a scheduled command; requeueing"
                 );
-                self.schedules
-                    .schedule(scheduled.key, scheduled.command, tick + 1, Append);
+                self.schedules.schedule(
+                    scheduled.key,
+                    scheduled.command,
+                    scheduled.due_tick,
+                    Append,
+                );
             }
         }
     }

@@ -161,6 +161,12 @@ unsafe impl DowncastType for ChestBoatEntity {
 }
 
 impl ChestBoatEntity {
+    /// Shared handle for Vanilla container-entity transfers.
+    #[must_use]
+    pub fn container(&self) -> Shared<SimpleContainer> {
+        Arc::clone(&self.inventory)
+    }
+
     /// Creates a chest boat entity.
     #[must_use]
     pub fn new(entity_type: EntityTypeRef, id: i32, position: DVec3, world: Weak<World>) -> Self {
@@ -224,6 +230,12 @@ unsafe impl DowncastType for ChestRaftEntity {
 }
 
 impl ChestRaftEntity {
+    /// Shared handle for Vanilla container-entity transfers.
+    #[must_use]
+    pub fn container(&self) -> Shared<SimpleContainer> {
+        Arc::clone(&self.inventory)
+    }
+
     /// Creates a chest raft entity.
     #[must_use]
     pub fn new(entity_type: EntityTypeRef, id: i32, position: DVec3, world: Weak<World>) -> Self {

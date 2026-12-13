@@ -45,18 +45,15 @@ pub(crate) fn apply_potion_contents(
 
 /// Builds the runtime active-effect state for one registry mob-effect
 /// instance, ready to hand to `LivingEntity::add_mob_effect`.
-pub(crate) const fn to_runtime_instance(
+pub(crate) fn to_runtime_instance(
     effect: &RegistryMobEffectInstance,
     duration: i32,
 ) -> RuntimeMobEffectInstance {
-    RuntimeMobEffectInstance::with_duration(effect.effect(), duration, effect.amplifier())
-        .with_ambient(effect.ambient())
-        .with_visible(effect.show_particles())
-        .with_show_icon(effect.show_icon())
+    RuntimeMobEffectInstance::from_registry_instance(effect).with_duration_override(duration)
 }
 
 /// Reproduces MC-276746: splash potions use `show_particles` for `show_icon`
-pub(crate) const fn to_runtime_instance_icon_from_visibility(
+pub(crate) fn to_runtime_instance_icon_from_visibility(
     effect: &RegistryMobEffectInstance,
     duration: i32,
 ) -> RuntimeMobEffectInstance {
