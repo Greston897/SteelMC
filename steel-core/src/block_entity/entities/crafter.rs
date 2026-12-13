@@ -165,20 +165,12 @@ impl CrafterBlockEntity {
     /// Returns the disabled-slot bitmask.
     #[must_use]
     pub fn disabled_slots(&self) -> u16 {
-        self.container.lock().disabled_slots
+        self.container.lock().disabled_slots()
     }
 
     /// Disables the requested empty slots, matching `slotCanBeDisabled`.
     pub fn set_disabled_slots(&self, mask: u16) {
-        let mut container = self.container.lock();
-        container.disabled_slots = (0..CRAFTER_SLOTS).fold(0_u16, |allowed, slot| {
-            if mask & (1 << slot) != 0 && container.items[slot].is_empty() {
-                allowed | (1 << slot)
-            } else {
-                allowed
-            }
-        });
-        drop(container);
+        self.container.lock().set_disabled_slots(mask);
         self.base.set_changed();
     }
 
@@ -539,6 +531,22 @@ impl CrafterContainer {
             }
         }
         false
+    }
+
+    /// Reads the mask while the caller already holds this container's lock.
+    pub(crate) const fn disabled_slots(&self) -> u16 {
+        self.disabled_slots
+    }
+
+    /// Updates the mask while the caller already holds this container's lock.
+    pub(crate) fn set_disabled_slots(&mut self, mask: u16) {
+        self.disabled_slots = (0..CRAFTER_SLOTS).fold(0_u16, |allowed, slot| {
+            if mask & (1 << slot) != 0 && self.items[slot].is_empty() {
+                allowed | (1 << slot)
+            } else {
+                allowed
+            }
+        });
     }
 }
 

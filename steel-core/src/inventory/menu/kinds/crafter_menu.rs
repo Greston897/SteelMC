@@ -20,7 +20,7 @@
 use std::{array, sync::Arc};
 
 use crate::block_entity::SharedBlockEntity;
-use crate::block_entity::entities::{CRAFTER_SLOTS, CrafterBlockEntity};
+use crate::block_entity::entities::{CRAFTER_SLOTS, CrafterBlockEntity, CrafterContainer};
 use crate::inventory::prelude::*;
 use crate::player::player_inventory::PlayerInventory;
 use steel_registry::vanilla_blocks;
@@ -40,6 +40,7 @@ pub fn crafter(
     container: impl Into<ContainerRef>,
     crafter: SharedBlockEntity,
 ) -> Menu {
+    let container = container.into();
     assert_eq!(
         vanilla_menu_types::CRAFTER_3X3.slot_count,
         46,
@@ -58,7 +59,7 @@ pub fn crafter(
     });
 
     let mut builder = MenuBuilder::new(&vanilla_menu_types::CRAFTER_3X3, container_id);
-    let grid = builder.section_all_with(container, rules);
+    let grid = builder.section_all_with(container.clone(), rules);
     let player = builder.player_inventory(&inventory);
     // Slot 45 exists client-side but is never usable; vanilla `CrafterMenu`
     // adds it as a result slot that stays empty forever.
@@ -87,6 +88,7 @@ pub fn crafter(
 
     builder.build(CrafterKind {
         block_pos,
+        container,
         crafter,
         mask,
         slot_states,
@@ -99,6 +101,8 @@ pub fn crafter(
 /// Per-menu crafter state: the block entity whose mask the client toggles.
 pub struct CrafterKind {
     block_pos: BlockPos,
+    /// The same container locked by `MenuBehavior::lock_all_containers`.
+    container: ContainerRef,
     crafter: SharedBlockEntity,
     /// The mask shared with the grid's placement rule.
     mask: Arc<SyncMutex<u16>>,
@@ -123,11 +127,18 @@ impl CrafterKind {
         self.crafter.downcast_ref::<CrafterBlockEntity>()
     }
 
+    fn disabled_slots(&self, guard: &ContainerLockGuard) -> u16 {
+        guard
+            .get_typed::<CrafterContainer>(self.container.container_id())
+            .map_or(0, CrafterContainer::disabled_slots)
+    }
+
     /// Pushes Vanilla's ten `ContainerData` values when they change.
-    fn sync_data(&mut self, behavior: &mut MenuBehavior) {
-        let (mask, triggered) = self.entity().map_or((0, 0), |entity| {
-            (entity.disabled_slots(), entity.triggered())
-        });
+    fn sync_data(&mut self, behavior: &mut MenuBehavior, guard: &ContainerLockGuard) {
+        // `Menu::on_open`/`on_tick` already hold this container's lock. Reading
+        // through the guard avoids recursively locking the block entity mutex.
+        let mask = self.disabled_slots(guard);
+        let triggered = self.entity().map_or(0, CrafterBlockEntity::triggered);
         if mask != self.last_synced {
             *self.mask.lock() = mask;
             self.last_synced = mask;
@@ -152,15 +163,16 @@ impl CrafterKind {
     pub fn apply_slot_state(
         &mut self,
         behavior: &mut MenuBehavior,
+        guard: &mut ContainerLockGuard,
         slot: usize,
         disabled: bool,
-        occupied: bool,
     ) -> bool {
         if slot >= CRAFTER_SLOTS {
             return false;
         }
         let bit = 1u16 << slot;
-        let current = self.entity().map_or(0, CrafterBlockEntity::disabled_slots);
+        let current = self.disabled_slots(guard);
+        let occupied = !behavior.slots()[slot].get_item(guard).is_empty();
         let next = if disabled {
             if current & bit != 0 || occupied {
                 return false;
@@ -172,9 +184,13 @@ impl CrafterKind {
             }
             current & !bit
         };
-        if let Some(entity) = self.entity() {
-            entity.set_disabled_slots(next);
-        }
+        let Some(container) =
+            guard.get_typed_mut::<CrafterContainer>(self.container.container_id())
+        else {
+            return false;
+        };
+        container.set_disabled_slots(next);
+        guard.set_changed(self.container.container_id());
         *self.mask.lock() = next;
         self.last_synced = next;
         self.slot_states[slot].set(behavior, i16::from(disabled));
@@ -195,22 +211,22 @@ impl MenuKind for CrafterKind {
     fn on_open(
         &mut self,
         behavior: &mut MenuBehavior,
-        _guard: &mut ContainerLockGuard,
+        guard: &mut ContainerLockGuard,
         _player: &Player,
     ) {
         // Seed the client with the persisted mask before the first render.
-        self.sync_data(behavior);
+        self.sync_data(behavior, guard);
     }
 
     fn on_tick(
         &mut self,
         behavior: &mut MenuBehavior,
-        _guard: &mut ContainerLockGuard,
+        guard: &mut ContainerLockGuard,
         _player: &Player,
     ) {
         // The crafter ticker can change the mask (e.g. it consumes a slot), so
         // poll instead of relying on the menu to be the only writer.
-        self.sync_data(behavior);
+        self.sync_data(behavior, guard);
     }
 
     /// Vanilla `CrafterMenu.slotClicked`: right-clicking a grid slot with an
@@ -232,12 +248,10 @@ impl MenuKind for CrafterKind {
         if slot >= CRAFTER_SLOTS {
             return ClickOutcome::Fallthrough;
         }
-        let disabled =
-            self.entity().map_or(0, CrafterBlockEntity::disabled_slots) & (1 << slot) == 0;
-        let occupied = !behavior.slots()[slot].get_item(guard).is_empty();
+        let disabled = self.disabled_slots(guard) & (1 << slot) == 0;
         // A failed toggle still consumes the click, so the cursor item is not
         // placed into an occupied slot.
-        let _ = self.apply_slot_state(behavior, slot, disabled, occupied);
+        let _ = self.apply_slot_state(behavior, guard, slot, disabled);
         ClickOutcome::Consume
     }
 }

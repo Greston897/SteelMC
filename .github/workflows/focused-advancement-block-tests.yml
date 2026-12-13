@@ -23,12 +23,20 @@ on:
       - 'steel-core/src/behavior/items/block_item.rs'
       - 'steel-core/src/behavior/blocks/vegetation/cactus_block.rs'
       - 'steel-core/src/behavior/blocks/container/beehive_block.rs'
+      - 'steel-core/src/behavior/blocks/container/block_entity_blocks.rs'
+      - 'steel-core/src/behavior/blocks/container/block_entity_blocks_tests.rs'
       - 'steel-core/src/behavior/blocks/container/chest_block.rs'
       - 'steel-core/src/behavior/blocks/container/chest_container.rs'
       - 'steel-core/src/behavior/blocks/container/copper_chest_block.rs'
       - 'steel-core/src/behavior/blocks/vegetation/carved_pumpkin_block.rs'
       - 'steel-core/src/block_entity/entities/beehive.rs'
+      - 'steel-core/src/block_entity/entities/brewing_stand.rs'
       - 'steel-core/src/block_entity/entities/chest.rs'
+      - 'steel-core/src/block_entity/entities/crafter.rs'
+      - 'steel-core/src/inventory/menu/kinds/container_menus.rs'
+      - 'steel-core/src/inventory/menu/kinds/crafter_menu.rs'
+      - 'steel-core/src/inventory/menu/mod.rs'
+      - 'steel-core/src/inventory/menu/tests.rs'
       - 'steel-core/src/inventory/openers_counter.rs'
       - 'steel-core/src/behavior/items/item_frame.rs'
       - 'steel-core/src/behavior/items/cushion.rs'
@@ -75,14 +83,19 @@ jobs:
             cargo test -p steel-core --lib entity::entities::objects::items::item_entity::tests::item_stuck_check_uses_its_entity_collision_context -- --nocapture &&
             timeout 120s cargo test -p steel-core --lib behavior::blocks::container::copper_chest_block::tests:: -- --nocapture --test-threads=1 &&
             timeout 120s cargo test -p steel-core --lib block_entity::entities::chest::tests:: -- --nocapture --test-threads=1 &&
-            timeout 120s cargo test -p steel-core --lib inventory::openers_counter:: -- --nocapture --test-threads=1
+            timeout 120s cargo test -p steel-core --lib inventory::openers_counter:: -- --nocapture --test-threads=1 &&
+            timeout 120s cargo test -p steel-core --lib block_entity::entities::brewing_stand::tests:: -- --nocapture --test-threads=1 &&
+            timeout 120s cargo test -p steel-core --lib block_entity::entities::crafter::tests:: -- --nocapture --test-threads=1 &&
+            timeout 120s cargo test -p steel-core --lib inventory::menu::kinds::container_menus::tests:: -- --nocapture --test-threads=1 &&
+            timeout 120s cargo test -p steel-core --lib inventory::menu::tests::crafter_menu_ -- --nocapture --test-threads=1 &&
+            timeout 120s cargo test -p steel-core --lib behavior::blocks::container::block_entity_blocks::regression_tests:: -- --nocapture --test-threads=1
           } 2>&1 | tee /tmp/focused-regressions.log
           python3 - <<'PY'
           import re
           from pathlib import Path
           text = Path('/tmp/focused-regressions.log').read_text()
           counts = [int(n) for n in re.findall(r'test result: ok\. (\d+) passed;', text)]
-          minimums = [10, 1, 1, 1, 1, 1, 1, 1, 1, 1, 5, 6, 1, 1, 1, 1, 1, 5, 7, 7]
+          minimums = [10, 1, 1, 1, 1, 1, 1, 1, 1, 1, 5, 6, 1, 1, 1, 1, 1, 5, 7, 7, 14, 11, 7, 2, 23]
           assert len(counts) == len(minimums) and all(actual >= minimum for actual, minimum in zip(counts, minimums)), counts
           PY
       - name: Publish results

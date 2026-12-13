@@ -71,6 +71,7 @@ pub use chiseled_bookshelf::{CHISELED_BOOKSHELF_SLOTS, ChiseledBookShelfBlockEnt
 pub use command_block::{CommandBlockBlockEntity, CommandBlockMode};
 pub use comparator::ComparatorBlockEntity;
 pub use conduit::ConduitBlockEntity;
+pub(crate) use crafter::CrafterContainer;
 pub use crafter::{CRAFTER_SLOTS, CrafterBlockEntity};
 pub use daylight_detector::DaylightDetectorBlockEntity;
 pub use decorated_pot::DecoratedPotBlockEntity;

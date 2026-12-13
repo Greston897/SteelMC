@@ -11,7 +11,7 @@ use crate::{
     chunk::{Chunk, status::ChunkStatus},
     entity::{Entity as _, entities::ItemEntity},
     inventory::{
-        click::{Click, DragKind, QuickCraft, SwapTarget},
+        click::{Click, DragKind, MouseButton, QuickCraft, SwapTarget},
         container::{Container as _, SimpleContainer},
         lock::{ContainerLockGuard, ContainerRef},
         slots::{NormalSlot, Slot, SlotStorage},
@@ -306,6 +306,7 @@ fn crafter_menu_syncs_vanilla_slot_states_and_triggered_data() {
     let inventory = Arc::clone(&player.inventory);
     let crafter_handle = Arc::clone(&block_entity);
     let mut menu = crafter(inventory, 1, pos, container, block_entity);
+    menu.on_open(&player);
 
     assert!(menu.set_crafter_slot_state(3, true));
     let crafter_entity = crafter_handle
@@ -317,6 +318,26 @@ fn crafter_menu_syncs_vanilla_slot_states_and_triggered_data() {
     crafter_entity.set_triggered(true);
     menu.on_tick(&player);
     assert_eq!(menu.behavior().get_data(9), Some(1));
+
+    // The direct right-click path uses the same already-locked container guard.
+    menu.clicked(
+        Click::Pickup {
+            slot: 4,
+            button: MouseButton::Right,
+        },
+        &player,
+    );
+    assert_eq!(crafter_entity.disabled_slots(), (1 << 3) | (1 << 4));
+    assert_eq!(menu.behavior().get_data(4), Some(1));
+    menu.clicked(
+        Click::Pickup {
+            slot: 4,
+            button: MouseButton::Right,
+        },
+        &player,
+    );
+    assert_eq!(crafter_entity.disabled_slots(), 1 << 3);
+    assert_eq!(menu.behavior().get_data(4), Some(0));
 
     // Disabling twice is a no-op.
     assert!(!menu.set_crafter_slot_state(3, true));

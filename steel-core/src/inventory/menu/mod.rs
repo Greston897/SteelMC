@@ -238,20 +238,14 @@ impl Menu {
         if kind.downcast_ref::<kinds::CrafterKind>().is_none() {
             return false;
         }
-        // Slot occupancy gates disabling, and reading a slot needs the container
-        // locks. Take them here, then drop them before touching the kind so the
-        // click path and the mutation never hold locks at the same time.
-        let occupied = {
-            let guard = behavior.lock_all_containers();
-            behavior
-                .slots()
-                .get(slot)
-                .is_some_and(|slot| !slot.get_item(&guard).is_empty())
-        };
+        // Keep occupancy validation and the mask mutation under the same lock;
+        // `CrafterKind` accesses the typed container through this guard rather
+        // than recursively locking its block entity.
+        let mut guard = behavior.lock_all_containers();
         let Some(crafter) = kind.downcast_mut::<kinds::CrafterKind>() else {
             return false;
         };
-        crafter.apply_slot_state(behavior, slot, disabled, occupied)
+        crafter.apply_slot_state(behavior, &mut guard, slot, disabled)
     }
 
     /// Clears or counts crafting-grid items in the base inventory menu,

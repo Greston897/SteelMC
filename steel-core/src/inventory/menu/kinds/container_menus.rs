@@ -392,12 +392,13 @@ mod tests {
     fn brewing_slots_enforce_vanilla_placement_and_single_bottle_stacks() {
         let (_world, _player, menu) = brewing_fixture("brewing_menu_slot_rules");
         let stone = ItemStack::new(&vanilla_items::STONE);
+        let dirt = ItemStack::new(&vanilla_items::DIRT);
         let potion = ItemStack::new(&vanilla_items::POTION);
         let wart = ItemStack::new(&vanilla_items::NETHER_WART);
         let powder = ItemStack::new(&vanilla_items::BLAZE_POWDER);
         let slots = menu.behavior().slots();
-        for slot in slots.iter().take(5) {
-            assert!(!slot.may_place(&stone));
+        for (index, slot) in slots.iter().take(5).enumerate() {
+            assert!(!slot.may_place(&dirt), "dirt entered brewing slot {index}");
         }
         for slot in &slots[..3] {
             assert!(slot.may_place(&potion));
@@ -407,6 +408,7 @@ mod tests {
             assert_eq!(slot.get_max_stack_size(&guard), 1);
         }
         assert!(slots[3].may_place(&wart));
+        assert!(slots[3].may_place(&stone), "stone is the infested reagent");
         assert!(!slots[3].may_place(&potion));
         assert!(slots[4].may_place(&powder));
         assert!(!slots[4].may_place(&wart));
@@ -528,14 +530,21 @@ mod tests {
         assert_eq!(menu_item(&menu, 2).count(), 1);
         assert_eq!(menu_item(&menu, 7).count(), 1);
 
-        // Ordinary main-inventory items move to the hotbar, not the stand.
+        // Stone is a 26.3 brewing reagent (infested/mundane), not a neutral item.
+        set_menu_item(&menu, 3, ItemStack::empty());
         set_menu_item(&menu, 8, ItemStack::new(&vanilla_items::STONE));
         quick_move(&mut menu, 8);
-        assert!(menu_item(&menu, 32).is(&vanilla_items::STONE));
+        assert!(menu_item(&menu, 3).is(&vanilla_items::STONE));
+        assert!(menu_item(&menu, 8).is_empty());
+
+        // Ordinary main-inventory items move to the hotbar, not the stand.
+        set_menu_item(&menu, 8, ItemStack::new(&vanilla_items::DIRT));
+        quick_move(&mut menu, 8);
+        assert!(menu_item(&menu, 32).is(&vanilla_items::DIRT));
         assert!(menu_item(&menu, 8).is_empty());
         assert!(
-            (0..5).all(|slot| !menu_item(&menu, slot).is(&vanilla_items::STONE)),
-            "stone must not enter any brewing slot"
+            (0..5).all(|slot| !menu_item(&menu, slot).is(&vanilla_items::DIRT)),
+            "dirt must not enter any brewing slot"
         );
     }
 }
