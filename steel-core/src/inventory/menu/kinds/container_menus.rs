@@ -330,6 +330,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::test_support::TestWorld;
 
     #[test]
     fn slot_counts_match_the_vanilla_menu_types() {
@@ -365,7 +366,7 @@ mod tests {
         assert_eq!(menu.behavior().slot_count(), 1);
     }
 
-    fn brewing_fixture(name: &str) -> (crate::test_support::TestWorld, Arc<Player>, Menu) {
+    fn brewing_fixture(name: &str) -> (TestWorld, Arc<Player>, Menu) {
         use crate::bootstrap::init_globals;
         use crate::test_support::{TestPlayerBuilder, fresh_test_world};
 

@@ -177,12 +177,9 @@ impl ContainerOpenersCounter {
     }
 
     fn scan_viewers(&self, world: &World, pos: BlockPos) -> Option<(i32, f64, bool)> {
-        let Some(container) = world
+        let container = world
             .get_block_entity(pos)
-            .and_then(ContainerRef::from_block_entity)
-        else {
-            return None;
-        };
+            .and_then(ContainerRef::from_block_entity)?;
         let mut actual = 0;
         let mut max_range: f64 = 0.0;
         let range = f64::from_bits(self.max_interaction_range.load(Ordering::Acquire)) + 4.0;

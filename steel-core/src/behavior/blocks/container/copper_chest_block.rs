@@ -442,7 +442,8 @@ impl BlockBehavior for WeatheringCopperChestBlock {
 }
 
 /// Vanilla `CopperChestBlock.getFromCopperBlock` for copper-golem assembly.
-pub(crate) fn state_from_copper_block(
+#[cfg(test)]
+fn state_from_copper_block(
     copper_block: BlockRef,
     facing: Direction,
     world: &World,

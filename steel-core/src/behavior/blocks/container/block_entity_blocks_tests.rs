@@ -4,7 +4,7 @@ use crate::block_entity::BlockEntity as _;
 use crate::bootstrap::init_globals;
 use crate::chunk::chunk_holder::TickingReadiness::EntityTicking;
 use crate::chunk::chunk_ticket_manager::ChunkTicketLevel;
-use crate::inventory::container::Container as _;
+use crate::inventory::container::{Container as _, SimpleContainer};
 use crate::test_support::{TestWorld, fresh_test_world, insert_ready_full_chunk, tick_test_world};
 use steel_registry::vanilla_blocks;
 use steel_registry::vanilla_game_rules::TNT_EXPLODES;
@@ -918,7 +918,7 @@ fn crafter_dispenses_main_result_before_slot_ordered_remainders() {
 fn system_insertion_is_one_slot_ordered_pass_not_merge_all_then_empty() {
     use steel_utils::locks::IntoShared as _;
 
-    let destination = crate::inventory::container::SimpleContainer::from_items(vec![
+    let destination = SimpleContainer::from_items(vec![
         ItemStack::with_count(&vanilla_items::STONE, 60),
         ItemStack::empty(),
         ItemStack::with_count(&vanilla_items::STONE, 1),

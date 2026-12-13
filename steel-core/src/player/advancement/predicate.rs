@@ -489,7 +489,7 @@ fn matches_potion_holders(expected: &Value, actual: PotionRef) -> bool {
                 })
                 && holders
                     .iter()
-                    .any(|holder| holder.as_str().is_some_and(&matches_key))
+                    .any(|holder| holder.as_str().is_some_and(matches_key))
         }
         _ => false,
     }
@@ -1158,7 +1158,7 @@ mod tests {
 
     #[test]
     fn brewed_potion_requires_contents_and_matches_holder_sets() {
-        use steel_registry::{init_vanilla_registry, vanilla_potions};
+        use steel_registry::{init_vanilla_registry, vanilla_mob_effects, vanilla_potions};
 
         init_vanilla_registry();
         let contents = PotionContents::of(&vanilla_potions::LONG_SWIFTNESS);
@@ -1184,11 +1184,7 @@ mod tests {
         let custom_only = PotionContents::new(
             None,
             None,
-            vec![MobEffectInstance::simple(
-                steel_registry::vanilla_mob_effects::SPEED,
-                20,
-                0,
-            )],
+            vec![MobEffectInstance::simple(vanilla_mob_effects::SPEED, 20, 0)],
             None,
         );
         let custom_context = TriggerContext::default().with_potion_contents(&custom_only);

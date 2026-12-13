@@ -69,6 +69,8 @@ pub(crate) use context::{
 pub(crate) use context_chain::{ContextChain, ContextChainStage};
 pub(crate) use dispatcher::CommandDispatcher;
 pub(crate) use error::{CommandSyntaxError, CommandSyntaxErrorKind};
+#[cfg(test)]
+pub(crate) use node::CommandNode;
 pub(crate) use node::{
     CommandRedirectTarget, CommandRequirement, NodeId, NodeKind, RegistrationError,
     RegistrationErrorKind,

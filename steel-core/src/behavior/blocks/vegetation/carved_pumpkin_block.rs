@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use crate::behavior::blocks::state_for_golem_chest;
 use crate::behavior::{BlockBehavior, BlockPlaceContext, BlockRef};
 use crate::entity::entities::{CopperGolemEntity, IronGolemEntity};
 use crate::entity::{add_spawned_entity, create_entity_instance};
@@ -190,12 +191,8 @@ impl BlockBehavior for CarvedPumpkinBlock {
             );
         }
         if let Some((base_pos, chest, _)) = copper {
-            let chest = crate::behavior::blocks::state_for_golem_chest(
-                chest,
-                state.get_value(HORIZONTAL_FACING),
-                world,
-                base_pos,
-            );
+            let chest =
+                state_for_golem_chest(chest, state.get_value(HORIZONTAL_FACING), world, base_pos);
             world.set_block(base_pos, chest, UpdateFlags::UPDATE_CLIENTS);
         }
         // All pattern blocks must be gone before any neighbour sees the change.

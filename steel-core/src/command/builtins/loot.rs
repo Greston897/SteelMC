@@ -235,7 +235,7 @@ mod tests {
     use super::super::create_dispatcher;
     use super::*;
     use crate::bootstrap::init_globals;
-    use crate::command::brigadier::{CommandDispatcher, NodeId};
+    use crate::command::brigadier::{CommandDispatcher, CommandNode, NodeId};
 
     type Dispatcher = CommandDispatcher<CommandSource, SteelCommandRuntime>;
 
@@ -269,7 +269,7 @@ mod tests {
             assert!(
                 dispatcher
                     .node(table)
-                    .is_some_and(|node| node.is_executable())
+                    .is_some_and(CommandNode::is_executable)
             );
             assert!(dispatcher.children(table).is_some_and(<[_]>::is_empty));
         }
