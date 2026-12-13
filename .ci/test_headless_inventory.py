@@ -179,6 +179,10 @@ class ManifestTests(unittest.TestCase):
         counts = data["runtime_case_counts"]
         self.assertEqual(counts["block_states"], 35723)
         self.assertEqual(len({row["spec"] for row in data["block_states"]}), 35723)
+        all_specs = {row["spec"] for row in data["block_states"]}
+        for row in data["block_states"]:
+            self.assertNotEqual(row["spec"], row["negative"])
+            self.assertIn(row["negative"], all_specs)
         self.assertEqual(counts["crafter_recipes"], 1265)
         self.assertEqual(counts["deferred_special_crafting"], 1)
         self.assertEqual(data["deferred_special_crafting"][0]["id"], "minecraft:map_extending")

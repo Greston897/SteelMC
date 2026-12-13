@@ -371,27 +371,24 @@ class DataRegistryValidator:
 def block_cases(repo: Path) -> list[dict[str, Any]]:
     blocks = inv.load_json(repo / "steel-registry/build_assets/blocks.json")["blocks"]
     domains = inv.parse_property_domains(repo)
-    by_name = {block["name"]: block for block in blocks}
-    alternate: dict[str, str] = {}
-    for block in blocks:
-        constants = block["properties"]
-        defaults = [inv.serialized_default(value) for value in block["default_properties"]]
-        if not constants:
-            alternate[block["name"]] = "minecraft:air" if block["name"] != "air" else "minecraft:stone"
-            continue
-        index = 0
-        domain = domains[constants[index]]
-        current = defaults[index]
-        other = next(value for value in domain.values if value != current)
-        values = defaults.copy()
-        values[index] = other
-        entries = sorted((d.name, value) for d, value in zip((domains[c] for c in constants), values))
-        alternate[block["name"]] = "minecraft:" + block["name"] + "[" + ",".join(f"{k}={v}" for k, v in entries) + "]"
+    rows = list(inv.iter_block_states(blocks, domains))
+    by_block: dict[str, list[str]] = {}
+    for _, name, spec, _ in rows:
+        by_block.setdefault(name, []).append(spec)
+    negative_by_spec = {
+        siblings[index]: siblings[(index + 1) % len(siblings)]
+        for siblings in by_block.values() if len(siblings) > 1
+        for index in range(len(siblings))
+    }
     result = []
-    for ordinal, name, spec, _ in inv.iter_block_states(blocks, domains):
+    for ordinal, name, spec, _ in rows:
+        negative = negative_by_spec.get(
+            spec, "minecraft:air" if name != "air" else "minecraft:stone"
+        )
+        assert negative != spec
         zero = ordinal - 1
         result.append({
-            "ordinal": ordinal, "block": name, "spec": spec, "negative": alternate[name],
+            "ordinal": ordinal, "block": name, "spec": spec, "negative": negative,
             "x": zero % 256, "y": 64, "z": zero // 256,
         })
     return result

@@ -81,7 +81,7 @@ jobs:
             --vanilla-jar "$GITHUB_WORKSPACE/server.jar" \
             --workdir "$RUNNER_TEMP/exhaustive-headless-worlds" \
             --output "$RUNNER_TEMP/exhaustive-headless-evidence" \
-            --smoke-subset "${{ inputs.smoke_subset || '0' }}" \
+            --smoke-subset "$SMOKE_SUBSET" \
             2>&1 | tee "$RUNNER_TEMP/exhaustive-headless-runner.log"
       - name: Surface first concrete divergences
         if: always()

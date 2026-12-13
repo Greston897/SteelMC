@@ -749,7 +749,8 @@ class EngineRun:
             if not restart and not after_ticks:
                 self.entity_environment(case)
             state = self.entity_state(case, summon=not restart and not after_ticks)
-            ok = state["present"] and state["negative"] and (not summon or state["summoned"])
+            summon_phase = not restart and not after_ticks
+            ok = state["present"] and state["negative"] and (not summon_phase or state["summoned"])
             case_id = case["id"] + ("/restart" if restart else "/ticks" if after_ticks else "")
             if not case["serializable"] and (restart or after_ticks):
                 # can_serialize=false is a separate lifecycle assertion: the
