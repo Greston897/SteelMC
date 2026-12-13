@@ -8,6 +8,15 @@ on:
         required: false
         default: '0'
         type: string
+  push:
+    paths:
+      - '.ci/headless_inventory.py'
+      - '.ci/headless_manifest.py'
+      - '.ci/headless_runtime.py'
+      - '.ci/snbt.py'
+      - '.ci/test_headless_inventory.py'
+      - '.github/workflows/headless-exhaustive-parity.yml'
+
 permissions:
   contents: write
 
@@ -24,7 +33,7 @@ jobs:
       CARGO_TERM_COLOR: never
       CARGO_BUILD_JOBS: 2
       PYTHONDONTWRITEBYTECODE: '1'
-      SMOKE_SUBSET: ${{ inputs.smoke_subset || '0' }}
+      SMOKE_SUBSET: ${{ inputs.smoke_subset || '2' }}
     steps:
       - uses: actions/checkout@v4
       - name: Unit, malformed-input and false-pass mutation tests
