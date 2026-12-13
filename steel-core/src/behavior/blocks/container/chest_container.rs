@@ -17,7 +17,7 @@ use crate::world::{SignalGetter as _, World};
 /// order: the `RIGHT` half supplies slots `0..27`, and the `LEFT` half supplies
 /// slots `27..54`, regardless of which half was queried.
 ///
-/// Like `DoubleBlockCombiner.combineWithNeigbour`, an incomplete or mismatched
+/// Like `DoubleBlockCombiner` neighbour combination, an incomplete or mismatched
 /// pair falls back to the queried single chest. Automation passes
 /// `ignoreBeingBlocked = true`; menus and comparators pass `false`, in which
 /// case a blocked half makes the whole composed result unavailable.

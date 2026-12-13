@@ -2,7 +2,7 @@
 
 use steel_utils::{DowncastType, DowncastTypeKey, Identifier};
 
-use crate::data_components::vanilla_components::POTION_CONTENTS;
+use crate::data_components::{PotionContents, vanilla_components::POTION_CONTENTS};
 use crate::item_stack::ItemStack;
 use crate::item_stack_template::ItemStackTemplate;
 use crate::potion::PotionRef;
@@ -26,7 +26,7 @@ impl PotionsPredicate {
     pub fn matches(&self, stack: &ItemStack) -> bool {
         let Some(potion) = stack
             .get(POTION_CONTENTS)
-            .and_then(|contents| contents.potion())
+            .and_then(PotionContents::potion)
             .map(|holder| holder.value())
         else {
             return false;
@@ -143,8 +143,8 @@ mod tests {
     use super::*;
     use crate::recipe::vanilla_recipe_types;
     use crate::{
-        REGISTRY, RegistryExt as _, TaggedRegistryExt as _, init_vanilla_registry, vanilla_items,
-        vanilla_potions, vanilla_recipes,
+        REGISTRY, TaggedRegistryExt as _, init_vanilla_registry, vanilla_items, vanilla_potions,
+        vanilla_recipes,
     };
 
     #[test]
@@ -241,10 +241,8 @@ mod tests {
         water.set_potion(&Identifier::vanilla_static("water"));
         assert!(PotionsPredicate::Single(&vanilla_potions::WATER).matches(&water));
         assert!(!PotionsPredicate::Single(&vanilla_potions::AWKWARD).matches(&water));
-        assert!(
-            PotionsPredicate::Choice(&[&vanilla_potions::AWKWARD, &vanilla_potions::WATER])
-                .matches(&water)
-        );
+        const CHOICE: &[PotionRef] = &[&vanilla_potions::AWKWARD, &vanilla_potions::WATER];
+        assert!(PotionsPredicate::Choice(CHOICE).matches(&water));
         let tradeable = REGISTRY
             .potions
             .get_tag(&Identifier::vanilla_static("tradeable"))

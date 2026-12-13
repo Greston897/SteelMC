@@ -133,10 +133,17 @@ impl PlayerAdvancement {
         let block_location = trigger == &vanilla_criteria_triggers::ITEM_USED_ON_BLOCK
             || trigger == &vanilla_criteria_triggers::PLACED_BLOCK;
         let used_item = trigger == &vanilla_criteria_triggers::CONSUME_ITEM;
+        let brewed_potion = trigger == &vanilla_criteria_triggers::BREWED_POTION;
         let changed_dimension = trigger == &vanilla_criteria_triggers::CHANGED_DIMENSION;
         let slept_in_bed = trigger == &vanilla_criteria_triggers::SLEPT_IN_BED;
         let nether_travel = trigger == &vanilla_criteria_triggers::NETHER_TRAVEL;
-        if !block_location && !used_item && !changed_dimension && !slept_in_bed && !nether_travel {
+        if !block_location
+            && !used_item
+            && !brewed_potion
+            && !changed_dimension
+            && !slept_in_bed
+            && !nether_travel
+        {
             return 0;
         }
         if nether_travel && context.nether_route.is_none() {
@@ -162,6 +169,8 @@ impl PlayerAdvancement {
                                         predicate::matches_block_location(instance, context)
                                     } else if used_item {
                                         predicate::matches_used_item(instance, context)
+                                    } else if brewed_potion {
+                                        predicate::matches_brewed_potion(instance, context)
                                     } else if changed_dimension {
                                         predicate::matches_changed_dimension(instance, context)
                                     } else if nether_travel {

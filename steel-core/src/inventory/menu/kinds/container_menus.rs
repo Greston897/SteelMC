@@ -415,6 +415,49 @@ mod tests {
     }
 
     #[test]
+    fn taking_a_brewed_bottle_fires_brewed_potion_but_a_glass_bottle_does_not() {
+        use steel_registry::data_components::PotionContents;
+        use steel_registry::{RegistryExt as _, vanilla_potions};
+        use steel_utils::Identifier;
+
+        let (_world, player, menu) = brewing_fixture("brewing_potion_advancement");
+        let advancement_id = Identifier::vanilla("nether/brew_potion".to_owned());
+        let advancement = REGISTRY
+            .advancements
+            .by_key(&advancement_id)
+            .expect("vanilla brew_potion advancement");
+
+        set_menu_item(&menu, 0, ItemStack::new(&vanilla_items::GLASS_BOTTLE));
+        let mut guard = menu.behavior().lock_all_containers();
+        let taken = menu.behavior().slots()[0].safe_take(&mut guard, 1, 1, &player);
+        assert!(taken.is(&vanilla_items::GLASS_BOTTLE));
+        assert!(
+            !player
+                .advancements
+                .lock()
+                .progress
+                .has_progress(advancement)
+        );
+        drop(guard);
+
+        let potion = PotionContents::create_item_stack(
+            &vanilla_items::POTION,
+            vanilla_potions::STRONG_HEALING,
+        );
+        set_menu_item(&menu, 0, potion);
+        let mut guard = menu.behavior().lock_all_containers();
+        let taken = menu.behavior().slots()[0].safe_take(&mut guard, 1, 1, &player);
+        assert!(!taken.is_empty());
+        let progress = player.advancements.lock();
+        let criterion = progress
+            .progress
+            .get_progress(advancement)
+            .and_then(|progress| progress.criteria().get("potion"))
+            .expect("brew_potion criterion progress");
+        assert!(criterion.is_done());
+    }
+
+    #[test]
     fn brewing_quick_move_uses_fuel_reagent_potion_then_inventory_priority() {
         use crate::inventory::click::Click;
 

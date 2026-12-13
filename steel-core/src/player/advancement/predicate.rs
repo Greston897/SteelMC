@@ -16,7 +16,8 @@ use std::cmp::Ordering;
 use glam::DVec3;
 use serde_json::Value;
 use steel_registry::{
-    REGISTRY, TaggedRegistryExt, item_predicate::ItemPredicate, item_stack::ItemStack,
+    MobEffectInstance, REGISTRY, RegistryExt, TaggedRegistryExt, data_components::PotionContents,
+    item_predicate::ItemPredicate, item_stack::ItemStack,
 };
 use steel_utils::{BlockPos, BlockStateId, Identifier, nbt::json_to_nbt};
 
@@ -36,6 +37,8 @@ pub struct TriggerContext {
     pub item_stack: Option<ItemStack>,
     /// Inventory snapshot for inventory-changed criteria, including empty slots.
     pub inventory: Option<Vec<ItemStack>>,
+    /// Potion component taken from a brewing-stand bottle slot.
+    pub potion_contents: Option<PotionContents>,
     /// Block involved, when the predicate distinguishes it from the item.
     pub block: Option<Identifier>,
     /// Exact block state involved in a block criterion.
@@ -130,6 +133,13 @@ impl TriggerContext {
             position: Some((x, y, z)),
             ..Self::default()
         }
+    }
+
+    /// Adds the potion component involved in `brewed_potion`.
+    #[must_use]
+    pub fn with_potion_contents(mut self, contents: &PotionContents) -> Self {
+        self.potion_contents = Some(contents.clone());
+        self
     }
 
     /// A context for `recipe_unlocked`.
@@ -403,6 +413,203 @@ pub fn matches_used_item(instance: &str, context: &TriggerContext) -> bool {
         }
         matches_item_predicate(item, context)
     })
+}
+
+/// Matches `minecraft:brewed_potion` against the taken bottle's potion component.
+///
+/// Vanilla's `player` loot condition is still unsupported and therefore fails
+/// closed. Both halves of 26.3 `PotionsPredicate` are supported: `potions`
+/// holder sets and `effects` collection predicates.
+#[must_use]
+pub fn matches_brewed_potion(instance: &str, context: &TriggerContext) -> bool {
+    let Some(contents) = &context.potion_contents else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<Value>(instance) else {
+        return false;
+    };
+    let Some(conditions) = value.get("conditions").unwrap_or(&value).as_object() else {
+        return false;
+    };
+    if conditions
+        .keys()
+        .any(|key| key != "player" && key != "potion")
+        || conditions.contains_key("player")
+    {
+        return false;
+    }
+    conditions
+        .get("potion")
+        .is_none_or(|potion| matches_potions_predicate(potion, contents))
+}
+
+fn matches_potions_predicate(expected: &Value, contents: &PotionContents) -> bool {
+    let Some(fields) = expected.as_object() else {
+        return false;
+    };
+    if fields
+        .keys()
+        .any(|key| key != "potions" && key != "effects")
+    {
+        return false;
+    }
+    if let Some(holders) = fields.get("potions") {
+        let Some(actual) = contents.potion().map(|holder| holder.value()) else {
+            return false;
+        };
+        if !matches_potion_holders(holders, actual) {
+            return false;
+        }
+    }
+    fields
+        .get("effects")
+        .is_none_or(|effects| matches_effect_collection(effects, &contents.all_effects()))
+}
+
+fn matches_potion_holders(expected: &Value, actual: &steel_registry::potion::Potion) -> bool {
+    let matches_key = |key: &str| {
+        key.parse::<Identifier>()
+            .ok()
+            .is_some_and(|id| actual.key == id && REGISTRY.potions.by_key(&id).is_some())
+    };
+    match expected {
+        Value::String(holder) => {
+            if let Some(tag) = holder.strip_prefix('#') {
+                tag.parse::<Identifier>()
+                    .is_ok_and(|tag| actual.has_tag(&tag))
+            } else {
+                matches_key(holder)
+            }
+        }
+        Value::Array(holders) => {
+            !holders.is_empty()
+                && holders.iter().all(|holder| {
+                    holder
+                        .as_str()
+                        .is_some_and(|holder| !holder.starts_with('#'))
+                })
+                && holders
+                    .iter()
+                    .any(|holder| holder.as_str().is_some_and(|key| matches_key(key)))
+        }
+        _ => false,
+    }
+}
+
+fn matches_effect_collection(expected: &Value, effects: &[MobEffectInstance]) -> bool {
+    let Some(fields) = expected.as_object() else {
+        return false;
+    };
+    if fields
+        .keys()
+        .any(|key| key != "contains" && key != "count" && key != "size")
+    {
+        return false;
+    }
+    if let Some(size) = fields.get("size")
+        && !matches_int_bounds(size, effects.len() as i32)
+    {
+        return false;
+    }
+    if let Some(contains) = fields.get("contains") {
+        let Some(required) = contains.as_array() else {
+            return false;
+        };
+        // CollectionContentsPredicate.Multiple removes every predicate matched
+        // by each element, so one effect may satisfy several required entries.
+        let mut unmatched: Vec<&Value> = required.iter().collect();
+        for effect in effects {
+            unmatched.retain(|predicate| !matches_effect_predicate(predicate, effect));
+        }
+        if !unmatched.is_empty() {
+            return false;
+        }
+    }
+    fields.get("count").is_none_or(|counts| {
+        let Some(entries) = counts.as_array() else {
+            return false;
+        };
+        entries.iter().all(|entry| {
+            let Some(entry) = entry.as_object() else {
+                return false;
+            };
+            if entry.len() != 2 {
+                return false;
+            }
+            let (Some(test), Some(bounds)) = (entry.get("test"), entry.get("count")) else {
+                return false;
+            };
+            let count = effects
+                .iter()
+                .filter(|effect| matches_effect_predicate(test, effect))
+                .count() as i32;
+            matches_int_bounds(bounds, count)
+        })
+    })
+}
+
+fn matches_effect_predicate(expected: &Value, effect: &MobEffectInstance) -> bool {
+    let Some(entries) = expected.as_object() else {
+        return false;
+    };
+    entries.iter().any(|(key, predicate)| {
+        key.parse::<Identifier>().ok().is_some_and(|id| {
+            effect.effect().key == id
+                && REGISTRY.mob_effects.by_key(&id).is_some()
+                && matches_effect_instance(predicate, effect)
+        })
+    })
+}
+
+fn matches_effect_instance(expected: &Value, effect: &MobEffectInstance) -> bool {
+    let Some(fields) = expected.as_object() else {
+        return false;
+    };
+    if fields
+        .keys()
+        .any(|key| key != "amplifier" && key != "duration" && key != "ambient" && key != "visible")
+    {
+        return false;
+    }
+    fields
+        .get("amplifier")
+        .is_none_or(|bounds| matches_int_bounds(bounds, effect.amplifier()))
+        && fields
+            .get("duration")
+            .is_none_or(|bounds| matches_int_bounds(bounds, effect.duration()))
+        && fields
+            .get("ambient")
+            .is_none_or(|value| value.as_bool() == Some(effect.ambient()))
+        && fields
+            .get("visible")
+            .is_none_or(|value| value.as_bool() == Some(effect.show_particles()))
+}
+
+fn matches_int_bounds(expected: &Value, value: i32) -> bool {
+    let valid = |bound: &Value| {
+        bound
+            .as_i64()
+            .is_some_and(|bound| i32::try_from(bound).is_ok())
+    };
+    match expected {
+        Value::Number(_) if valid(expected) => expected.as_i64() == Some(i64::from(value)),
+        Value::Object(bounds)
+            if bounds
+                .iter()
+                .all(|(key, bound)| (key == "min" || key == "max") && valid(bound)) =>
+        {
+            let min = bounds
+                .get("min")
+                .and_then(Value::as_i64)
+                .is_none_or(|min| i64::from(value) >= min);
+            let max = bounds
+                .get("max")
+                .and_then(Value::as_i64)
+                .is_none_or(|max| i64::from(value) <= max);
+            min && max
+        }
+        _ => false,
+    }
 }
 
 /// Returns whether `criterion_instance` accepts `context`.
@@ -948,6 +1155,91 @@ mod tests {
 
     fn id(path: &str) -> Identifier {
         Identifier::vanilla(path.to_owned())
+    }
+
+    #[test]
+    fn brewed_potion_requires_contents_and_matches_holder_sets() {
+        use steel_registry::{init_vanilla_registry, vanilla_potions};
+
+        init_vanilla_registry();
+        let contents = PotionContents::of(vanilla_potions::LONG_SWIFTNESS);
+        let context = TriggerContext::default().with_potion_contents(&contents);
+        assert!(!matches_brewed_potion("{}", &TriggerContext::default()));
+        assert!(matches_brewed_potion("{}", &context));
+        assert!(matches_brewed_potion(
+            r#"{"conditions":{"potion":{"potions":"minecraft:long_swiftness"}}}"#,
+            &context,
+        ));
+        assert!(matches_brewed_potion(
+            r##"{"conditions":{"potion":{"potions":"#minecraft:tradeable"}}}"##,
+            &context,
+        ));
+        assert!(matches_brewed_potion(
+            r#"{"conditions":{"potion":{"potions":["minecraft:water","minecraft:long_swiftness"]}}}"#,
+            &context,
+        ));
+        assert!(!matches_brewed_potion(
+            r#"{"conditions":{"potion":{"potions":"minecraft:strong_healing"}}}"#,
+            &context,
+        ));
+        let custom_only = PotionContents::new(
+            None,
+            None,
+            vec![MobEffectInstance::simple(
+                steel_registry::vanilla_mob_effects::SPEED,
+                20,
+                0,
+            )],
+            None,
+        );
+        let custom_context = TriggerContext::default().with_potion_contents(&custom_only);
+        assert!(!matches_brewed_potion(
+            r#"{"potion":{"potions":"minecraft:long_swiftness"}}"#,
+            &custom_context,
+        ));
+    }
+
+    #[test]
+    fn brewed_potion_matches_complete_effect_collection_predicates() {
+        use steel_registry::{
+            RegistryReference, init_vanilla_registry, vanilla_mob_effects, vanilla_potions,
+        };
+
+        init_vanilla_registry();
+        let custom =
+            MobEffectInstance::new(vanilla_mob_effects::SPEED, 200, 1, true, false, true, None);
+        let contents = PotionContents::new(
+            Some(RegistryReference::new(vanilla_potions::LONG_SWIFTNESS)),
+            None,
+            vec![custom],
+            None,
+        );
+        let context = TriggerContext::default().with_potion_contents(&contents);
+        let instance = r#"{"conditions":{"potion":{"effects":{
+            "contains":[
+                {"minecraft:speed":{"amplifier":1}},
+                {"minecraft:speed":{"duration":{"min":100},"ambient":true,"visible":false}}
+            ],
+            "count":[{"test":{"minecraft:speed":{}},"count":2}],
+            "size":{"min":2,"max":2}
+        }}}}"#;
+        assert!(matches_brewed_potion(instance, &context));
+        assert!(!matches_brewed_potion(
+            &instance.replace(r#""visible":false"#, r#""visible":true"#),
+            &context,
+        ));
+        assert!(!matches_brewed_potion(
+            r#"{"potion":{"effects":{"count":[{"test":{"minecraft:speed":{}},"count":1}]}}}"#,
+            &context,
+        ));
+        assert!(!matches_brewed_potion(
+            r#"{"potion":{"effects":{"size":1}}}"#,
+            &context,
+        ));
+        assert!(
+            !matches_brewed_potion(r#"{"player":{}}"#, &context),
+            "unsupported player loot predicates must fail closed",
+        );
     }
 
     #[test]

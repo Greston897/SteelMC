@@ -1,9 +1,13 @@
+use steel_registry::data_components::vanilla_components::POTION_CONTENTS;
 use steel_registry::item_stack::ItemStack;
 use steel_registry::recipe::PotionIngredient;
+use steel_registry::vanilla_criteria_triggers::BREWED_POTION;
 use steel_utils::{DowncastType, DowncastTypeKey};
 
 use crate::inventory::lock::{ContainerLockGuard, ContainerRef};
 use crate::inventory::slots::{NormalSlot, Slot, SlotStorage};
+use crate::player::Player;
+use crate::player::advancement::predicate::TriggerContext;
 
 /// Vanilla `BrewingStandMenu.PotionSlot`: potion inputs only, one item per slot.
 pub struct BrewingPotionSlot {
@@ -52,6 +56,26 @@ impl Slot for BrewingPotionSlot {
 
     fn get_max_stack_size(&self, _guard: &ContainerLockGuard) -> i32 {
         1
+    }
+
+    fn on_take(
+        &self,
+        guard: &mut ContainerLockGuard,
+        stack: &ItemStack,
+        player: &Player,
+    ) -> Option<ItemStack> {
+        if let Some(contents) = stack.get(POTION_CONTENTS) {
+            // Advancement rewards can mutate inventories; release the brewing
+            // container lock just as other slot callbacks do before awarding.
+            guard.run_unlocked(|| {
+                player.trigger_advancement_with_context(
+                    &BREWED_POTION,
+                    &TriggerContext::default().with_potion_contents(contents),
+                );
+            });
+        }
+        self.base.set_changed(guard);
+        None
     }
 
     fn set_changed(&self, guard: &mut ContainerLockGuard) {
