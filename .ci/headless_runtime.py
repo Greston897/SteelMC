@@ -37,6 +37,7 @@ ORACLE_ERROR = "ORACLE_ERROR"
 HARNESS_ERROR = "HARNESS_ERROR"
 # RconClient reads one 1460-byte read including length/id/type/two NULs.
 MAX_RCON_COMMAND_BYTES = 1440
+TIME_QUERY_MODULUS = 2_147_483_647
 
 
 def chunks(values: list[Any], size: int) -> Iterable[tuple[int, list[Any]]]:
@@ -194,19 +195,23 @@ class PackBuilder:
             "min_format": [121, 0], "max_format": [121, 0],
         }}) + "\n", encoding="utf-8")
         self.count = 0
-        self.write("tick_done", ["data merge storage steel:tick {done:1b}"])
         self.write("boot_probe", ["data merge storage steel:boot {ready:1b}"])
         self.write("preflight/store", [
             "setblock 2 64 0 minecraft:stone strict",
-            "data merge storage steel:results {preflight_store:{done:0b,value:0}}",
-            "execute store result storage steel:results preflight_store.value int 1 run setblock 2 64 0 minecraft:granite strict",
-            "data merge storage steel:results {preflight_store:{done:1b}}",
+            "data merge storage steel:preflight_store {done:0b,value:0}",
+            "execute store result storage steel:preflight_store value int 1 run setblock 2 64 0 minecraft:granite strict",
+            "data merge storage steel:preflight_store {done:1b}",
         ])
         self.write("preflight/nested", [
             "setblock 2 64 0 minecraft:stone strict",
-            "data merge storage steel:results {preflight_nested:{done:0b,value:0}}",
-            "execute store success storage steel:results preflight_nested.value int 1 run execute if block 2 64 0 minecraft:stone",
-            "data merge storage steel:results {preflight_nested:{done:1b}}",
+            "data merge storage steel:preflight_nested {done:0b,value:0}",
+            "execute store success storage steel:preflight_nested value int 1 run execute if block 2 64 0 minecraft:stone",
+            "data merge storage steel:preflight_nested {done:1b}",
+        ])
+        self.write("storage_merge", [
+            "data merge storage steel:merge_probe {done:0b,outer:{keep:7b,replace:1b},list:[1b,2b],scalar:1}",
+            "data merge storage steel:merge_probe {outer:{replace:2b,added:3b},list:[9b],scalar:{nested:1b}}",
+            "data merge storage steel:merge_probe {done:1b}",
         ])
 
     def write(self, name: str, lines: list[str]) -> str:
@@ -518,6 +523,21 @@ class EngineRun:
             raise RuntimeError(f"bad result compound for {function}")
         return result
 
+    def run_flat_function(self, function: str, target: str, timeout: float = 5) -> snbt.Tag:
+        reply = self.command("function " + function)
+        try:
+            self.wait_storage(target, "done", timeout=timeout)
+        except TimeoutError as error:
+            raw_root = self.command("data get storage " + target)
+            raise RuntimeError(
+                f"function {function} did not complete; reply={reply!r}; "
+                f"root_reply={raw_root[:1600]!r}; last_commands={self.transcript[-8:]!r}"
+            ) from error
+        result = self.data("storage " + target)
+        if result.kind != "compound":
+            raise RuntimeError(f"bad flat result compound for {function}")
+        return result
+
     def forceload(self) -> None:
         commands = [
             "forceload add 0 0 255 159",
@@ -532,12 +552,23 @@ class EngineRun:
         self.command("forceload query")
 
     def step_ticks(self, ticks: int) -> None:
-        self.command("data merge storage steel:tick {done:0b}")
-        self.command(f"schedule function steel_headless:tick_done {ticks}t replace")
+        # RCON requests run before the world tick on Steel, while scheduled
+        # functions use a different clock there. Observe the gameplay clock:
+        # only the frozen poll *after* the Nth world tick can see this value.
+        before = self.command_result("time query gametime")
         reply = self.command(f"tick step {ticks}")
-        self.wait_storage("steel:tick", "done", timeout=max(30, ticks / 100))
-        if "error" in reply.lower() and "scheduling" not in reply.lower():
-            raise RuntimeError(f"tick step failed: {reply}")
+        target = (before + ticks) % TIME_QUERY_MODULUS
+        deadline = time.monotonic() + max(30, ticks / 100)
+        current = before
+        while time.monotonic() < deadline:
+            current = self.command_result("time query gametime")
+            if current == target:
+                return
+            time.sleep(0.002)
+        raise TimeoutError(
+            f"game-time barrier not reached after tick step {ticks}: "
+            f"before={before}, target={target}, current={current}, reply={reply!r}"
+        )
 
     def setup(self) -> None:
         self.command("difficulty normal")
@@ -618,14 +649,14 @@ class EngineRun:
     def test_function_primitives(self) -> None:
         group = "function_execute_store"
         cases = [
-            ("store", "steel_headless:preflight/store", "preflight_store"),
-            ("nested_predicate", "steel_headless:preflight/nested", "preflight_nested"),
+            ("store", "steel_headless:preflight/store", "steel:preflight_store"),
+            ("nested_predicate", "steel_headless:preflight/nested", "steel:preflight_nested"),
         ]
         self.book.group(group, len(cases))
         self.function_store_ok = True
-        for name, function, key in cases:
+        for name, function, target in cases:
             try:
-                result = self.run_function(function, key, timeout=5)
+                result = self.run_flat_function(function, target)
                 value = result.value.get("value", snbt.Tag("int", 0)).number()
                 ok = value == 1
                 detail: Any = {"stored_value": value}
@@ -635,6 +666,18 @@ class EngineRun:
             self.function_store_ok &= ok
         if self.vanilla and not self.function_store_ok:
             raise RuntimeError("Vanilla failed the function/execute-store preflight")
+
+    def test_storage_merge(self) -> None:
+        group = "command_storage_merge"
+        self.book.group(group, 1)
+        actual_tag = self.run_flat_function("steel_headless:storage_merge", "steel:merge_probe")
+        expected = snbt.parse(
+            "{done:1b,outer:{keep:7b,replace:2b,added:3b},list:[9b],scalar:{nested:1b}}"
+        )
+        difference = snbt.difference(expected, actual_tag)
+        self.assert_or_compare(
+            group, "nested_compound_and_list", export_tag(actual_tag), difference is None
+        )
 
     def block_function_dependent(self, group: str, rows: list[dict[str, Any]]) -> bool:
         if self.function_store_ok:
@@ -875,6 +918,13 @@ class EngineRun:
         self.book.group(group, len(rows))
         for row in rows:
             pos = f"{row['x']} {row['y']} {row['z']}"
+            # `/forceload add` only submits tickets. Synchronously materialize
+            # the FULL chunk before reading or editing its biome palette;
+            # otherwise the first newly generated chunk can still be replaced
+            # by the tail of the asynchronous generation pipeline.
+            scratch = f"{row['x']} {row['y'] - 1} {row['z']}"
+            self.command(f"setblock {scratch} minecraft:barrier strict")
+            self.command(f"setblock {scratch} minecraft:air strict")
             if not restart:
                 changed = self.command_result(f"fillbiome {pos} {pos} {row['biome']}") > 0
             else:
@@ -979,8 +1029,11 @@ class EngineRun:
                     actual = self.run_craft_case(case, attempt)
                     output_entries = compound_items(import_tag(actual["output"]))
                     identities = [item_identity(entry)[:2] for entry in output_entries]
-                    expected = (canonical_stack_id(case["expected"]["id"]), case["expected"].get("count", 1))
-                    oracle_ok = identities == [expected]
+                    expected = [
+                        (canonical_stack_id(entry["id"]), entry.get("count", 1))
+                        for entry in case.get("expected_outputs", [case["expected"]])
+                    ]
+                    oracle_ok = identities == expected
                 except Exception as error:
                     last_error = str(error)
                     continue
@@ -1119,6 +1172,7 @@ class EngineRun:
             self.setup()
             phases: list[tuple[str, Callable[[], None]]] = [
                 ("function store preflight", self.test_function_primitives),
+                ("command storage merge", self.test_storage_merge),
                 ("block placement + predicates", lambda: self.test_blocks(pack_index["blocks"], False)),
                 ("items and components", lambda: self.test_items_and_components(False)),
                 ("block entity NBT", lambda: self.test_block_entities(False)),
@@ -1294,10 +1348,18 @@ def write_summary(path: Path, manifest: dict[str, Any], vanilla: dict[str, Any],
     for name, row in comparison["groups"].items():
         steel_cases = row["steel"]["passed"] if row["steel"] else 0
         lines.append(f"| `{name}` | {row['vanilla'] and 'PASS' if row['status'] != ORACLE_ERROR else ORACLE_ERROR} | {row['status']} | {row['vanilla']['total']} | {steel_cases} |")
-    lines.extend(["", "## First anomalies", ""])
+    # Keep the complete table and representative diffs below report.py's
+    # 50,000-character recoverable-comment ceiling; artifacts retain everything.
+    lines.extend(["", "## First Vanilla oracle anomalies", ""])
+    if not vanilla["anomalies"]:
+        lines.append("None in the executed oracle scope.")
+    for row in vanilla["anomalies"][:20]:
+        detail = json.dumps(row["detail"], ensure_ascii=False)
+        lines.append(f"- `{row['group']}` `{row['id']}`: {detail[:600]}")
+    lines.extend(["", "## First Steel anomalies", ""])
     if not steel["anomalies"]:
         lines.append("None in the executed headless scope.")
-    for row in steel["anomalies"][:100]:
+    for row in steel["anomalies"][:40]:
         detail = json.dumps(row["detail"], ensure_ascii=False)
         lines.append(f"- `{row['group']}` `{row['id']}`: {detail[:700]}")
     if vanilla["fatal"]:

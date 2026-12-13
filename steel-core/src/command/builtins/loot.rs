@@ -51,18 +51,11 @@ enum Destination {
     Insert,
 }
 
-const fn count_integer() -> super::super::brigadier::ArgumentType {
-    super::super::brigadier::ArgumentType::integer(1, 99)
-}
-
-/// `loot_table [<count>]` tail shared by every branch.
+/// 26.3 `loot <table>` tail shared by every registered branch. Unlike older
+/// snapshots, rolling the same table repeatedly is not exposed as `<count>`.
 fn loot_table_tail(destination: Destination) -> Builder {
     argument("loot_table", SteelArgumentType::identifier())
-        .executes(move |context| dispatch(context, destination, 1))
-        .then(argument("count", count_integer()).executes(move |context| {
-            let count = context.integer("count")?;
-            dispatch(context, destination, count)
-        }))
+        .executes(move |context| dispatch(context, destination))
 }
 
 fn command() -> Builder {
@@ -115,7 +108,6 @@ fn roll(table: LootTableRef, world: &Arc<World>, pos: BlockPos) -> Vec<ItemStack
 fn dispatch(
     context: &SteelCommandContext<CommandSource>,
     destination: Destination,
-    count: i32,
 ) -> Result<i32, CommandSyntaxError> {
     let table = loot_table_of(context)?;
     let world = context.source().world();
@@ -176,36 +168,34 @@ fn dispatch(
     };
 
     let mut total = 0;
-    for _ in 0..count {
-        for item in roll(table, world, block_position) {
-            match destination {
-                Destination::Give => {
-                    if let Some(targets) = targets.as_ref() {
-                        for target in targets {
-                            give_to_player(target, item.clone());
-                        }
-                    }
-                }
-                Destination::Spawn => spawn_item_entity(world, spawn_position, item),
-                Destination::Insert => {
-                    if let Some(container) = container.as_ref() {
-                        // Vanilla `Container.addItem`; a full container drops the
-                        // remainder, which matches `insertLoot`'s behaviour.
-                        let mut leftover = item;
-                        {
-                            let mut guard = container.lock();
-                            Container::add(&mut *guard, &mut leftover);
-                        }
-                        // Vanilla `Container.setChanged` runs once per insert.
-                        container.mark_changed();
-                        if !leftover.is_empty() {
-                            spawn_item_entity(world, spawn_position, leftover);
-                        }
+    for item in roll(table, world, block_position) {
+        match destination {
+            Destination::Give => {
+                if let Some(targets) = targets.as_ref() {
+                    for target in targets {
+                        give_to_player(target, item.clone());
                     }
                 }
             }
-            total += 1;
+            Destination::Spawn => spawn_item_entity(world, spawn_position, item),
+            Destination::Insert => {
+                if let Some(container) = container.as_ref() {
+                    // Vanilla `Container.addItem`; a full container drops the
+                    // remainder, which matches `insertLoot`'s behaviour.
+                    let mut leftover = item;
+                    {
+                        let mut guard = container.lock();
+                        Container::add(&mut *guard, &mut leftover);
+                    }
+                    // Vanilla `Container.setChanged` runs once per insert.
+                    container.mark_changed();
+                    if !leftover.is_empty() {
+                        spawn_item_entity(world, spawn_position, leftover);
+                    }
+                }
+            }
         }
+        total += 1;
     }
 
     let message = match destination {
@@ -242,7 +232,44 @@ fn give_to_player(player: &Player, item: ItemStack) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::create_dispatcher;
     use super::*;
+    use crate::bootstrap::init_globals;
+    use crate::command::brigadier::{CommandDispatcher, NodeId};
+
+    type Dispatcher = CommandDispatcher<CommandSource, SteelCommandRuntime>;
+
+    fn child(dispatcher: &Dispatcher, parent: NodeId, name: &str) -> NodeId {
+        dispatcher
+            .children(parent)
+            .and_then(|children| {
+                children.iter().copied().find(|child| {
+                    dispatcher
+                        .node(*child)
+                        .is_some_and(|node| node.name() == name)
+                })
+            })
+            .expect("command child should exist")
+    }
+
+    #[test]
+    fn loot_table_form_has_no_26_3_trailing_count() {
+        init_globals();
+        let dispatcher = create_dispatcher().expect("built-in commands should register");
+        let loot = child(&dispatcher, dispatcher.root(), "loot");
+        for (destination, argument) in [
+            ("give", "targets"),
+            ("spawn", "targetPos"),
+            ("insert", "targetPos"),
+        ] {
+            let branch = child(&dispatcher, loot, destination);
+            let target = child(&dispatcher, branch, argument);
+            let source = child(&dispatcher, target, "loot");
+            let table = child(&dispatcher, source, "loot_table");
+            assert!(dispatcher.node(table).is_some_and(|node| node.is_executable()));
+            assert!(dispatcher.children(table).is_some_and(<[_]>::is_empty));
+        }
+    }
 
     #[test]
     fn unknown_loot_tables_are_rejected() {

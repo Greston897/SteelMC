@@ -132,6 +132,31 @@ class OracleMutationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             steel.command("x" * 1500)
 
+    def test_tick_barrier_waits_for_gameplay_clock_including_wrap(self) -> None:
+        steel = self.make_engine("steel", {"observations": {}})
+        values = iter([runtime.TIME_QUERY_MODULUS - 1, 0, 1])
+        commands = []
+        steel.command_result = lambda command: next(values)
+        steel.command = lambda command: commands.append(command) or "ok"
+        steel.step_ticks(2)
+        self.assertEqual(commands, ["tick step 2"])
+
+    def test_storage_merge_case_rejects_shallow_nested_replacement(self) -> None:
+        vanilla = self.make_engine("vanilla")
+        vanilla.run_flat_function = lambda function, target: snbt.parse(
+            "{done:1b,outer:{keep:7b,replace:2b,added:3b},list:[9b],scalar:{nested:1b}}"
+        )
+        vanilla.test_storage_merge()
+        vanilla.book.finish()
+        self.assertEqual(vanilla.book.groups["command_storage_merge"]["status"], runtime.PASS)
+        steel = self.make_engine("steel", {"observations": vanilla.book.observations})
+        steel.run_flat_function = lambda function, target: snbt.parse(
+            "{done:1b,outer:{replace:2b,added:3b},list:[9b],scalar:{nested:1b}}"
+        )
+        steel.test_storage_merge()
+        steel.book.finish()
+        self.assertEqual(steel.book.groups["command_storage_merge"]["status"], runtime.FAIL)
+
     def test_vanilla_bad_fixture_is_oracle_error_not_pass(self) -> None:
         vanilla = self.make_engine("vanilla")
         vanilla.assert_or_compare("g", "case", {"present": False}, False)
@@ -184,6 +209,14 @@ class ManifestTests(unittest.TestCase):
             self.assertNotEqual(row["spec"], row["negative"])
             self.assertIn(row["negative"], all_specs)
         self.assertEqual(counts["crafter_recipes"], 1265)
+        banner_duplicates = [row for row in data["crafting"] if row["type"].endswith("bannerduplicate")]
+        self.assertEqual(len(banner_duplicates), 16)
+        self.assertTrue(all(row["expected"]["count"] == 2 for row in banner_duplicates))
+        book = next(row for row in data["crafting"] if row["id"] == "craft/book_cloning")
+        self.assertEqual(book["expected_outputs"], [
+            {"id": "minecraft:written_book", "count": 2},
+            {"id": "minecraft:written_book", "count": 1},
+        ])
         self.assertEqual(counts["deferred_special_crafting"], 1)
         self.assertEqual(data["deferred_special_crafting"][0]["id"], "minecraft:map_extending")
         self.assertEqual(counts["cooking_recipes"], 116)

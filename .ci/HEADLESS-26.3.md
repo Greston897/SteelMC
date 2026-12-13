@@ -22,6 +22,8 @@ or an older run as runtime parity.
 The runner generates a pack-format `121.0` function pack and uses authenticated
 RCON plus TCP status. It verifies:
 
+- direct and nested `function`/`execute store` primitives plus recursive
+  command-storage compound merge and whole-list replacement;
 - every block state with strict placement, a positive `execute if block`, an
   actually different negative control, and both predicates again after restart;
 - all 1,657 nonempty default items, 50 non-default typed component fixtures,
@@ -38,8 +40,9 @@ RCON plus TCP status. It verifies:
   dropped-result checks), and all 279 brewing mixes.
 
 Gameplay time is frozen. Each timed case uses a bounded `tick step N` at a high
-wall-clock tick rate and a scheduled-function storage sentinel; there are no
-wall-clock guesses that a recipe has finished. SNBT comparison preserves NBT
+wall-clock tick rate and waits until `time query gametime` proves that exactly
+N gameplay ticks elapsed; there are no wall-clock guesses that a recipe has
+finished. SNBT comparison preserves NBT
 numeric and array kinds, so an `IntArray` becoming an `Int` is a failure.
 Vanilla fixture/lifecycle failures are reported as `ORACLE_ERROR`, never as a
 Steel pass.
@@ -66,8 +69,8 @@ A nonzero `smoke_subset` workflow input is only a runner diagnostic. Its manifes
 hash is explicitly `SMOKE-SUBSET-NOT-EXHAUSTIVE`; it cannot be used as exhaustive
 evidence.
 
-Local invocation (requires Java 25, an official `server.jar`, and
-`target/evidence/steel`):
+Local invocation (requires Temurin/OpenJDK `25.0.5.1+2`, an official
+`server.jar`, and `target/evidence/steel`):
 
 ```sh
 python3 .ci/test_headless_inventory.py

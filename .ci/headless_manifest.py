@@ -598,6 +598,7 @@ def special_crafting_grid(recipe: dict[str, Any], resolver: inv.IngredientResolv
             {"pattern": "minecraft:cross", "color": "blue"},
         ]})
         grid[1] = stack(banner)
+        expected["count"] = 2
     elif rtype == "minecraft:crafting_special_bookcloning":
         grid[0] = stack(resolver.first(recipe["source"]), components={
             "minecraft:written_book_content": {
@@ -698,11 +699,18 @@ def crafting_cases(recipes: list[dict[str, Any]], resolver: inv.IngredientResolv
                 for slot_index, item in enumerate(choices):
                     grid[slot_index] = stack(item)
                 grids.append(grid)
-        runtime.append({
+        case = {
             "id": "craft/" + rid.removeprefix("minecraft:"), "recipe": rid, "type": rtype,
             "attempts": grids, "expected": special_expected if special else recipe["result"],
             "oracle_authoritative": special,
-        })
+        }
+        if rtype == "minecraft:crafting_special_bookcloning":
+            # The Crafter ejects both the cloned stack and the preserved source
+            # book into its output container, in this order.
+            case["expected_outputs"] = [
+                dict(case["expected"]), {"id": grids[0][0]["id"], "count": 1},
+            ]
+        runtime.append(case)
     return runtime, deferred
 
 

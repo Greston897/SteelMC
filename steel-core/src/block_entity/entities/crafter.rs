@@ -23,6 +23,7 @@ use steel_registry::item_stack::ItemStack;
 use steel_registry::recipe::{CraftingInput, vanilla_recipe_types};
 use steel_registry::vanilla_block_entity_types;
 use steel_registry::vanilla_criteria_triggers::CRAFTER_RECIPE_CRAFTED;
+use steel_utils::nbt::NbtNumeric;
 use steel_utils::types::UpdateFlags;
 use steel_utils::{BlockPos, BlockStateId, DowncastType, DowncastTypeKey, locks::SyncMutex};
 use uuid::Uuid;
@@ -37,6 +38,47 @@ use crate::world::World;
 
 /// Number of slots in the crafter grid.
 pub const CRAFTER_SLOTS: usize = 9;
+
+const CRAFTER_SLOT_MASK: u16 = (1 << CRAFTER_SLOTS) - 1;
+
+fn mask_from_slot_indices(slots: impl IntoIterator<Item = i32>) -> u16 {
+    slots.into_iter().fold(0_u16, |mask, slot| {
+        if (0..CRAFTER_SLOTS as i32).contains(&slot) {
+            mask | (1 << slot)
+        } else {
+            mask
+        }
+    })
+}
+
+fn disabled_slots_from_nbt(nbt: &NbtCompoundView<'_, '_>) -> u16 {
+    if let Some(slots) = nbt.int_array("disabled_slots") {
+        return mask_from_slot_indices(slots.iter().copied());
+    }
+    if let Some(list) = nbt.list("disabled_slots") {
+        let tags = list.to_owned().as_nbt_tags();
+        if let Some(slots) = tags
+            .iter()
+            .map(NbtNumeric::codec_i32)
+            .collect::<Option<Vec<_>>>()
+        {
+            return mask_from_slot_indices(slots);
+        }
+    }
+    // Steel snapshots before 26.3 stored the bitset as one Int. Keep those
+    // worlds readable, but always write Vanilla's canonical slot-index array.
+    nbt.int("disabled_slots")
+        .map_or(0, |mask| mask as u16 & CRAFTER_SLOT_MASK)
+}
+
+fn disabled_slots_to_nbt(mask: u16) -> NbtTag {
+    NbtTag::IntArray(
+        (0..CRAFTER_SLOTS)
+            .filter(|slot| mask & (1 << slot) != 0)
+            .map(|slot| slot as i32)
+            .collect(),
+    )
+}
 
 /// Vanilla `CrafterBlockEntity.TRIGGERED_DURATION`: the `triggered` block state
 /// counts down from two game ticks before the craft fires.
@@ -170,7 +212,7 @@ impl BlockEntity for CrafterBlockEntity {
             container.items.fill(ItemStack::empty());
             load_all_items(nbt_view, &mut container.items);
         }
-        *self.disabled_slots.lock() = nbt_view.int("disabled_slots").unwrap_or(0) as u16;
+        *self.disabled_slots.lock() = disabled_slots_from_nbt(&nbt_view);
         *self.triggered.lock() = nbt_view.int("triggered").unwrap_or(0);
 
         // Vanilla `RandomizableContainerBlockEntity.loadAdditional`.
@@ -191,7 +233,10 @@ impl BlockEntity for CrafterBlockEntity {
             }
             nbt.insert("Items", NbtList::Compound(items));
         }
-        nbt.insert("disabled_slots", i32::from(*self.disabled_slots.lock()));
+        nbt.insert(
+            "disabled_slots",
+            disabled_slots_to_nbt(*self.disabled_slots.lock()),
+        );
         nbt.insert("triggered", *self.triggered.lock());
 
         // Vanilla `RandomizableContainer.trySaveLootTable`: an unopened
@@ -502,6 +547,38 @@ mod tests {
         let crafter = test_crafter();
         crafter.set_disabled_slots(0b101);
         assert_eq!(crafter.disabled_slots(), 0b101);
+    }
+
+    #[test]
+    fn disabled_slots_use_vanilla_int_array_and_read_legacy_mask() {
+        use std::io::Cursor;
+
+        use simdnbt::borrow::read_compound;
+
+        let crafter = test_crafter();
+        let mut input = NbtCompound::new();
+        input.insert(
+            "disabled_slots",
+            NbtTag::IntArray(vec![8, 0, 4, 4, -1, CRAFTER_SLOTS as i32]),
+        );
+        let mut bytes = Vec::new();
+        input.write(&mut bytes);
+        let borrowed = read_compound(&mut Cursor::new(bytes.as_slice())).expect("valid NBT");
+        crafter.load_additional(&borrowed);
+        assert_eq!(crafter.disabled_slots(), (1 << 0) | (1 << 4) | (1 << 8));
+        let saved = crafter.save_with_full_metadata();
+        assert_eq!(
+            saved.get("disabled_slots"),
+            Some(&NbtTag::IntArray(vec![0, 4, 8]))
+        );
+
+        let mut legacy = NbtCompound::new();
+        legacy.insert("disabled_slots", 0b1_0010_i32);
+        let mut bytes = Vec::new();
+        legacy.write(&mut bytes);
+        let borrowed = read_compound(&mut Cursor::new(bytes.as_slice())).expect("valid NBT");
+        crafter.load_additional(&borrowed);
+        assert_eq!(crafter.disabled_slots(), 0b1_0010);
     }
 
     #[test]

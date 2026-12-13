@@ -1,10 +1,11 @@
 //! `/data` — reads and edits the NBT of blocks, entities and command storage.
 //!
 //! Vanilla's `DataCommand` has three sources (block, entity, storage) and four
-//! operations each (`get`, `merge`, `modify`, `remove`). Steel implements the
-//! full matrix for storage, which is the one place NBT can round-trip
-//! faithfully: command storage is a plain compound owned by the server, so a
-//! write is just "mutate and put it back".
+//! operations each (`get`, `merge`, `modify`, `remove`). Steel currently
+//! implements `get`, recursive `merge` and `remove` for storage, the one place
+//! NBT can round-trip faithfully: command storage is a plain compound owned by
+//! the server, so a write is just "mutate and put it back". `modify` is not
+//! registered yet.
 //!
 //! Blocks and entities only implement `get`. Their `save`/`load` pair is lossy
 //! today — entities expose the fields they sync, and a block entity's NBT is
@@ -20,7 +21,7 @@ use simdnbt::owned::{NbtCompound, NbtTag};
 use steel_utils::translations::COMMANDS_DATA_BLOCK_INVALID;
 use steel_utils::{
     BlockPos, Identifier,
-    nbt::{NbtPathMutationError, to_canonical_snbt},
+    nbt::{NbtPathMutationError, merge_nbt_compounds, to_canonical_snbt},
 };
 use text_components::TextComponent;
 use text_components::translation::TranslatedMessage;
@@ -222,12 +223,7 @@ fn merge(
         return Ok(0);
     };
     let mut existing = storage.get(&key);
-    for (name, value) in nbt.iter() {
-        let Ok(name) = name.to_owned().try_into_string() else {
-            continue;
-        };
-        existing.insert(name.as_str(), value.clone());
-    }
+    merge_storage_compound(&mut existing, &nbt);
     storage.set(key, existing);
     context.source().send_success(
         &translated(
@@ -238,6 +234,12 @@ fn merge(
         false,
     );
     Ok(1)
+}
+
+fn merge_storage_compound(target: &mut NbtCompound, patch: &NbtCompound) {
+    // Vanilla `CompoundTag.merge` recurses when both values are compounds and
+    // replaces every other tag (including lists) wholesale.
+    merge_nbt_compounds(target, patch);
 }
 
 fn remove(
@@ -376,6 +378,33 @@ mod data_result_tests {
     use super::*;
     use simdnbt::owned::NbtList::Empty;
     use simdnbt::owned::NbtList::Int;
+
+    #[test]
+    fn storage_merge_preserves_nested_fields_and_replaces_lists() {
+        let mut outer = NbtCompound::new();
+        outer.insert("keep", 7_i8);
+        outer.insert("replace", 1_i8);
+        let mut target = NbtCompound::new();
+        target.insert("outer", NbtTag::Compound(outer));
+        target.insert("list", simdnbt::owned::NbtList::Byte(vec![1, 2]));
+
+        let mut outer_patch = NbtCompound::new();
+        outer_patch.insert("replace", 2_i8);
+        outer_patch.insert("added", 3_i8);
+        let mut patch = NbtCompound::new();
+        patch.insert("outer", NbtTag::Compound(outer_patch));
+        patch.insert("list", simdnbt::owned::NbtList::Byte(vec![9]));
+
+        merge_storage_compound(&mut target, &patch);
+        let outer = target.compound("outer").expect("outer compound");
+        assert_eq!(outer.get("keep"), Some(&NbtTag::Byte(7)));
+        assert_eq!(outer.get("replace"), Some(&NbtTag::Byte(2)));
+        assert_eq!(outer.get("added"), Some(&NbtTag::Byte(3)));
+        assert_eq!(
+            target.get("list"),
+            Some(&NbtTag::List(simdnbt::owned::NbtList::Byte(vec![9])))
+        );
+    }
 
     #[test]
     fn data_get_returns_numeric_floor_not_constant_success() {
