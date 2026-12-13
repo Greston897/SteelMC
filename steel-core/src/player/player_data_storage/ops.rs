@@ -51,7 +51,7 @@ impl OperatorEntryFile {
         }
     }
 
-    fn into_uuid(self) -> io::Result<Uuid> {
+    fn parse_uuid(&self) -> io::Result<Uuid> {
         Uuid::parse_str(&self.uuid).map_err(|error| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -59,6 +59,32 @@ impl OperatorEntryFile {
             )
         })
     }
+
+    /// Rebuilds the entry for `uuid`, keeping the vanilla flags an administrator
+    /// or a vanilla tool may have set on the existing entry.
+    fn merged_with(&self, uuid: Uuid, name: Option<&String>) -> Self {
+        Self {
+            uuid: uuid.to_string(),
+            name: name.cloned().unwrap_or_else(|| self.name.clone()),
+            level: self.level,
+            bypasses_player_limit: self.bypasses_player_limit,
+        }
+    }
+}
+
+/// Parses vanilla `ops.json` into its entries, keeping `level` and
+/// `bypassesPlayerLimit` for the next write.
+///
+/// # Errors
+///
+/// Returns [`io::ErrorKind::InvalidData`] for malformed JSON or an unknown field.
+pub(super) fn parse_operator_entries(bytes: &[u8]) -> io::Result<Vec<OperatorEntryFile>> {
+    serde_json::from_slice(bytes).map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid ops.json: {error}"),
+        )
+    })
 }
 
 /// Parses vanilla `ops.json`, returning the operators in file order.
@@ -66,17 +92,12 @@ impl OperatorEntryFile {
 /// # Errors
 ///
 /// Returns [`io::ErrorKind::InvalidData`] for malformed JSON, an unknown field,
-/// or an unparsable UUID.
+/// an unparsable UUID, or a duplicate UUID.
 pub(super) fn parse_operator_list(bytes: &[u8]) -> io::Result<Vec<Uuid>> {
-    let entries: Vec<OperatorEntryFile> = serde_json::from_slice(bytes).map_err(|error| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("invalid ops.json: {error}"),
-        )
-    })?;
+    let entries = parse_operator_entries(bytes)?;
     let mut operators = Vec::with_capacity(entries.len());
     for entry in entries {
-        let uuid = entry.into_uuid()?;
+        let uuid = entry.parse_uuid()?;
         if operators.contains(&uuid) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -97,14 +118,37 @@ pub(super) fn encode_operator_list(
     uuids: &[Uuid],
     names: &BTreeMap<Uuid, String>,
 ) -> io::Result<Vec<u8>> {
+    encode_operator_entries(uuids, names, &[])
+}
+
+/// Serializes `uuids` while preserving the vanilla flags of `existing` entries.
+///
+/// # Errors
+///
+/// Returns an error when an entry cannot be encoded as JSON.
+pub(super) fn encode_operator_entries(
+    uuids: &[Uuid],
+    names: &BTreeMap<Uuid, String>,
+    existing: &[OperatorEntryFile],
+) -> io::Result<Vec<u8>> {
+    let mut preserved: Vec<(Uuid, &OperatorEntryFile)> = Vec::with_capacity(existing.len());
+    for entry in existing {
+        preserved.push((entry.parse_uuid()?, entry));
+    }
     let entries: Vec<OperatorEntryFile> = uuids
         .iter()
         .map(|&uuid| {
-            let name = names
-                .get(&uuid)
-                .cloned()
-                .unwrap_or_else(|| uuid.to_string());
-            OperatorEntryFile::new(uuid, &name)
+            let name = names.get(&uuid);
+            match preserved
+                .iter()
+                .find(|(preserved_uuid, _)| *preserved_uuid == uuid)
+            {
+                Some((_, entry)) => entry.merged_with(uuid, name),
+                None => OperatorEntryFile::new(
+                    uuid,
+                    &name.cloned().unwrap_or_else(|| uuid.to_string()),
+                ),
+            }
         })
         .collect();
     let mut output = String::new();

@@ -1,10 +1,12 @@
+use std::collections::BTreeMap;
+
 use rustc_hash::FxHashMap;
 use steel_utils::locks::SyncMutex;
 use tokio::io;
 use uuid::Uuid;
 
 use super::GlobalPlayerData;
-use super::ops::operators_from_file;
+use super::ops::{encode_operator_entries, operators_from_file, parse_operator_entries};
 use super::permissions_file::parse_permissions_file;
 use crate::permission::{PermissionGroupsConfig, PermissionSubjectIndex};
 use crate::player::player_data::PersistentPlayerData;
@@ -72,6 +74,21 @@ impl MemoryPlayerDataStorage {
 
     pub(crate) fn save_ops_file(&self, bytes: &[u8]) {
         self.state.lock().ops_file = Some(bytes.to_vec());
+    }
+
+    pub(crate) fn save_operator_list(
+        &self,
+        uuids: &[Uuid],
+        names: &BTreeMap<Uuid, String>,
+    ) -> io::Result<()> {
+        let mut state = self.state.lock();
+        let existing = match &state.ops_file {
+            Some(bytes) => parse_operator_entries(bytes)?,
+            None => Vec::new(),
+        };
+        let bytes = encode_operator_entries(uuids, names, &existing)?;
+        state.ops_file = Some(bytes);
+        Ok(())
     }
 
     pub(crate) fn load_ops_file(&self) -> io::Result<Option<Vec<Uuid>>> {

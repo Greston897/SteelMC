@@ -7,7 +7,9 @@ use crate::player::player_data_storage::file_storage::FilePlayerDataStorage;
 use crate::player::player_data_storage::known_players::{
     KnownPlayersFile, decode_known_players_file, encode_known_players_file,
 };
-use crate::player::player_data_storage::ops::encode_operator_list;
+use crate::player::player_data_storage::ops::{
+    encode_operator_list, parse_operator_entries,
+};
 use crate::player::player_data_storage::stats::PlayerStatsFile;
 use crate::player::player_data_storage::*;
 use std::collections::BTreeMap;
@@ -718,6 +720,68 @@ async fn ops_file_distinguishes_missing_from_empty() {
     assert!(
         !persisted.contains("\"groups\""),
         "ops.json must stay vanilla-only"
+    );
+
+    fs::remove_dir_all(root)
+        .await
+        .expect("temporary storage should be removable");
+}
+
+#[tokio::test]
+async fn saving_the_operator_list_keeps_vanilla_levels_and_the_bypass_flag() {
+    let root = temp_storage_root("ops-preserve-flags");
+    let storage = FilePlayerDataStorage::new(root.clone())
+        .await
+        .expect("test storage should initialize");
+    let admin_uuid = Uuid::from_u128(21);
+    let builder_uuid = Uuid::from_u128(22);
+    let newcomer_uuid = Uuid::from_u128(23);
+    // An administrator (or a vanilla tool) raised the level and granted the
+    // bypass; a rewrite must not silently normalize those back to the defaults.
+    let hand_edited = format!(
+        r#"[{{"uuid":"{admin_uuid}","name":"Admin","level":3,"bypassesPlayerLimit":true}}]"#
+    );
+    fs::write(storage.ops_file(), hand_edited)
+        .await
+        .expect("hand-edited ops.json should be written");
+
+    let names = BTreeMap::from([
+        (admin_uuid, "Admin".to_owned()),
+        (builder_uuid, "Builder".to_owned()),
+        (newcomer_uuid, "Newcomer".to_owned()),
+    ]);
+    storage
+        .save_operator_list(&[admin_uuid, newcomer_uuid], &names)
+        .await
+        .expect("ops.json should be rewritten");
+
+    let entries = parse_operator_entries(
+        &fs::read(storage.ops_file())
+            .await
+            .expect("rewritten ops.json should be readable"),
+    )
+    .expect("rewritten ops.json should stay vanilla-valid");
+    let admin = entries
+        .iter()
+        .find(|entry| entry.uuid == admin_uuid.to_string())
+        .expect("a retained operator must stay listed");
+    assert_eq!(admin.level, 3, "an edited level must survive a rewrite");
+    assert!(
+        admin.bypasses_player_limit,
+        "an edited bypass flag must survive a rewrite"
+    );
+    let newcomer = entries
+        .iter()
+        .find(|entry| entry.uuid == newcomer_uuid.to_string())
+        .expect("a newly listed operator must be written");
+    assert_eq!(newcomer.level, 4, "a new entry uses the vanilla default");
+    assert!(
+        !newcomer.bypasses_player_limit,
+        "a new entry does not bypass the player limit"
+    );
+    assert!(
+        entries.iter().all(|entry| entry.uuid != builder_uuid.to_string()),
+        "an operator removed from the list must not be written"
     );
 
     fs::remove_dir_all(root)

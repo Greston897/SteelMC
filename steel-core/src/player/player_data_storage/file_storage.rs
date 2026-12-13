@@ -1,7 +1,7 @@
 use super::known_players::{
     KnownPlayersFile, decode_known_players_file, encode_known_players_file,
 };
-use super::ops::operators_from_file;
+use super::ops::{encode_operator_entries, operators_from_file, parse_operator_entries};
 use super::permissions_file::parse_permissions_file;
 use super::stats::{PlayerStatsFile, serialize_player_stats_file};
 use super::{
@@ -15,6 +15,7 @@ use crate::player::advancement::progress::AdvancementProgress;
 use crate::player::player_data::{PersistentPlayerData, PersistentStat};
 use crate::player::{KnownPlayers, Player};
 use rustc_hash::FxHashMap;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use steel_utils::Identifier;
@@ -287,10 +288,27 @@ impl FilePlayerDataStorage {
         operators_from_file(Some(fs::read(path).await?))
     }
 
-    pub(crate) async fn save_ops_file(&self, bytes: &[u8]) -> io::Result<()> {
+    /// Rewrites `ops.json` for `uuids`, keeping the vanilla `level` and
+    /// `bypassesPlayerLimit` of entries that stay on the list.
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage error when the file cannot be read or written, or an
+    /// [`io::ErrorKind::InvalidData`] error when the current file is rejected.
+    pub(crate) async fn save_operator_list(
+        &self,
+        uuids: &[Uuid],
+        names: &BTreeMap<Uuid, String>,
+    ) -> io::Result<()> {
         let path = self.ops_file();
         let _guard = self.file_lock(&path).await;
-        Self::write_atomic_path_locked(&path, bytes).await
+        let existing = if Self::recover_missing_atomic_path_locked(&path).await? {
+            parse_operator_entries(&fs::read(&path).await?)?
+        } else {
+            Vec::new()
+        };
+        let bytes = encode_operator_entries(uuids, names, &existing)?;
+        Self::write_atomic_path_locked(&path, &bytes).await
     }
 
     /// Reads `permissions.json`, returning `None` when the file does not exist.

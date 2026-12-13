@@ -34,10 +34,10 @@ use crate::player::KnownPlayers;
 use crate::player::Player;
 use crate::player::player_data_storage::file_storage::FilePlayerDataStorage;
 use crate::player::player_data_storage::memory_storage::MemoryPlayerDataStorage;
-use ops::encode_operator_list;
-pub(crate) use permissions_file::encode_permissions_file;
 use steel_registry::item_stack::ItemStack;
 use steel_utils::{BlockPos, Identifier};
+
+pub(crate) use permissions_file::encode_permissions_file;
 
 const PLAYER_MAGIC: [u8; 4] = *b"STLP";
 const GLOBAL_MAGIC: [u8; 4] = *b"STLG";
@@ -405,17 +405,21 @@ impl PlayerDataStorage {
     }
 
     /// Persists vanilla `ops.json`.
+    ///
+    /// Entries that stay on the list keep their `level` and
+    /// `bypassesPlayerLimit`, so a value an administrator set in the file
+    /// survives a rewrite; only the `op` group decides membership.
     pub async fn save_operator_list(
         &self,
         operators: &[Uuid],
         names: &BTreeMap<Uuid, String>,
     ) -> io::Result<()> {
-        let bytes = encode_operator_list(operators, names)?;
         match &self.backend {
-            PlayerDataStorageBackend::File(storage) => storage.save_ops_file(&bytes).await,
+            PlayerDataStorageBackend::File(storage) => {
+                storage.save_operator_list(operators, names).await
+            }
             PlayerDataStorageBackend::Memory(storage) => {
-                storage.save_ops_file(&bytes);
-                Ok(())
+                storage.save_operator_list(operators, names)
             }
         }
     }
