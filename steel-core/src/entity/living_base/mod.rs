@@ -15,7 +15,6 @@ use std::{
 
 use glam::DVec3;
 use rustc_hash::FxHashMap;
-use simdnbt::FromNbtTag as _;
 use simdnbt::borrow::NbtCompound as BorrowedNbtCompoundView;
 use simdnbt::owned::{NbtCompound, NbtTag};
 use steel_protocol::packets::game::{CRemoveMobEffect, CUpdateMobEffect, MobEffectPacketFlags};

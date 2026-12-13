@@ -30,6 +30,7 @@ use crate::behavior::{
     BlockHitResult, BlockPlaceContext, InteractionResult, InventoryAccess, PlacementSource,
 };
 use crate::block_entity::{BlockEntityTicker, entities::ChestBlockEntity};
+use crate::entity::ai::path::PathComputationType;
 use crate::player::Player;
 use crate::world::{ScheduledTickAccess, World};
 
@@ -254,6 +255,24 @@ impl BlockBehavior for CopperChestBlock {
         chest_trigger_event(world, pos, event, open_count)
     }
 
+    fn affect_neighbors_after_removal(
+        &self,
+        state: BlockStateId,
+        world: &Arc<World>,
+        pos: BlockPos,
+        _moved_by_piston: bool,
+    ) {
+        world.update_neighbor_for_output_signal(pos, state.get_block());
+    }
+
+    fn is_pathfindable(
+        &self,
+        _state: BlockStateId,
+        _computation_type: PathComputationType,
+    ) -> bool {
+        false
+    }
+
     fn has_analog_output_signal(&self, _state: BlockStateId) -> bool {
         true
     }
@@ -310,7 +329,7 @@ impl BlockBehavior for WeatheringCopperChestBlock {
             .get_block_entity(pos)
             .as_ref()
             .and_then(|entity| entity.downcast_ref::<ChestBlockEntity>())
-            .is_some_and(|chest| chest.openers_counter().openers() > 0);
+            .is_some_and(|chest| chest.openers_counter().has_open_viewers(world, pos));
         if !chest_has_openers {
             self.weathering.change_over_time(state, world, pos);
         }
@@ -389,6 +408,24 @@ impl BlockBehavior for WeatheringCopperChestBlock {
         chest_trigger_event(world, pos, event, open_count)
     }
 
+    fn affect_neighbors_after_removal(
+        &self,
+        state: BlockStateId,
+        world: &Arc<World>,
+        pos: BlockPos,
+        _moved_by_piston: bool,
+    ) {
+        world.update_neighbor_for_output_signal(pos, state.get_block());
+    }
+
+    fn is_pathfindable(
+        &self,
+        _state: BlockStateId,
+        _computation_type: PathComputationType,
+    ) -> bool {
+        false
+    }
+
     fn has_analog_output_signal(&self, _state: BlockStateId) -> bool {
         true
     }
@@ -402,6 +439,53 @@ impl BlockBehavior for WeatheringCopperChestBlock {
     ) -> i32 {
         container_signal(world, pos)
     }
+}
+
+/// Vanilla `CopperChestBlock.getFromCopperBlock` for copper-golem assembly.
+pub(crate) fn state_from_copper_block(
+    copper_block: BlockRef,
+    facing: Direction,
+    world: &World,
+    pos: BlockPos,
+) -> BlockStateId {
+    use steel_registry::vanilla_blocks as blocks;
+
+    let chest = if copper_block == &blocks::EXPOSED_COPPER {
+        &blocks::EXPOSED_COPPER_CHEST
+    } else if copper_block == &blocks::WEATHERED_COPPER {
+        &blocks::WEATHERED_COPPER_CHEST
+    } else if copper_block == &blocks::OXIDIZED_COPPER {
+        &blocks::OXIDIZED_COPPER_CHEST
+    } else if copper_block == &blocks::WAXED_COPPER_BLOCK {
+        &blocks::WAXED_COPPER_CHEST
+    } else if copper_block == &blocks::WAXED_EXPOSED_COPPER {
+        &blocks::WAXED_EXPOSED_COPPER_CHEST
+    } else if copper_block == &blocks::WAXED_WEATHERED_COPPER {
+        &blocks::WAXED_WEATHERED_COPPER_CHEST
+    } else if copper_block == &blocks::WAXED_OXIDIZED_COPPER {
+        &blocks::WAXED_OXIDIZED_COPPER_CHEST
+    } else {
+        &blocks::COPPER_CHEST
+    };
+    state_for_golem_chest(chest, facing, world, pos)
+}
+
+/// Builds the golem chest after the caller saved its variant before clearing
+/// the construction pattern.
+pub(crate) fn state_for_golem_chest(
+    chest: BlockRef,
+    facing: Direction,
+    world: &World,
+    pos: BlockPos,
+) -> BlockStateId {
+    let state = chest
+        .default_state()
+        .set_value(&BlockStateProperties::HORIZONTAL_FACING, facing)
+        .set_value(
+            &BlockStateProperties::CHEST_TYPE,
+            chest_type_at(world, pos, facing),
+        );
+    least_oxidized_chest_state(state, world, pos)
 }
 
 /// Vanilla `CopperChestBlock.getLeastOxidizedChestOfConnectedBlocks` block choice.
@@ -418,15 +502,15 @@ fn unified_copper_chest_block(placed: BlockRef, connected: BlockRef) -> BlockRef
     else {
         return placed;
     };
-    let placed_candidate = if placed_waxed != connected_waxed {
-        placed_base
-    } else {
+    let placed_candidate = if placed_waxed == connected_waxed {
         placed
-    };
-    let connected_candidate = if placed_waxed != connected_waxed {
-        connected_base
     } else {
+        placed_base
+    };
+    let connected_candidate = if placed_waxed == connected_waxed {
         connected
+    } else {
+        connected_base
     };
     if placed_age <= connected_age {
         placed_candidate
@@ -493,9 +577,7 @@ mod tests {
 
     use super::*;
     use crate::behavior::BLOCK_BEHAVIORS;
-    use crate::block_entity::BlockEntity as _;
     use crate::bootstrap::init_globals;
-    use crate::inventory::container::Container as _;
     use crate::inventory::lock::ContainerRef;
     use crate::test_support::{fresh_test_world, insert_ready_full_chunk};
     use steel_registry::item_stack::ItemStack;
@@ -535,6 +617,9 @@ mod tests {
             let behavior = BLOCK_BEHAVIORS.get_behavior(block);
             assert!(behavior.trigger_event(state, world, pos, 1, 1));
             assert!(!behavior.trigger_event(state, world, pos, 2, 1));
+            assert!(!behavior.is_pathfindable(state, PathComputationType::Land));
+            assert!(!behavior.is_pathfindable(state, PathComputationType::Air));
+            assert!(!behavior.is_pathfindable(state, PathComputationType::Water));
             assert!(behavior.has_analog_output_signal(state));
             assert_eq!(
                 behavior.get_analog_output_signal(state, world, pos, Direction::North),
@@ -671,6 +756,34 @@ mod tests {
             assert_eq!(unified_copper_chest_block(placed, connected), expected);
             assert_eq!(unified_copper_chest_block(connected, placed), expected);
         }
+    }
+
+    #[test]
+    fn copper_golem_conversion_pairs_and_normalizes_with_an_adjacent_chest() {
+        init_globals();
+        let fixture = fresh_test_world("copper_golem_chest_normalization");
+        let world = &fixture.world;
+        insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+        let pos = BlockPos::new(4, 64, 4);
+        world.set_block(
+            pos.east(),
+            vanilla_blocks::WAXED_OXIDIZED_COPPER_CHEST
+                .default_state()
+                .set_value(&BlockStateProperties::HORIZONTAL_FACING, Direction::North),
+            UpdateFlags::UPDATE_ALL,
+        );
+
+        let state = state_from_copper_block(
+            &vanilla_blocks::WEATHERED_COPPER,
+            Direction::North,
+            world,
+            pos,
+        );
+        assert_eq!(state.get_block(), &vanilla_blocks::WEATHERED_COPPER_CHEST);
+        assert_eq!(
+            state.get_value(&BlockStateProperties::CHEST_TYPE),
+            ChestType::Left,
+        );
     }
 
     #[test]

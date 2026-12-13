@@ -18,6 +18,7 @@ pub mod vegetation;
 
 pub use building::*;
 pub use colored::*;
+pub(crate) use container::state_for_golem_chest;
 pub use container::*;
 pub use decoration::*;
 pub use falling::*;

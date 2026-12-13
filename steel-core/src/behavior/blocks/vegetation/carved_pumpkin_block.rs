@@ -190,13 +190,13 @@ impl BlockBehavior for CarvedPumpkinBlock {
             );
         }
         if let Some((base_pos, chest, _)) = copper {
-            world.set_block(
+            let chest = crate::behavior::blocks::state_for_golem_chest(
+                chest,
+                state.get_value(HORIZONTAL_FACING),
+                world,
                 base_pos,
-                chest
-                    .default_state()
-                    .set_value(HORIZONTAL_FACING, state.get_value(HORIZONTAL_FACING)),
-                UpdateFlags::UPDATE_CLIENTS,
             );
+            world.set_block(base_pos, chest, UpdateFlags::UPDATE_CLIENTS);
         }
         // All pattern blocks must be gone before any neighbour sees the change.
         for block_pos in blocks {

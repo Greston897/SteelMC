@@ -13,9 +13,9 @@ use steel_registry::blocks::BlockRef;
 use steel_registry::blocks::block_state_ext::BlockStateExt as _;
 use steel_registry::blocks::properties::{BlockStateProperties, ChestType};
 use steel_registry::sound_event::SoundEventRef;
-use steel_registry::vanilla_block_entity_types;
+use steel_registry::{vanilla_block_entity_types, vanilla_custom_stats};
 use steel_utils::types::UpdateFlags;
-use steel_utils::{BlockPos, BlockStateId, Direction, Downcast as _};
+use steel_utils::{BlockPos, BlockStateId, Direction, Downcast as _, translations};
 use text_components::TextComponent;
 
 use crate::behavior::block::{
@@ -24,7 +24,8 @@ use crate::behavior::block::{
 use crate::behavior::context::{BlockHitResult, BlockPlaceContext, InteractionResult};
 use crate::behavior::{InventoryAccess, PlacementSource};
 use crate::block_entity::{BLOCK_ENTITIES, BlockEntityTicker, entities::ChestBlockEntity};
-use crate::inventory::container::calculate_redstone_signal_from_containers;
+use crate::entity::ai::path::PathComputationType;
+use crate::inventory::container::{Container, calculate_redstone_signal_from_containers};
 use crate::inventory::lock::ContainerLockGuard;
 use crate::inventory::menu::kinds::{chest, double_chest};
 use crate::player::Player;
@@ -111,9 +112,13 @@ impl ChestBlock {
         // `chest_containers_at` has already put RIGHT before LEFT, even when
         // the player interacted with the LEFT half.
         let second_half = containers.get(1).cloned();
+        let title = if second_half.is_some() {
+            translations::CONTAINER_CHEST_DOUBLE.msg()
+        } else {
+            translations::CONTAINER_CHEST.msg()
+        };
         player.open_menu(
-            // Vanilla titles this menu with `container.chest`.
-            TextComponent::plain("Chest"),
+            TextComponent::translated(title),
             move |context| match &second_half {
                 Some(second) => double_chest(
                     inventory,
@@ -124,6 +129,9 @@ impl ChestBlock {
                 None => chest(inventory, context.container_id, container_ref, 3),
             },
         );
+
+        player.award_custom_stat(&vanilla_custom_stats::OPEN_CHEST);
+        super::anger_nearby_piglins(world, pos, player);
 
         InteractionResult::Success
     }
@@ -204,6 +212,24 @@ impl BlockBehavior for ChestBlock {
         open_count: i32,
     ) -> bool {
         chest_trigger_event(world, pos, event, open_count)
+    }
+
+    fn affect_neighbors_after_removal(
+        &self,
+        state: BlockStateId,
+        world: &Arc<World>,
+        pos: BlockPos,
+        _moved_by_piston: bool,
+    ) {
+        world.update_neighbor_for_output_signal(pos, state.get_block());
+    }
+
+    fn is_pathfindable(
+        &self,
+        _state: BlockStateId,
+        _computation_type: PathComputationType,
+    ) -> bool {
+        false
     }
 
     fn has_analog_output_signal(&self, _state: BlockStateId) -> bool {
@@ -390,6 +416,24 @@ impl BlockBehavior for TrappedChestBlock {
         chest_trigger_event(world, pos, event, open_count)
     }
 
+    fn affect_neighbors_after_removal(
+        &self,
+        state: BlockStateId,
+        world: &Arc<World>,
+        pos: BlockPos,
+        _moved_by_piston: bool,
+    ) {
+        world.update_neighbor_for_output_signal(pos, state.get_block());
+    }
+
+    fn is_pathfindable(
+        &self,
+        _state: BlockStateId,
+        _computation_type: PathComputationType,
+    ) -> bool {
+        false
+    }
+
     fn has_analog_output_signal(&self, _state: BlockStateId) -> bool {
         true
     }
@@ -461,7 +505,7 @@ pub(super) fn container_signal(world: &World, pos: BlockPos) -> i32 {
         return 0;
     };
     let guard = ContainerLockGuard::lock_all(&containers);
-    let locked: Vec<&dyn crate::inventory::container::Container> = containers
+    let locked: Vec<&dyn Container> = containers
         .iter()
         .filter_map(|container| guard.get(container.container_id()))
         .collect();

@@ -29,6 +29,7 @@ use steel_utils::{
 };
 
 use crate::behavior::blocks::{container_target_at, spawn_dropped_item, try_insert_into_container};
+use crate::behavior::items::FilledMapItem;
 use crate::block_entity::randomizable_container::RandomizableContainer;
 use crate::block_entity::{BlockEntity, BlockEntityBase, ImplicitComponentGetter};
 use crate::entity::Entity as _;
@@ -192,11 +193,13 @@ impl CrafterBlockEntity {
         *self.triggered.lock() = i32::from(triggered);
     }
 
+    /// Ticks remaining in Vanilla's six-tick crafting animation.
     #[must_use]
     pub fn crafting_ticks_remaining(&self) -> i32 {
         *self.crafting_ticks_remaining.lock()
     }
 
+    /// Sets the remaining crafting-animation ticks published to the menu.
     pub fn set_crafting_ticks_remaining(&self, ticks: i32) {
         *self.crafting_ticks_remaining.lock() = ticks;
     }
@@ -340,6 +343,7 @@ impl CrafterBlockEntity {
             .collect()
     }
 
+    #[cfg(test)]
     fn crafting_input(&self) -> CraftingInput {
         CraftingInput::positioned(3, 3, self.crafting_stacks()).input
     }
@@ -372,7 +376,7 @@ impl CrafterBlockEntity {
         self.set_block_state_flag(world, CRAFTING, true, UpdateFlags::UPDATE_CLIENTS);
         // Vanilla `ItemStack.onCraftedBySystem`: MapItem consumes its transient
         // post-processing marker here so crafters emit a freshly zoomed map.
-        crate::behavior::items::FilledMapItem::apply_post_processing(&mut result, world);
+        FilledMapItem::apply_post_processing(&mut result, world);
         self.dispense_item(world, result, recipe_key);
         for remainder in remainders {
             if !remainder.is_empty() {
@@ -505,6 +509,7 @@ impl CrafterBlockEntity {
     }
 
     /// Whether the enabled slots currently form a valid recipe.
+    #[cfg(test)]
     fn has_matching_recipe(&self) -> bool {
         let input = self.crafting_input();
         REGISTRY

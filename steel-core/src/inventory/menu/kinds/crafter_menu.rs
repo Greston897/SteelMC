@@ -17,7 +17,7 @@
 //! slots for `crafter_3x3`, so it is added as a display slot that can never be
 //! used.
 
-use std::sync::Arc;
+use std::{array, sync::Arc};
 
 use crate::block_entity::SharedBlockEntity;
 use crate::block_entity::entities::{CRAFTER_SLOTS, CrafterBlockEntity};
@@ -66,7 +66,7 @@ pub fn crafter(
     // Vanilla `CrafterBlockEntity` exposes nine slot-state entries followed by
     // the persistent `triggered` latch, not Steel's former packed bitmask.
     let slot_states: [DataSlot; CRAFTER_SLOTS] =
-        std::array::from_fn(|slot| builder.data_slot(i16::from(initial_mask & (1 << slot) != 0)));
+        array::from_fn(|slot| builder.data_slot(i16::from(initial_mask & (1 << slot) != 0)));
     let initial_triggered = crafter
         .downcast_ref::<CrafterBlockEntity>()
         .map_or(0, CrafterBlockEntity::triggered);

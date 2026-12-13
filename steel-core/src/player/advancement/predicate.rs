@@ -17,7 +17,7 @@ use glam::DVec3;
 use serde_json::Value;
 use steel_registry::{
     MobEffectInstance, REGISTRY, RegistryExt, TaggedRegistryExt, data_components::PotionContents,
-    item_predicate::ItemPredicate, item_stack::ItemStack,
+    item_predicate::ItemPredicate, item_stack::ItemStack, potion::PotionRef,
 };
 use steel_utils::{BlockPos, BlockStateId, Identifier, nbt::json_to_nbt};
 
@@ -466,11 +466,10 @@ fn matches_potions_predicate(expected: &Value, contents: &PotionContents) -> boo
         .is_none_or(|effects| matches_effect_collection(effects, &contents.all_effects()))
 }
 
-fn matches_potion_holders(expected: &Value, actual: steel_registry::potion::PotionRef) -> bool {
+fn matches_potion_holders(expected: &Value, actual: PotionRef) -> bool {
     let matches_key = |key: &str| {
         key.parse::<Identifier>()
-            .ok()
-            .is_some_and(|id| actual.key == id && REGISTRY.potions.by_key(&id).is_some())
+            .is_ok_and(|id| actual.key == id && REGISTRY.potions.by_key(&id).is_some())
     };
     match expected {
         Value::String(holder) => {
@@ -490,7 +489,7 @@ fn matches_potion_holders(expected: &Value, actual: steel_registry::potion::Poti
                 })
                 && holders
                     .iter()
-                    .any(|holder| holder.as_str().is_some_and(|key| matches_key(key)))
+                    .any(|holder| holder.as_str().is_some_and(&matches_key))
         }
         _ => false,
     }
@@ -553,7 +552,7 @@ fn matches_effect_predicate(expected: &Value, effect: &MobEffectInstance) -> boo
         return false;
     };
     entries.iter().any(|(key, predicate)| {
-        key.parse::<Identifier>().ok().is_some_and(|id| {
+        key.parse::<Identifier>().is_ok_and(|id| {
             effect.effect().key == id
                 && REGISTRY.mob_effects.by_key(&id).is_some()
                 && matches_effect_instance(predicate, effect)

@@ -22,6 +22,7 @@ use steel_registry::{REGISTRY, vanilla_items, vanilla_menu_types};
 use crate::block_entity::entities::BrewingStandBlockEntity;
 use crate::inventory::menu::kinds::BasicKind;
 use crate::inventory::prelude::*;
+use crate::inventory::slots::BrewingPotionSlot;
 use crate::player::player_inventory::{PlayerInventory, Prediction};
 use steel_utils::Downcast as _;
 
@@ -82,10 +83,7 @@ pub fn brewing_stand(
         container.clone(),
         [0, 1, 2],
         SectionKind::custom(|container, index| {
-            Box::new(crate::inventory::slots::BrewingPotionSlot::new(
-                container.clone(),
-                index,
-            ))
+            Box::new(BrewingPotionSlot::new(container.clone(), index))
         }),
     );
     let ingredient = builder.section_at(
@@ -229,8 +227,7 @@ impl MenuKind for BrewingStandMenuKind {
             )
         };
 
-        let moved;
-        if !from_stand && clicked.get(BREWING_FUEL).is_some() {
+        let moved = if !from_stand && clicked.get(BREWING_FUEL).is_some() {
             // Vanilla's fuel branch deliberately returns EMPTY after a
             // successful fuel transfer. `AbstractContainerMenu.doClick` treats
             // EMPTY as "stop repeating quickMoveStack", which prevents the
@@ -252,45 +249,45 @@ impl MenuKind for BrewingStandMenuKind {
             if !REGISTRY.recipes.is_brewing_reagent(&clicked) {
                 return Some(ItemStack::empty());
             }
-            moved = move_to(
+            move_to(
                 guard,
                 &mut remaining,
                 self.ingredient,
                 FillDirection::Forward,
-            );
+            )
         } else if from_stand {
-            moved = move_to(
+            move_to(
                 guard,
                 &mut remaining,
                 self.player.all(),
                 FillDirection::Backward,
-            );
+            )
         } else if REGISTRY.recipes.is_brewing_reagent(&clicked) {
-            moved = move_to(
+            move_to(
                 guard,
                 &mut remaining,
                 self.ingredient,
                 FillDirection::Forward,
-            );
+            )
         } else if PotionIngredient::is_potion_input(&clicked) {
-            moved = move_to(guard, &mut remaining, self.bottles, FillDirection::Forward);
+            move_to(guard, &mut remaining, self.bottles, FillDirection::Forward)
         } else if self.player.main().contains(slot_index) {
-            moved = move_to(
+            move_to(
                 guard,
                 &mut remaining,
                 self.player.hotbar(),
                 FillDirection::Forward,
-            );
+            )
         } else if self.player.hotbar().contains(slot_index) {
-            moved = move_to(
+            move_to(
                 guard,
                 &mut remaining,
                 self.player.main(),
                 FillDirection::Forward,
-            );
+            )
         } else {
-            moved = false;
-        }
+            false
+        };
 
         if !moved {
             return Some(ItemStack::empty());
@@ -330,6 +327,8 @@ pub fn lectern(container_id: u8, container: impl Into<ContainerRef>) -> Menu {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
 
     #[test]
@@ -367,8 +366,6 @@ mod tests {
     }
 
     fn brewing_fixture(name: &str) -> (crate::test_support::TestWorld, Arc<Player>, Menu) {
-        use std::sync::Arc;
-
         use crate::bootstrap::init_globals;
         use crate::test_support::{TestPlayerBuilder, fresh_test_world};
 

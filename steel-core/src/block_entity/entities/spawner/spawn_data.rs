@@ -32,7 +32,8 @@ impl LightRange {
         // lists and NBT arrays are not alternative spellings of this codec.
         let (min, max) = if let Some(value) = tag.codec_i32() {
             (value, value)
-        } else if let Some(compound) = tag.compound() {
+        } else {
+            let compound = tag.compound()?;
             let optional_bound = |key: &str, default: i32| {
                 compound
                     .get(key)
@@ -42,8 +43,6 @@ impl LightRange {
                 optional_bound("min_inclusive", Self::DEFAULT.min)?,
                 optional_bound("max_inclusive", Self::DEFAULT.max)?,
             )
-        } else {
-            return None;
         };
         (min >= Self::DEFAULT.min && max <= Self::DEFAULT.max && min <= max)
             .then_some(Self { min, max })

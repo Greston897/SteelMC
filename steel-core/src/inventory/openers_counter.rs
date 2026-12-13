@@ -169,22 +169,19 @@ impl ContainerOpenersCounter {
         remaining
     }
 
-    /// Recomputes the count from scratch, matching `recheckOpeners`.
-    ///
-    /// Counts nearby non-spectator players whose active menu references this
-    /// exact backing inventory. Temporarily dispatched menus defer the scan.
-    pub fn recheck_openers(
-        &self,
-        world: &Arc<World>,
-        pos: BlockPos,
-        state: BlockStateId,
-        block: BlockRef,
-    ) {
+    /// Vanilla `ContainerOpenersCounter.getEntitiesWithContainerOpen` emptiness query.
+    #[must_use]
+    pub fn has_open_viewers(&self, world: &World, pos: BlockPos) -> bool {
+        self.scan_viewers(world, pos)
+            .is_some_and(|(count, _, _)| count > 0)
+    }
+
+    fn scan_viewers(&self, world: &World, pos: BlockPos) -> Option<(i32, f64, bool)> {
         let Some(container) = world
             .get_block_entity(pos)
             .and_then(ContainerRef::from_block_entity)
         else {
-            return;
+            return None;
         };
         let mut actual = 0;
         let mut max_range: f64 = 0.0;
@@ -212,6 +209,23 @@ impl ContainerOpenersCounter {
             }
             true
         });
+        Some((actual, max_range, unavailable))
+    }
+
+    /// Recomputes the count from scratch, matching `recheckOpeners`.
+    ///
+    /// Counts nearby non-spectator players whose active menu references this
+    /// exact backing inventory. Temporarily dispatched menus defer the scan.
+    pub fn recheck_openers(
+        &self,
+        world: &Arc<World>,
+        pos: BlockPos,
+        state: BlockStateId,
+        block: BlockRef,
+    ) {
+        let Some((actual, max_range, unavailable)) = self.scan_viewers(world, pos) else {
+            return;
+        };
         if unavailable {
             world.schedule_block_tick_default(pos, block, 5);
             return;

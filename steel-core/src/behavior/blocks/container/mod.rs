@@ -32,6 +32,7 @@ pub use beehive_block::*;
 pub use block_entity_blocks::*;
 pub use chest_block::*;
 pub use chiseled_bookshelf_block::*;
+pub(crate) use copper_chest_block::state_for_golem_chest;
 pub use copper_chest_block::*;
 pub use crafting_table_block::*;
 pub use enchanting_table_block::*;

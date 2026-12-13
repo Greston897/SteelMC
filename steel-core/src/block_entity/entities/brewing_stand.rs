@@ -24,6 +24,7 @@ use steel_registry::items::ItemRef;
 use steel_registry::recipe::{
     BrewingInput, BrewingRecipe, CachedRecipeCheck, PotionIngredient, vanilla_recipe_types,
 };
+use steel_registry::vanilla_items::GLASS_BOTTLE;
 use steel_registry::{REGISTRY, level_events, vanilla_block_entity_types};
 use steel_utils::nbt::NbtValueInput as _;
 use steel_utils::random::{Random, legacy_random::LegacyRandom};
@@ -172,7 +173,7 @@ impl BrewingStandBlockEntity {
     pub fn menu_data(&self) -> [i16; 4] {
         // `ClientboundContainerSetDataPacket` writes a Java short, which keeps
         // the low 16 bits rather than clamping datapack-provided values.
-        fn network_short(value: i32) -> i16 {
+        const fn network_short(value: i32) -> i16 {
             value as i16
         }
         let state = self.state.lock();
@@ -453,10 +454,10 @@ impl BrewingStandBlockEntity {
                 return;
             }
             let mut recipe_check = self.recipe_check.lock();
-            for slot in 0..POTION_SLOTS {
-                let input = BrewingInput::new(container.items[slot].clone(), reagent.clone());
+            for bottle in container.items.iter_mut().take(POTION_SLOTS) {
+                let input = BrewingInput::new(bottle.clone(), reagent.clone());
                 if let Some(recipe) = recipe_check.find_match(&REGISTRY.recipes, &input) {
-                    container.items[slot] = recipe.data().assemble();
+                    *bottle = recipe.data().assemble();
                 }
             }
             drop(recipe_check);
@@ -464,18 +465,16 @@ impl BrewingStandBlockEntity {
             let ingredient = &mut container.items[INGREDIENT_SLOT];
             let remainder = ingredient.item.get_crafting_remainder();
             ingredient.shrink(1);
-            if !remainder.is_empty() {
-                if ingredient.is_empty() {
-                    *ingredient = remainder;
-                    None
-                } else {
-                    Some(remainder)
-                }
-            } else {
+            if remainder.is_empty() {
                 if ingredient.is_empty() {
                     *ingredient = ItemStack::empty();
                 }
                 None
+            } else if ingredient.is_empty() {
+                *ingredient = remainder;
+                None
+            } else {
+                Some(remainder)
             }
         };
         if let Some(remainder) = dropped_remainder {
@@ -557,7 +556,7 @@ impl Container for BrewingStandContainer {
         stack: &ItemStack,
         _direction: Direction,
     ) -> bool {
-        slot != INGREDIENT_SLOT || stack.is(&steel_registry::vanilla_items::GLASS_BOTTLE)
+        slot != INGREDIENT_SLOT || stack.is(&GLASS_BOTTLE)
     }
 }
 

@@ -13,7 +13,7 @@ use simdnbt::ToNbtTag;
 use simdnbt::borrow::{BaseNbtCompound as BorrowedNbtCompound, NbtCompound as NbtCompoundView};
 use simdnbt::owned::{NbtCompound, NbtList, NbtTag};
 use steel_registry::block_entity_type::BlockEntityTypeRef;
-use steel_registry::blocks::{BlockRef, block_state_ext::BlockStateExt as _};
+use steel_registry::blocks::BlockRef;
 use steel_registry::data_components::{
     DataComponentMap, SeededContainerLoot, vanilla_components::CONTAINER_LOOT,
 };
@@ -89,7 +89,7 @@ struct ChestLidController {
 }
 
 impl ChestLidController {
-    fn should_be_open(&mut self, should_be_open: bool) {
+    const fn should_be_open(&mut self, should_be_open: bool) {
         self.should_be_open = should_be_open;
     }
 

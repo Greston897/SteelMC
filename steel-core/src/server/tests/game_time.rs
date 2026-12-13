@@ -213,9 +213,8 @@ fn scheduled_commands_follow_default_domain_game_time_across_freeze_and_steps() 
             ScheduleMode::Replace,
         );
         server.tick_rate_manager.write().set_frozen(true);
-        let mut iteration = 0;
         for _ in 0..20 {
-            iteration = tick(&server, false);
+            let iteration = tick(&server, false);
             server
                 .tick_worlds_game(&workers, iteration, false)
                 .await
@@ -228,7 +227,7 @@ fn scheduled_commands_follow_default_domain_game_time_across_freeze_and_steps() 
 
         assert!(server.tick_rate_manager.write().step_game_if_paused(2));
         for _ in 0..2 {
-            iteration = tick(&server, true);
+            let iteration = tick(&server, true);
             server
                 .tick_worlds_game(&workers, iteration, true)
                 .await

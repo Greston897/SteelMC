@@ -5,8 +5,10 @@
 //! items), and the block entity factory. The `open` sound and state changes are
 //! driven by the block entity where vanilla does that.
 
-use crate::world::game_event::GameEventContext;
+use std::cell::Cell;
 use std::sync::{Arc, Weak};
+
+use crate::world::game_event::GameEventContext;
 
 use glam::DVec3;
 use steel_macros::block_behavior;
@@ -17,7 +19,7 @@ use steel_registry::blocks::block_state_ext::BlockStateExt;
 use steel_registry::blocks::properties::{
     BlockStateProperties, Direction, EnumProperty, FrontAndTop,
 };
-use steel_registry::data_components::PotionContents;
+use steel_registry::data_components::{PotionContents, vanilla_components::COMPOSTABLE};
 use steel_registry::item_stack::ItemStack;
 use steel_registry::items::ItemRef;
 use steel_registry::level_events::PARTICLES_AND_SOUND_PLANT_GROWTH;
@@ -26,7 +28,6 @@ use steel_registry::level_events::SOUND_BLAZE_FIREBALL;
 use steel_registry::level_events::SOUND_DISPENSER_PROJECTILE_LAUNCH;
 use steel_registry::level_events::SOUND_FIREWORK_SHOOT;
 use steel_registry::level_events::SOUND_WIND_CHARGE_SHOOT;
-use steel_registry::vanilla_block_entity_types;
 use steel_registry::vanilla_block_tags::BlockTag;
 use steel_registry::vanilla_game_events::BLOCK_CHANGE;
 use steel_registry::vanilla_game_events::BLOCK_PLACE;
@@ -35,6 +36,7 @@ use steel_registry::vanilla_game_events::FLUID_PICKUP;
 use steel_registry::vanilla_items;
 use steel_registry::vanilla_potions::WATER;
 use steel_registry::{sound_events, vanilla_entities};
+use steel_registry::{vanilla_block_entity_types, vanilla_blocks};
 use steel_utils::axis::Axis::Y;
 use steel_utils::random::Random;
 use steel_utils::types::UpdateFlags;
@@ -42,8 +44,8 @@ use steel_utils::{BlockPos, BlockStateId, Downcast as _};
 use text_components::TextComponent;
 
 use crate::behavior::block::{BlockBehavior, BlockEntityCreation};
-use crate::behavior::blocks::FireBlock;
 use crate::behavior::blocks::TntBlock;
+use crate::behavior::blocks::{ComposterBlock, FireBlock};
 use crate::behavior::context::{BlockHitResult, BlockPlaceContext, InteractionResult};
 use crate::behavior::items::BoneMealItem;
 use crate::behavior::items::FlintAndSteelItem;
@@ -548,13 +550,13 @@ pub(crate) enum ContainerTarget<'a> {
         /// Vanilla creates one temporary `InputContainer` per `addItem` call.
         /// Its `setChanged` consumes the input and disables any further insert
         /// through that same temporary view.
-        changed: std::cell::Cell<bool>,
+        changed: Cell<bool>,
     },
 }
 
 impl ContainerTarget<'_> {
     #[must_use]
-    pub(crate) fn is_crafter(&self) -> bool {
+    pub(crate) const fn is_crafter(&self) -> bool {
         match self {
             Self::Containers { is_crafter, .. } => *is_crafter,
             Self::Composter { .. } => false,
@@ -609,7 +611,7 @@ pub(crate) fn container_target_at(
     pos: BlockPos,
 ) -> Option<ContainerTarget<'_>> {
     let state = world.get_block_state(pos);
-    if state.get_block() == &steel_registry::vanilla_blocks::COMPOSTER {
+    if state.get_block() == &vanilla_blocks::COMPOSTER {
         let level = state.get_value(&BlockStateProperties::LEVEL_COMPOSTER);
         return Some(ContainerTarget::Composter {
             world,
@@ -618,7 +620,7 @@ pub(crate) fn container_target_at(
             // InputContainer and OutputContainer override this to 1;
             // EmptyContainer retains SimpleContainer's default of 64.
             max_stack_size: if level == 7 { 64 } else { 1 },
-            changed: std::cell::Cell::new(false),
+            changed: Cell::new(false),
         });
     }
     if let Some(containers) = super::chest_container::chest_containers_at(world, pos, true) {
@@ -660,6 +662,34 @@ pub(crate) fn container_target_at(
     })
 }
 
+fn try_insert_into_composter(
+    target: &ContainerTarget<'_>,
+    side: Direction,
+    stack: &mut ItemStack,
+) -> bool {
+    let ContainerTarget::Composter {
+        world,
+        pos,
+        accepts_input,
+        changed,
+        ..
+    } = target
+    else {
+        unreachable!()
+    };
+    if !accepts_input || changed.get() || side != Direction::Up || stack.get(COMPOSTABLE).is_none()
+    {
+        return false;
+    }
+    let single = stack.copy_with_count(1);
+    if !ComposterBlock::insert(world, *pos, &single) {
+        return false;
+    }
+    stack.shrink(1);
+    changed.set(true);
+    true
+}
+
 /// Vanilla `HopperBlockEntity.addItem`/`tryMoveInItem` for a system with no
 /// source hopper (`CrafterBlock` and `DropperBlock`). Mutates `stack` to its
 /// overflow and reports whether at least one item moved.
@@ -677,32 +707,7 @@ pub(crate) fn try_insert_into_container(
         ..
     } = target
     else {
-        let ContainerTarget::Composter {
-            world,
-            pos,
-            accepts_input,
-            changed,
-            ..
-        } = target
-        else {
-            unreachable!()
-        };
-        if !accepts_input
-            || changed.get()
-            || side != Direction::Up
-            || stack
-                .get(steel_registry::data_components::vanilla_components::COMPOSTABLE)
-                .is_none()
-        {
-            return false;
-        }
-        let single = stack.copy_with_count(1);
-        if !crate::behavior::blocks::ComposterBlock::insert(world, *pos, &single) {
-            return false;
-        }
-        stack.shrink(1);
-        changed.set(true);
-        return true;
+        return try_insert_into_composter(target, side, stack);
     };
 
     let mut guard = ContainerLockGuard::lock_all(containers);
