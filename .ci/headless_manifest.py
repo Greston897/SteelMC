@@ -480,7 +480,9 @@ def entity_nbt(name: str, tag: str) -> dict[str, Any]:
     elif name == "firework_rocket":
         data.update({"Life": 0, "LifeTime": 60000})
     elif name == "tnt":
-        data.update({"fuse": 30000, "block_state": {"Name": "minecraft:tnt"}})
+        # 26.3 PrimedTnt block_state is Either<Holder<Block>, BlockState>; a
+        # plain registry ID selects the holder arm without a decode warning.
+        data.update({"fuse": 30000, "block_state": "minecraft:tnt"})
     elif name == "area_effect_cloud":
         data.update({"Duration": 60000, "WaitTime": 60000, "Radius": 1.0, "potion_contents": {"potion": "minecraft:water"}})
     elif name == "evoker_fangs":

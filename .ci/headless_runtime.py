@@ -17,6 +17,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import subprocess
@@ -195,6 +196,18 @@ class PackBuilder:
         self.count = 0
         self.write("tick_done", ["data merge storage steel:tick {done:1b}"])
         self.write("boot_probe", ["data merge storage steel:boot {ready:1b}"])
+        self.write("preflight/store", [
+            "setblock 2 64 0 minecraft:stone strict",
+            "data merge storage steel:results {preflight_store:{done:0b,value:0}}",
+            "execute store result storage steel:results preflight_store.value int 1 run setblock 2 64 0 minecraft:granite strict",
+            "data merge storage steel:results {preflight_store:{done:1b}}",
+        ])
+        self.write("preflight/nested", [
+            "setblock 2 64 0 minecraft:stone strict",
+            "data merge storage steel:results {preflight_nested:{done:0b,value:0}}",
+            "execute store success storage steel:results preflight_nested.value int 1 run execute if block 2 64 0 minecraft:stone",
+            "data merge storage steel:results {preflight_nested:{done:1b}}",
+        ])
 
     def write(self, name: str, lines: list[str]) -> str:
         path = self.functions / (name + ".mcfunction")
@@ -303,7 +316,7 @@ def build_pack(manifest: dict[str, Any], root: Path) -> tuple[PackBuilder, dict[
             base = f"steel:results {key}.c{row['ordinal']}"
             pos = f"{row['x']} {row['y']} {row['z']}"
             lines.extend([
-                f"execute store success storage {base}a int 1 run loot insert {pos} loot {row['table']} 4",
+                f"execute store success storage {base}a int 1 run loot insert {pos} loot {row['table']}",
                 f"execute store success storage {base}e int 1 run execute if data block {pos} Items[0]",
             ])
         function, _ = pack.batch("loot", batch_index, key, lines)
@@ -407,7 +420,9 @@ class EngineRun:
         self.client: smoke.Rcon | None = None
         self.transcript: list[dict[str, str]] = []
         self.long_commands: dict[str, str] = {}
+        self.function_store_ok = True
         self.phase = "setup"
+        self.phase_errors: list[dict[str, str]] = []
         self.fatal: str | None = None
 
     def boot(self, phase: str) -> None:
@@ -486,12 +501,18 @@ class EngineRun:
             time.sleep(0.002)
         raise TimeoutError(f"storage barrier {target} {path} not set: {last}")
 
-    def run_function(self, function: str, key: str) -> snbt.Tag:
+    def run_function(self, function: str, key: str, timeout: float = 30) -> snbt.Tag:
         reply = self.command("function " + function)
         try:
-            self.wait_storage("steel:results", key + ".done", timeout=30)
+            self.wait_storage("steel:results", key + ".done", timeout=timeout)
         except TimeoutError as error:
-            raise RuntimeError(f"function {function} did not complete; reply={reply!r}") from error
+            raw_root = self.command("data get storage steel:results")
+            raw_key = self.command(f"data get storage steel:results {key}")
+            raise RuntimeError(
+                f"function {function} did not complete; reply={reply!r}; "
+                f"key_reply={raw_key!r}; root_reply={raw_root[:1600]!r}; "
+                f"last_commands={self.transcript[-8:]!r}"
+            ) from error
         result = self.data("storage steel:results", key)
         if result.kind != "compound":
             raise RuntimeError(f"bad result compound for {function}")
@@ -532,18 +553,37 @@ class EngineRun:
         self.command("scoreboard objectives add steel_ci dummy")
         self.command("scoreboard players set probe steel_ci -1")
 
+    def score(self) -> int:
+        reply = self.command("scoreboard players get probe steel_ci")
+        match = re.search(r"\bprobe has (-?\d+) \[steel_ci\]", reply)
+        if not match:
+            raise RuntimeError(f"cannot parse exact probe score reply: {reply!r}")
+        return int(match.group(1))
+
     def probe(self, command: str) -> int:
         self.command("scoreboard players set probe steel_ci -1")
-        reply = self.command(f"execute store success score probe steel_ci run {command}")
-        get = self.command("scoreboard players get probe steel_ci")
-        for token in get.replace("[", " ").replace("]", " ").split():
-            try:
-                value = int(token)
-            except ValueError:
-                continue
-            if value in {-1, 0, 1}:
-                return value
-        raise RuntimeError(f"cannot parse probe score; store={reply!r}, get={get!r}")
+        self.command(f"execute store success score probe steel_ci run {command}")
+        value = self.score()
+        if value not in {-1, 0, 1}:
+            raise RuntimeError(f"unexpected success probe value {value} for {command}")
+        return value
+
+    def command_result(self, command: str) -> int:
+        sentinel = -2_000_000_001
+        self.command(f"scoreboard players set probe steel_ci {sentinel}")
+        self.command(f"execute store result score probe steel_ci run {command}")
+        value = self.score()
+        if value == sentinel:
+            raise RuntimeError(f"command result was not stored: {command}; {self.transcript[-2:]!r}")
+        return value
+
+    def condition(self, condition: str, negate: bool = False) -> bool:
+        branch = "unless" if negate else "if"
+        self.command("scoreboard players set probe steel_ci 0")
+        self.command(
+            f"execute {branch} {condition} run scoreboard players set probe steel_ci 1"
+        )
+        return self.score() == 1
 
     def assert_or_compare(self, group: str, case_id: str, actual: Any, oracle_ok: bool) -> bool:
         if self.vanilla:
@@ -575,9 +615,42 @@ class EngineRun:
         self.book.record(group, case_id, False, {"expected": expected, "actual": actual})
         return False
 
+    def test_function_primitives(self) -> None:
+        group = "function_execute_store"
+        cases = [
+            ("store", "steel_headless:preflight/store", "preflight_store"),
+            ("nested_predicate", "steel_headless:preflight/nested", "preflight_nested"),
+        ]
+        self.book.group(group, len(cases))
+        self.function_store_ok = True
+        for name, function, key in cases:
+            try:
+                result = self.run_function(function, key, timeout=5)
+                value = result.value.get("value", snbt.Tag("int", 0)).number()
+                ok = value == 1
+                detail: Any = {"stored_value": value}
+            except Exception as error:
+                ok, detail = False, str(error)
+            self.book.record(group, name, ok, detail, oracle_error=self.vanilla and not ok)
+            self.function_store_ok &= ok
+        if self.vanilla and not self.function_store_ok:
+            raise RuntimeError("Vanilla failed the function/execute-store preflight")
+
+    def block_function_dependent(self, group: str, rows: list[dict[str, Any]]) -> bool:
+        if self.function_store_ok:
+            return False
+        for row in rows:
+            self.book.record(group, row.get("id", row.get("spec", "unknown")), False, {
+                "blocked_by": "function_execute_store",
+                "note": "case not executed after the minimal prerequisite failed",
+            })
+        return True
+
     def test_blocks(self, batches: list[dict[str, Any]], restart: bool) -> None:
         group = "block_states_restart" if restart else "block_states_place_predicate"
         self.book.group(group, len(self.manifest["block_states"]))
+        if self.block_function_dependent(group, self.manifest["block_states"]):
+            return
         for batch in batches:
             result = self.run_function(batch["function"], batch["key"])
             values = result.value
@@ -638,13 +711,15 @@ class EngineRun:
         suffix = "_restart" if restart else ""
         groups = {
             "items": "item_roundtrip" + suffix,
-            "components": "component_roundtrip" + suffix,
+            "typed": "component_typed_roundtrip" + suffix,
+            "default": "component_explicit_default_normalization" + suffix,
             "potions": "potion_item_roundtrip" + suffix,
             "enchantments": "enchanted_book_roundtrip" + suffix,
         }
         self.book.group(groups["items"], len(self.manifest["item_barrels"]))
         persistent = [case for case in self.manifest["components"] if case["persistent"]]
-        self.book.group(groups["components"], len(persistent))
+        self.book.group(groups["typed"], sum(case.get("source") == "typed_codec_fixture" for case in persistent))
+        self.book.group(groups["default"], sum(case.get("source") == "explicit_default_component_patch" for case in persistent))
         self.book.group(groups["potions"], len(self.manifest["potions"]))
         self.book.group(groups["enchantments"], len(self.manifest["enchantments"]))
         if not restart:
@@ -662,10 +737,12 @@ class EngineRun:
         for case in persistent:
             row = case.get("_row")
             if row is None:
-                index = persistent.index(case)
-                row = {"id": case["id"], "x": index, "y": 222, "z": 0,
-                       "stack": {"id": canonical_stack_id(case["item"]), "count": 1, "Slot": 0}}
-            self.check_item_barrel(row, groups["components"], restart, case["component"])
+                row = component_barrel_row(case, persistent.index(case))
+            typed = case.get("source") == "typed_codec_fixture"
+            self.check_item_barrel(
+                row, groups["typed" if typed else "default"], restart,
+                case["component"] if typed else None,
+            )
         for row in self.manifest["potions"]:
             self.check_item_barrel(row, groups["potions"], restart, "minecraft:potion_contents")
         for row in self.manifest["enchantments"]:
@@ -719,9 +796,9 @@ class EngineRun:
         else:
             summoned = True
         selector = f"@e[type={case['entity']},tag={case['tag']},limit=1]"
-        present = self.probe(f"execute if entity {selector}") == 1
+        present = self.condition(f"entity {selector}")
         wrong = f"@e[type={case['negative_type']},tag={case['tag']},limit=1]"
-        negative = self.probe(f"execute unless entity {wrong}") == 1
+        negative = self.condition(f"entity {wrong}", negate=True)
         return {"summoned": summoned, "present": present, "negative": negative}
 
     def test_entities(self, restart: bool = False, after_ticks: bool = False) -> None:
@@ -778,17 +855,19 @@ class EngineRun:
             name = rule["rule"]
             if not restart:
                 self.command(f"gamerule {name} {str(rule['changed']).lower()}")
-                reply = self.command(f"gamerule {name}")
-                changed_text = str(rule["changed"]).lower()
-                ok = gamerule_reply_matches(reply, name, changed_text)
-                self.assert_or_compare(group, rule["id"], {"query_accepts_changed": ok}, ok)
+                expected = rule["changed"]
+                actual = self.command_result(f"gamerule {name}")
+                expected_result = int(expected) if rule["type"] == "bool" else expected
+                ok = actual == expected_result
+                self.assert_or_compare(group, rule["id"], {"query_result": actual}, ok)
                 if rule["persisted"] != rule["changed"]:
                     self.command(f"gamerule {name} {str(rule['persisted']).lower()}")
             else:
-                reply = self.command(f"gamerule {name}")
-                expected_text = str(rule["persisted"]).lower()
-                ok = gamerule_reply_matches(reply, name, expected_text)
-                self.assert_or_compare(group, rule["id"], {"persisted_query": ok}, ok)
+                expected = rule["persisted"]
+                actual = self.command_result(f"gamerule {name}")
+                expected_result = int(expected) if rule["type"] == "bool" else expected
+                ok = actual == expected_result
+                self.assert_or_compare(group, rule["id"], {"persisted_result": actual}, ok)
 
     def test_biomes(self, restart: bool) -> None:
         group = "biomes_restart" if restart else "biomes_fill_predicate"
@@ -797,14 +876,16 @@ class EngineRun:
         for row in rows:
             pos = f"{row['x']} {row['y']} {row['z']}"
             if not restart:
-                changed = self.probe(f"fillbiome {pos} {pos} {row['biome']}") == 1
+                changed = self.command_result(f"fillbiome {pos} {pos} {row['biome']}") > 0
             else:
                 changed = True
-            positive = self.probe(f"execute if biome {pos} {row['biome']}") == 1
-            negative = self.probe(f"execute unless biome {pos} {row['negative']}") == 1
+            positive = self.condition(f"biome {pos} {row['biome']}")
+            negative = self.condition(f"biome {pos} {row['negative']}", negate=True)
             actual = {"changed": changed, "positive": positive, "negative": negative}
             case_id = row["id"] + ("/restart" if restart else "")
-            self.assert_or_compare(group, case_id, actual, all(actual.values()))
+            if not all(actual.values()):
+                actual["last_commands"] = self.transcript[-9:]
+            self.assert_or_compare(group, case_id, actual, all(actual[key] for key in ("changed", "positive", "negative")))
 
     def test_effects(self, restart: bool) -> None:
         group = "effects_restart" if restart else "effects_apply_nbt"
@@ -826,9 +907,9 @@ class EngineRun:
                 applied = self.probe(f"effect give {selector} {row['effect']} 6000 0 true") == 1
             else:
                 applied = True
-            active = self.probe(
-                f'execute if data entity {selector} {{active_effects:[{{id:"{row["effect"]}"}}]}}'
-            ) == 1
+            active = self.condition(
+                f'data entity {selector} {{active_effects:[{{id:"{row["effect"]}"}}]}}'
+            )
             actual = {"applied": applied, "active": active}
             case_id = row["id"] + ("/restart" if restart else "")
             if self.vanilla:
@@ -844,6 +925,8 @@ class EngineRun:
     def test_loot(self, batches: list[dict[str, Any]]) -> None:
         group = "loot_table_command_context"
         self.book.group(group, len(self.manifest["loot_tables"]))
+        if self.block_function_dependent(group, self.manifest["loot_tables"]):
+            return
         self.command("fill 0 226 0 1446 226 0 minecraft:barrel strict")
         for batch in batches:
             result = self.run_function(batch["function"], batch["key"]).value
@@ -1035,6 +1118,7 @@ class EngineRun:
                 raise AssertionError(f"unexpected status {status}")
             self.setup()
             phases: list[tuple[str, Callable[[], None]]] = [
+                ("function store preflight", self.test_function_primitives),
                 ("block placement + predicates", lambda: self.test_blocks(pack_index["blocks"], False)),
                 ("items and components", lambda: self.test_items_and_components(False)),
                 ("block entity NBT", lambda: self.test_block_entities(False)),
@@ -1051,7 +1135,14 @@ class EngineRun:
             for name, callback in phases:
                 self.phase = name
                 print(f"[{self.engine}] phase: {name}", flush=True)
-                callback()
+                try:
+                    callback()
+                except Exception as error:
+                    if self.vanilla:
+                        raise
+                    detail = f"{type(error).__name__}: {error}"
+                    self.phase_errors.append({"phase": name, "error": detail})
+                    print(f"[{self.engine}] PHASE_ERROR {name}: {detail}", flush=True)
             self.phase = "save + restart"
             self.stop()
             self.boot("restart")
@@ -1068,7 +1159,14 @@ class EngineRun:
             ]:
                 self.phase = name
                 print(f"[{self.engine}] phase: {name}", flush=True)
-                callback()
+                try:
+                    callback()
+                except Exception as error:
+                    if self.vanilla:
+                        raise
+                    detail = f"{type(error).__name__}: {error}"
+                    self.phase_errors.append({"phase": name, "error": detail})
+                    print(f"[{self.engine}] PHASE_ERROR {name}: {detail}", flush=True)
             self.stop()
         except Exception as error:
             self.fatal = f"{self.phase}: {type(error).__name__}: {error}"
@@ -1089,7 +1187,7 @@ class EngineRun:
             "schema": 1, "engine": self.engine, "manifest_sha256": self.manifest["manifest_sha256"],
             "scope": "real server; zero connected players; TCP/RCON/functions/ticks/disk restart",
             "seconds": round(time.monotonic() - started, 3),
-            "fatal": self.fatal, "groups": self.book.groups,
+            "fatal": self.fatal, "phase_errors": self.phase_errors, "groups": self.book.groups,
             "observations": self.book.observations, "selections": self.book.selections,
             "anomalies": self.book.anomalies,
         }
@@ -1124,9 +1222,8 @@ def smoke_subset(manifest: dict[str, Any], per_group: int = 4) -> dict[str, Any]
                 selected.append(row)
                 seen.add(row["id"])
         result[key] = selected
-    for index, row in enumerate(result["item_barrels"]):
-        row["x"], row["z"] = index, 220
-    # Keep smoke entities spatially disjoint after subsampling.
+    # Keep smoke entities spatially disjoint after subsampling. Item barrels
+    # retain their original forceloaded coordinates.
     for index, row in enumerate(result["entities"]):
         row["x"] = index * 12
     result["smoke_subset"] = True
@@ -1169,8 +1266,10 @@ def comparison_report(vanilla: dict[str, Any], steel: dict[str, Any]) -> dict[st
     failed = [name for name, group in groups.items() if group["status"] != PASS]
     return {
         "schema": 1, "minecraft": "26.3", "manifest_sha256": vanilla["manifest_sha256"],
-        "zero_players": True, "complete_vanilla_parity": not failed and not vanilla["fatal"] and not steel["fatal"],
+        "zero_players": True,
+        "complete_vanilla_parity": not failed and not vanilla["fatal"] and not steel["fatal"] and not steel.get("phase_errors"),
         "vanilla_fatal": vanilla["fatal"], "steel_fatal": steel["fatal"],
+        "steel_phase_errors": steel.get("phase_errors", []),
         "groups": groups, "non_passing_groups": failed,
         "evidence_boundary": {
             "proved": "headless server command/tick/NBT/disk behavior for emitted cases",

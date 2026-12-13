@@ -24,8 +24,9 @@ RCON plus TCP status. It verifies:
 
 - every block state with strict placement, a positive `execute if block`, an
   actually different negative control, and both predicates again after restart;
-- all 1,657 nonempty default items, 119 persistent components, 46 potions and 43
-  enchanted-book variants through real block-entity NBT and disk reload;
+- all 1,657 nonempty default items, 50 non-default typed component fixtures,
+  69 explicit-default component normalizations, 46 potions and 43 enchanted-book
+  variants through real block-entity NBT and disk reload;
 - all 161 entity definitions: summon acceptance/rejection and type predicates,
   bounded ticks, disk persistence for all 157 `can_serialize` definitions, and
   absence after restart for summonable non-serializable definitions;

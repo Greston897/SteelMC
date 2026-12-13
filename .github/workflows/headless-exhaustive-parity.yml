@@ -104,6 +104,9 @@ jobs:
               report = json.loads(path.read_text())
               if report.get('fatal'):
                   print(f"::error title={engine} fatal::{report['fatal']}")
+              for row in report.get('phase_errors', [])[:10]:
+                  detail = row['error'][:1500].replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+                  print(f"::error title={engine} phase {row['phase']}::{detail}")
               for row in report.get('anomalies', [])[:20]:
                   detail = json.dumps(row['detail'])[:1500].replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
                   print(f"::error title={engine} {row['status']} {row['group']}::{row['id']} {detail}")
