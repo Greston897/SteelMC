@@ -541,7 +541,7 @@ pub(crate) enum ContainerTarget<'a> {
         is_crafter: bool,
     },
     Composter {
-        world: &'a World,
+        world: &'a Arc<World>,
         pos: BlockPos,
         accepts_input: bool,
         max_stack_size: i32,
@@ -604,7 +604,10 @@ fn entity_container(entity: &SharedEntity) -> Option<ContainerRef> {
 /// double chests), then a random living container entity in the target block's
 /// unit AABB, as Vanilla `HopperBlockEntity.getContainerAt` does.
 #[must_use]
-pub(crate) fn container_target_at(world: &World, pos: BlockPos) -> Option<ContainerTarget<'_>> {
+pub(crate) fn container_target_at(
+    world: &Arc<World>,
+    pos: BlockPos,
+) -> Option<ContainerTarget<'_>> {
     let state = world.get_block_state(pos);
     if state.get_block() == &steel_registry::vanilla_blocks::COMPOSTER {
         let level = state.get_value(&BlockStateProperties::LEVEL_COMPOSTER);

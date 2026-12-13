@@ -30,12 +30,12 @@ use steel_registry::mob_effect_instance::{
     INFINITE_EFFECT_DURATION, MobEffectInstance as RegistryMobEffectInstance,
     MobEffectInstanceDetails,
 };
-use steel_registry::vanilla_attributes;
 use steel_registry::vanilla_entity_data::VanillaLivingEntityData;
 use steel_registry::vanilla_mob_effects;
-use steel_utils::BlockPos;
+use steel_registry::{RegistryEntry as _, vanilla_attributes};
 use steel_utils::locks::{IntoShared, Shared, SyncMutex};
 use steel_utils::types::InteractionHand;
+use steel_utils::{BlockPos, Identifier};
 use uuid::Uuid;
 
 use crate::behavior::MOB_EFFECT_BEHAVIORS;
@@ -1310,7 +1310,9 @@ impl LivingEntityBase {
             return;
         };
         for entry in entries {
-            if let Some(effect) = RegistryMobEffectInstance::from_nbt_tag(entry.as_tag()) {
+            if let Some(effect) =
+                RegistryMobEffectInstance::from_nbt_tag(simdnbt::borrow::NbtTag::Compound(entry))
+            {
                 self.add_mob_effect(MobEffectInstance::from_registry_instance(&effect));
             }
         }

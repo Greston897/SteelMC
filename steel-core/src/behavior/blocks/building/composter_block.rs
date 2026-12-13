@@ -44,13 +44,13 @@ impl ComposterBlock {
     }
     /// Attempts one automated insertion. Accepted items are consumed by the caller,
     /// including unsuccessful probabilistic layer rolls, as in vanilla.
-    pub(crate) fn insert(world: &World, pos: BlockPos, stack: &ItemStack) -> bool {
+    pub(crate) fn insert(world: &Arc<World>, pos: BlockPos, stack: &ItemStack) -> bool {
         let mut random = LegacyRandom::from_seed(rand::random());
         Self::insert_with_random(world, pos, stack, &mut random)
     }
 
     fn insert_with_random(
-        world: &World,
+        world: &Arc<World>,
         pos: BlockPos,
         stack: &ItemStack,
         random: &mut impl Random,
@@ -85,7 +85,7 @@ impl ComposterBlock {
     }
 
     /// Empties a ready composter without spawning loot (hopper extraction).
-    pub(crate) fn empty(world: &World, pos: BlockPos) -> bool {
+    pub(crate) fn empty(world: &Arc<World>, pos: BlockPos) -> bool {
         let state = world.get_block_state(pos);
         if state.get_block() != &vanilla_blocks::COMPOSTER || state.get_value(LEVEL_COMPOSTER) != 8
         {

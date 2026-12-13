@@ -466,7 +466,7 @@ fn matches_potions_predicate(expected: &Value, contents: &PotionContents) -> boo
         .is_none_or(|effects| matches_effect_collection(effects, &contents.all_effects()))
 }
 
-fn matches_potion_holders(expected: &Value, actual: &steel_registry::potion::Potion) -> bool {
+fn matches_potion_holders(expected: &Value, actual: steel_registry::potion::PotionRef) -> bool {
     let matches_key = |key: &str| {
         key.parse::<Identifier>()
             .ok()

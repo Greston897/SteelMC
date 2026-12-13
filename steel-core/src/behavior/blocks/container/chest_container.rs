@@ -8,7 +8,7 @@ use steel_registry::blocks::properties::{BlockStateProperties, ChestType};
 use steel_registry::vanilla_block_tags::BlockTag;
 use steel_utils::{BlockPos, Downcast as _, WorldAabb};
 
-use crate::block_entity::{BlockEntity as _, entities::ChestBlockEntity};
+use crate::block_entity::entities::ChestBlockEntity;
 use crate::entity::entities::CatEntity;
 use crate::inventory::lock::ContainerRef;
 use crate::world::{SignalGetter as _, World};
