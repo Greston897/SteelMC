@@ -1,5 +1,5 @@
 [files]
-extend-exclude = ["**/build_assets/**", "*.json", "**/*-RU.md", "FULL_AUDIT_ALL_CRATES_2144.md", "FULL-AUDIT-*.md"]
+extend-exclude = ["**/build_assets/**", "*.json", "**/*-RU.md", "**/*-RU.txt", "FULL_AUDIT_ALL_CRATES_2144.md", "FULL-AUDIT-*.md"]
 
 [type.locale]
 extend-glob = ["**/locale.rs"]

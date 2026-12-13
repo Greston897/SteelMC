@@ -1,0 +1,126 @@
+name: Exhaustive 26.3 Headless Parity
+
+on:
+  workflow_dispatch:
+    inputs:
+      smoke_subset:
+        description: 'Runner diagnostic subset size (0 = full exhaustive manifest)'
+        required: false
+        default: '0'
+        type: string
+permissions:
+  contents: write
+
+concurrency:
+  group: exhaustive-headless-parity-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  parity:
+    name: Vanilla 26.3 vs Steel (zero players)
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_BUILD_JOBS: 2
+      PYTHONDONTWRITEBYTECODE: '1'
+      SMOKE_SUBSET: ${{ inputs.smoke_subset || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unit, malformed-input and false-pass mutation tests
+        run: |
+          python3 .ci/test_headless_inventory.py
+      - name: Fetch both pinned independent 26.3 inventories
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/headless26/mcmeta /tmp/headless26/summary
+          curl -fsSL --retry 3 https://codeload.github.com/misode/mcmeta/tar.gz/538b2b167248c648b2198f2c0d56eced10dfc0cf -o /tmp/headless26/mcmeta.tar.gz
+          curl -fsSL --retry 3 https://codeload.github.com/misode/mcmeta/tar.gz/d96c75fec200c4580dd75e033a76341521165461 -o /tmp/headless26/summary.tar.gz
+          tar xzf /tmp/headless26/mcmeta.tar.gz -C /tmp/headless26/mcmeta --strip-components=1
+          tar xzf /tmp/headless26/summary.tar.gz -C /tmp/headless26/summary --strip-components=1
+          test -f /tmp/headless26/summary/registries/data.json
+      - name: Generate and independently validate complete case manifest
+        run: |
+          python3 .ci/headless_manifest.py \
+            --datapack /tmp/headless26/mcmeta/data/minecraft \
+            --summary /tmp/headless26/summary \
+            --output /tmp/headless26/manifest.json | tee /tmp/headless26/manifest-run.log
+          python3 .ci/test_headless_inventory.py
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          toolchain: nightly-2026-10-14
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: vanilla-evidence-optimized-no-lto
+          cache-on-failure: true
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Fetch verified official Vanilla 26.3 server
+        run: python3 .ci/download_vanilla_server.py
+      - name: Build actual Steel server executable
+        run: cargo build -p steel --profile evidence
+      - name: Execute real Vanilla and Steel, bounded ticks, predicates and disk restart
+        timeout-minutes: 110
+        run: |
+          set -o pipefail
+          python3 .ci/headless_runtime.py \
+            --manifest /tmp/headless26/manifest.json \
+            --pack /tmp/headless26/generated-pack \
+            --binary target/evidence/steel \
+            --vanilla-jar "$GITHUB_WORKSPACE/server.jar" \
+            --workdir "$RUNNER_TEMP/exhaustive-headless-worlds" \
+            --output "$RUNNER_TEMP/exhaustive-headless-evidence" \
+            --smoke-subset "${{ inputs.smoke_subset || '0' }}" \
+            2>&1 | tee "$RUNNER_TEMP/exhaustive-headless-runner.log"
+      - name: Surface first concrete divergences
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          root = Path(os.environ['RUNNER_TEMP'])
+          evidence = root / 'exhaustive-headless-evidence'
+          summary = evidence / 'summary.md'
+          if summary.exists():
+              text = summary.read_text()
+              print(text[:60000])
+              with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
+                  out.write(text[:60000] + '\n')
+          for engine in ('vanilla', 'steel'):
+              path = evidence / engine / 'results.json'
+              if not path.exists():
+                  continue
+              report = json.loads(path.read_text())
+              if report.get('fatal'):
+                  print(f"::error title={engine} fatal::{report['fatal']}")
+              for row in report.get('anomalies', [])[:20]:
+                  detail = json.dumps(row['detail'])[:1500].replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+                  print(f"::error title={engine} {row['status']} {row['group']}::{row['id']} {detail}")
+          PY
+      - name: Publish recoverable diagnostics on failure
+        if: failure()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if [ -f "$RUNNER_TEMP/exhaustive-headless-runner.log" ]; then
+            python3 .ci/report.py 'Exhaustive headless runner' "$RUNNER_TEMP/exhaustive-headless-runner.log"
+          fi
+          for log in "$RUNNER_TEMP/exhaustive-headless-evidence"/*/server-*.log; do
+            [ -f "$log" ] || continue
+            python3 .ci/report.py "Exhaustive $(basename "$(dirname "$log")") $(basename "$log")" "$log"
+          done
+      - name: Publish machine-readable oracle, Steel results and restart logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: exhaustive-headless-parity${{ env.SMOKE_SUBSET == '0' && '' || format('-smoke-{0}', env.SMOKE_SUBSET) }}
+          retention-days: 30
+          if-no-files-found: warn
+          path: |
+            /tmp/headless26/manifest.json
+            /tmp/headless26/manifest-run.log
+            ${{ runner.temp }}/exhaustive-headless-evidence/
+            ${{ runner.temp }}/exhaustive-headless-runner.log
+            source.json
