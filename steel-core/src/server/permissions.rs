@@ -159,11 +159,16 @@ impl Server {
 
     /// Reconciles vanilla `ops.json` and Steel `permissions.json` at startup.
     ///
-    /// `permissions.json` owns groups and per-player rules. `ops.json` owns the
-    /// `op` group: every player it names is an operator, and a player missing from
-    /// it loses `op` while keeping their other groups and rules. A missing
-    /// `ops.json` seeds the file from the operator entries already in the group
-    /// config instead of revoking them.
+    /// `permissions.json` owns groups and per-player rules. `ops.json` is the
+    /// vanilla source of truth for operators and is rewritten from the `op` group
+    /// after every load, so the two never disagree: a player listed there gains
+    /// `op`, and a player whose line was deleted loses `op` while keeping their
+    /// other groups and rules.
+    ///
+    /// A missing `ops.json` grants nothing. `op` is deliberately not written to
+    /// `permissions.json`, so there is nothing in that file to seed from; vanilla
+    /// behaves the same way, where deleting `ops.json` leaves the server with no
+    /// operators. Re-adding a line is how an operator is restored.
     ///
     /// # Errors
     ///
@@ -191,13 +196,15 @@ impl Server {
                 }
                 operators
             }
-            // No file yet: the group config's operators seed it, so a fresh
-            // world or an upgrade never silently drops anyone.
-            None => states
-                .entries()
-                .filter(|(_, state)| state.groups().iter().any(|group| group == OP_GROUP))
-                .map(|(uuid, _)| uuid)
-                .collect(),
+            // No file: nobody is an operator, as in vanilla. Any `op` still in
+            // memory is stale and is stripped so the rewritten file matches.
+            None => {
+                let revoked = strip_operators(&mut states, &[]);
+                if revoked > 0 {
+                    log::info!("Revoked operator from {revoked} player(s): ops.json is missing");
+                }
+                Vec::new()
+            }
         };
         for uuid in &listed {
             let state = states.get(*uuid).cloned().unwrap_or_default();

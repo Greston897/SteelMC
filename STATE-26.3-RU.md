@@ -306,6 +306,12 @@ serverbound-пакеты полностью реализованы, сериал
     * `config/permissions.json` — тот же документ без `players`, который
       редактируется в конфиге; при отсутствии создаётся из
       `package-content/permissions.json`.
+    * Состав операторов — только `ops.json`. Удалённый файл не выдаёт никому
+      `op` — как в ванили; прочие группы и правила игрока сохраняются, а файл
+      пересоздаётся пустым. Ручная правка строки возвращает оператора.
+    * Уровень (`level`) и `bypassesPlayerLimit` принадлежат ванильному файлу:
+      при перезаписи они сохраняются для тех, кто остаётся в списке, а для
+      новых записей ставятся ванильные умолчания (4 и `false`).
     * Миграции нет: старые `player_permissions.toml`, `oplist.json` и
       `groups.toml` не читаются, состояние переносится вручную.
     * Битый JSON, чужая `version` или неизвестное поле — ошибка старта.
@@ -314,7 +320,9 @@ serverbound-пакеты полностью реализованы, сериал
     (рестарт, импорт ручной правки, отзыв удалением строки),
     `ops_file_distinguishes_missing_from_empty`,
     `permissions_file_snapshot_uses_canonical_uuid_keys`,
-    `interrupted_permissions_publication_recovers_before_the_next_update`.
+    `interrupted_permissions_publication_recovers_before_the_next_update`,
+    `a_missing_ops_file_grants_no_operator_and_is_rebuilt_empty`,
+    `saving_the_operator_list_keeps_vanilla_levels_and_the_bypass_flag`.
 
 ### 5.2 Оптимизации производительности и отсутствия лагов
 

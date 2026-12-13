@@ -4781,10 +4781,11 @@ fn operator_list_round_trips_across_a_restart_and_mirrors_permissions() {
     });
 }
 
-/// Deleting `ops.json` while the server is stopped must not revoke anybody:
-/// the operators already recorded in `permissions.json` seed the file back.
+/// `ops.json` alone decides who is an operator. Because the `op` group is not
+/// stored in `permissions.json`, deleting the file leaves nobody as an operator
+/// — exactly what a vanilla server does — and the file is rebuilt empty.
 #[test]
-fn a_missing_ops_file_seeds_itself_instead_of_revoking_operators() {
+fn a_missing_ops_file_grants_no_operator_and_is_rebuilt_empty() {
     with_server_runtime(|runtime| {
         runtime.block_on(async {
             let save_root = test_storage_root("ops-missing-seed");
@@ -4794,14 +4795,16 @@ fn a_missing_ops_file_seeds_itself_instead_of_revoking_operators() {
             let first = offline_server(runtime, &save_root, UNROUTABLE_SERVICES)
                 .await
                 .expect("the first server should start");
-            let states = permission_index(&[(operator_uuid, vec!["op".to_owned()])]);
+            let states = permission_index(&[(
+                operator_uuid,
+                vec!["builder".to_owned(), "op".to_owned()],
+            )]);
             *first.player_permission_states.write() = states;
             first
                 .write_permission_files()
                 .await
                 .expect("both permission files should be written");
             assert!(first.is_operator(operator_uuid), "the player starts as op");
-            assert!(ops_path.exists(), "ops.json should have been written");
             drop(first);
 
             fs::remove_file(&ops_path)
@@ -4812,16 +4815,19 @@ fn a_missing_ops_file_seeds_itself_instead_of_revoking_operators() {
                 .await
                 .expect("the server should restart without ops.json");
             assert!(
-                second.is_operator(operator_uuid),
-                "a missing ops.json must not revoke an operator"
+                !second.is_operator(operator_uuid),
+                "a missing ops.json grants no operator"
             );
-            let seeded = fs::read_to_string(&ops_path)
-                .await
-                .expect("the operator should be seeded back into ops.json");
             assert!(
-                seeded.contains(&operator_uuid.to_string()),
-                "the seeded file must name the operator: {seeded}"
+                second
+                    .player_permission_state(operator_uuid)
+                    .is_some_and(|state| state.groups().iter().any(|group| group == "builder")),
+                "losing op must not drop the other groups"
             );
+            let rebuilt = fs::read_to_string(&ops_path)
+                .await
+                .expect("ops.json should be rebuilt on the next publish");
+            assert_eq!(rebuilt.trim(), "[]", "no operator is left: {rebuilt}");
 
             shutdown_server(&second, &save_root).await;
         });
