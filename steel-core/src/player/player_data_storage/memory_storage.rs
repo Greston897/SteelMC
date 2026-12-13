@@ -72,10 +72,6 @@ impl MemoryPlayerDataStorage {
         parse_permissions_file(&bytes).map(Some)
     }
 
-    pub(crate) fn save_ops_file(&self, bytes: &[u8]) {
-        self.state.lock().ops_file = Some(bytes.to_vec());
-    }
-
     pub(crate) fn save_operator_list(
         &self,
         uuids: &[Uuid],

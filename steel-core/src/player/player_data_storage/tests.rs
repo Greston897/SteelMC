@@ -7,9 +7,7 @@ use crate::player::player_data_storage::file_storage::FilePlayerDataStorage;
 use crate::player::player_data_storage::known_players::{
     KnownPlayersFile, decode_known_players_file, encode_known_players_file,
 };
-use crate::player::player_data_storage::ops::{
-    encode_operator_list, parse_operator_entries,
-};
+use crate::player::player_data_storage::ops::{encode_operator_list, parse_operator_entries};
 use crate::player::player_data_storage::stats::PlayerStatsFile;
 use crate::player::player_data_storage::*;
 use std::collections::BTreeMap;
@@ -692,8 +690,7 @@ async fn ops_file_distinguishes_missing_from_empty() {
         "no file must be distinguishable from an empty list"
     );
 
-    storage
-        .save_ops_file(b"[]\n")
+    fs::write(storage.ops_file(), b"[]\n")
         .await
         .expect("empty ops.json should persist");
     assert_eq!(
@@ -704,9 +701,8 @@ async fn ops_file_distinguishes_missing_from_empty() {
         Some(vec![])
     );
 
-    let bytes = encode_operator_list(&[uuid], &names).expect("ops.json should encode");
     storage
-        .save_ops_file(&bytes)
+        .save_operator_list(&[uuid], &names)
         .await
         .expect("ops.json should persist");
     assert_eq!(
@@ -780,7 +776,9 @@ async fn saving_the_operator_list_keeps_vanilla_levels_and_the_bypass_flag() {
         "a new entry does not bypass the player limit"
     );
     assert!(
-        entries.iter().all(|entry| entry.uuid != builder_uuid.to_string()),
+        entries
+            .iter()
+            .all(|entry| entry.uuid != builder_uuid.to_string()),
         "an operator removed from the list must not be written"
     );
 

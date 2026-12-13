@@ -31,14 +31,14 @@ const DEFAULT_OPERATOR_LEVEL: i32 = 4;
 #[serde(deny_unknown_fields)]
 pub(super) struct OperatorEntryFile {
     /// Player identity.
-    uuid: String,
+    pub(super) uuid: String,
     /// Last known player name.
     name: String,
     /// Vanilla operator permission level.
-    level: i32,
+    pub(super) level: i32,
     /// Vanilla kick-immunity flag.
     #[serde(rename = "bypassesPlayerLimit")]
-    bypasses_player_limit: bool,
+    pub(super) bypasses_player_limit: bool,
 }
 
 impl OperatorEntryFile {
@@ -114,6 +114,7 @@ pub(super) fn parse_operator_list(bytes: &[u8]) -> io::Result<Vec<Uuid>> {
 /// # Errors
 ///
 /// Returns an error when an entry cannot be encoded as JSON.
+#[cfg(test)]
 pub(super) fn encode_operator_list(
     uuids: &[Uuid],
     names: &BTreeMap<Uuid, String>,
@@ -144,10 +145,9 @@ pub(super) fn encode_operator_entries(
                 .find(|(preserved_uuid, _)| *preserved_uuid == uuid)
             {
                 Some((_, entry)) => entry.merged_with(uuid, name),
-                None => OperatorEntryFile::new(
-                    uuid,
-                    &name.cloned().unwrap_or_else(|| uuid.to_string()),
-                ),
+                None => {
+                    OperatorEntryFile::new(uuid, &name.cloned().unwrap_or_else(|| uuid.to_string()))
+                }
             }
         })
         .collect();
