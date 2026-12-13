@@ -543,16 +543,24 @@ R-STAT  — увеличить штатным действием, /data/Scoreboa
       Vanilla: стадии трещин и вылупление (на moss быстрее); Steel HEAD: HATCH не завершается
       появлением snifflet. Не принимать наличие property HATCH за реализацию.
 
-[ ] F-23. Восемь copper chests не создают BlockEntity.
-      Статус: EXPECTED_FAIL_STATIC; live=NOT RUN.
+[ ] F-23. Восемь copper chests не создают BlockEntity (дефект исходного HEAD; код исправлен).
+      Исходный статус на 8594baa: EXPECTED_FAIL_STATIC.
+      Текущий статус на c8bb16e: IMPLEMENTED; Rust CI PASS (Lint 49179158717, focused
+      regressions 49179158644: 5 copper-chest + 7 chest-BE + 7 openers/lid tests);
+      live=NOT RUN, поэтому чекбокс остаётся открытым до paired vanilla/Steel PASS.
       ID: copper_chest, exposed_copper_chest, weathered_copper_chest, oxidized_copper_chest,
       waxed_copper_chest, waxed_exposed_copper_chest, waxed_weathered_copper_chest,
-      waxed_oxidized_copper_chest. Все 49 BE factories зарегистрированы, но эти 8 block
-      behavior не связывают placement с chest factory; macro/base path других сундуков не
-      распространяется на них автоматически.
+      waxed_oxidized_copper_chest. Все 8 behaviors теперь создают и тикают ChestBlockEntity,
+      используют общий chest menu/container/comparator path и event 1 для крышки. Добавлены
+      pairing с выбором наименее окисленной половины и unwax при разном wax, сохранение BE
+      второй половины, живые hinge sounds, OPEN_CHEST/piglin anger, переводимые single/double
+      titles, блокировка pathfinding, weathering gate по живым viewers и нормализация сундука
+      при сборке copper golem. Исправлена ориентация LEFT/RIGHT обычных и медных сундуков.
       Действие для каждого ID: поставить, ПКМ, /data get block X Y Z, положить предмет,
-      comparator/hopper, собрать двойной сундук, restart; затем wax/scrape/oxidation chain.
-      Vanilla: 27-slot chest BE, GUI/loot/comparator/persistence; Steel HEAD: нет BE/menu.
+      comparator/hopper, собрать двойной сундук, restart; затем wax/scrape/oxidation chain
+      при открытом и закрытом GUI и сборка copper golem рядом с одиночным сундуком.
+      Vanilla: 27-slot chest BE, GUI/loot/comparator/persistence; Steel c8bb16e: статический
+      и Rust unit путь реализован, клиентский paired результат ещё не записан.
 
 [ ] F-24. DecoratedPot: реализованы placement+sherds BE, но не контейнер и block mechanics.
       Статус: EXPECTED_FAIL_STATIC; live=NOT RUN.

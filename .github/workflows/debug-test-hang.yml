@@ -1,0 +1,29 @@
+name: Debug steel-core test hang
+
+on:
+  push:
+    paths:
+      - '.github/workflows/debug-test-hang.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  serial-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Run steel-core tests serially with a hard bound
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          timeout --signal=TERM --kill-after=5s 300s \
+            cargo test -p steel-core --lib -- --nocapture --test-threads=1 \
+            2>&1 | tee /tmp/serial-probe.log
+      - name: Publish probe tail
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .ci/report.py 'Debug steel-core serial probe' /tmp/serial-probe.log
