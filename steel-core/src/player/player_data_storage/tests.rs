@@ -7,7 +7,7 @@ use crate::player::player_data_storage::file_storage::FilePlayerDataStorage;
 use crate::player::player_data_storage::known_players::{
     KnownPlayersFile, decode_known_players_file, encode_known_players_file,
 };
-use crate::player::player_data_storage::ops::{encode_operator_list, parse_operator_entries};
+use crate::player::player_data_storage::ops::parse_operator_entries;
 use crate::player::player_data_storage::stats::PlayerStatsFile;
 use crate::player::player_data_storage::*;
 use std::collections::BTreeMap;
