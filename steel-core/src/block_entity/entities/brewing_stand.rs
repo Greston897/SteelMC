@@ -567,7 +567,7 @@ mod tests {
     use steel_registry::vanilla_items::NETHER_WART;
     use steel_registry::vanilla_items::POTION;
     use steel_registry::{init_vanilla_registry, vanilla_blocks, vanilla_items};
-    use steel_utils::Identifier;
+    use steel_utils::{Downcast as _, Identifier};
 
     use super::*;
 

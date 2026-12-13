@@ -81,6 +81,7 @@ impl BarrelBlockEntity {
                 open_sound: &BLOCK_BARREL_OPEN,
                 close_sound: &BLOCK_BARREL_CLOSE,
                 sets_open_state: true,
+                emits_lid_events: false,
             }),
             loot: SyncMutex::new(RandomizableContainer::none()),
         }

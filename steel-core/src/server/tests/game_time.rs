@@ -5,8 +5,8 @@ use steel_utils::Identifier;
 use super::*;
 use crate::config::{DomainConfig, StorageSelection, WorldEntryConfig};
 
-use crate::command::queue::PendingCommandExecutionQueue;
 use crate::level_data::LevelData;
+use crate::server::PendingCommandExecutionQueue;
 use crate::server::schedule::ScheduleMode;
 use crate::server::world_tick_workers::WorldTickWorkers;
 use crate::test_support::{TestEntity, test_domain};
@@ -163,9 +163,9 @@ fn scheduled_commands_follow_default_domain_game_time_across_freeze_and_steps() 
     let domains: Vec<_> = [&first, &second]
         .into_iter()
         .map(|map| ResolvedDomainConfig {
-            name: map.domain().to_owned(),
+            name: map.default_domain().to_owned(),
             default_world: map
-                .default_world(map.domain())
+                .default_world(map.default_domain())
                 .expect("primary")
                 .key
                 .clone(),

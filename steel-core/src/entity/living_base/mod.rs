@@ -1310,9 +1310,7 @@ impl LivingEntityBase {
             return;
         };
         for entry in entries {
-            if let Some(effect) =
-                RegistryMobEffectInstance::from_nbt_tag(simdnbt::borrow::NbtTag::Compound(entry))
-            {
+            if let Some(effect) = RegistryMobEffectInstance::from_borrowed_nbt_compound(entry) {
                 self.add_mob_effect(MobEffectInstance::from_registry_instance(&effect));
             }
         }

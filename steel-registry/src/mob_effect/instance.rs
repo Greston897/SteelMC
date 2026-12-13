@@ -161,6 +161,14 @@ impl MobEffectInstance {
         NbtTag::Compound(compound)
     }
 
+    /// Decodes a borrowed NBT compound from a mob-effect list entry.
+    #[must_use]
+    pub fn from_borrowed_nbt_compound(
+        compound: simdnbt::borrow::NbtCompound<'_, '_>,
+    ) -> Option<Self> {
+        Self::from_owned_nbt(&NbtTag::Compound(compound.to_owned()))
+    }
+
     pub(crate) fn from_owned_nbt(tag: &NbtTag) -> Option<Self> {
         let compound = tag.compound()?;
         let id = Identifier::from_str(&compound.get("id")?.string()?.to_string()).ok()?;

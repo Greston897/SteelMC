@@ -1,8 +1,10 @@
 //! Registered block dispatch and scheduled-tick integration, not helper-only tests.
 use super::*;
+use crate::block_entity::BlockEntity as _;
 use crate::bootstrap::init_globals;
 use crate::chunk::chunk_holder::TickingReadiness::EntityTicking;
 use crate::chunk::chunk_ticket_manager::ChunkTicketLevel;
+use crate::inventory::container::Container as _;
 use crate::test_support::{TestWorld, fresh_test_world, insert_ready_full_chunk, tick_test_world};
 use steel_registry::vanilla_blocks;
 use steel_registry::vanilla_game_rules::TNT_EXPLODES;

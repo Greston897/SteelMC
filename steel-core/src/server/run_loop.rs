@@ -612,7 +612,7 @@ impl Server {
         }
     }
 
-    fn tick_command_requests(
+    pub(crate) fn tick_command_requests(
         self: &Arc<Self>,
         pending: &mut PendingCommandExecutionQueue<CommandSource>,
     ) {

@@ -366,7 +366,7 @@ mod tests {
         assert_eq!(menu.behavior().slot_count(), 1);
     }
 
-    fn brewing_fixture(name: &str) -> (crate::test_support::TestWorld, Player, Menu) {
+    fn brewing_fixture(name: &str) -> (crate::test_support::TestWorld, Arc<Player>, Menu) {
         use std::sync::Arc;
 
         use crate::bootstrap::init_globals;
@@ -417,7 +417,7 @@ mod tests {
     #[test]
     fn taking_a_brewed_bottle_fires_brewed_potion_but_a_glass_bottle_does_not() {
         use steel_registry::data_components::PotionContents;
-        use steel_registry::{RegistryExt as _, vanilla_potions};
+        use steel_registry::vanilla_potions;
         use steel_utils::Identifier;
 
         let (_world, player, menu) = brewing_fixture("brewing_potion_advancement");
@@ -436,13 +436,13 @@ mod tests {
                 .advancements
                 .lock()
                 .progress
-                .has_progress(advancement)
+                .has_progress(advancement.value())
         );
         drop(guard);
 
         let potion = PotionContents::create_item_stack(
             &vanilla_items::POTION,
-            vanilla_potions::STRONG_HEALING,
+            &vanilla_potions::STRONG_HEALING,
         );
         set_menu_item(&menu, 0, potion);
         let mut guard = menu.behavior().lock_all_containers();
@@ -451,7 +451,7 @@ mod tests {
         let progress = player.advancements.lock();
         let criterion = progress
             .progress
-            .get_progress(advancement)
+            .get_progress(advancement.value())
             .and_then(|progress| progress.criteria().get("potion"))
             .expect("brew_potion criterion progress");
         assert!(criterion.is_done());

@@ -13,16 +13,23 @@ use simdnbt::ToNbtTag;
 use simdnbt::borrow::{BaseNbtCompound as BorrowedNbtCompound, NbtCompound as NbtCompoundView};
 use simdnbt::owned::{NbtCompound, NbtList, NbtTag};
 use steel_registry::block_entity_type::BlockEntityTypeRef;
-use steel_registry::blocks::block_state_ext::BlockStateExt as _;
+use steel_registry::blocks::{BlockRef, block_state_ext::BlockStateExt as _};
 use steel_registry::data_components::{
     DataComponentMap, SeededContainerLoot, vanilla_components::CONTAINER_LOOT,
 };
 use steel_registry::item_stack::ItemStack;
-use steel_registry::sound_events::BLOCK_CHEST_CLOSE;
-use steel_registry::sound_events::BLOCK_CHEST_OPEN;
-use steel_registry::vanilla_block_entity_types;
+use steel_registry::sound_event::SoundEventRef;
+use steel_registry::sound_events::{
+    BLOCK_CHEST_CLOSE, BLOCK_CHEST_OPEN, BLOCK_COPPER_CHEST_CLOSE, BLOCK_COPPER_CHEST_OPEN,
+    BLOCK_COPPER_CHEST_OXIDIZED_CLOSE, BLOCK_COPPER_CHEST_OXIDIZED_OPEN,
+    BLOCK_COPPER_CHEST_WEATHERED_CLOSE, BLOCK_COPPER_CHEST_WEATHERED_OPEN,
+};
+use steel_registry::{vanilla_block_entity_types, vanilla_block_tags::BlockTag};
 use steel_utils::{BlockPos, BlockStateId, DowncastType, DowncastTypeKey, locks::SyncMutex};
 
+use crate::behavior::blocks::WeatherState;
+use crate::behavior::waxables::get_normal_from_waxed_variant;
+use crate::behavior::weathering::get_weather_state;
 use crate::block_entity::randomizable_container::RandomizableContainer;
 use crate::block_entity::{BlockEntity, BlockEntityBase, ImplicitComponentGetter};
 use crate::inventory::container::Container;
@@ -31,47 +38,74 @@ use crate::inventory::lock::{ContainerRef, SharedContainer};
 use crate::inventory::openers_counter::ContainerOpenersCounter;
 use crate::world::World;
 
+/// Vanilla `ChestBlockEntity.onOpen/onClose`: hinge sounds come from the live
+/// `ChestBlock`, including after an oxidation or wax transformation keeps the BE.
+fn chest_hinge_sound(block: BlockRef, opening: bool) -> SoundEventRef {
+    if block.has_tag(&BlockTag::COPPER_CHESTS) {
+        let base = get_normal_from_waxed_variant(block).unwrap_or(block);
+        return match get_weather_state(base) {
+            Some(WeatherState::Weathered) => {
+                if opening {
+                    &BLOCK_COPPER_CHEST_WEATHERED_OPEN
+                } else {
+                    &BLOCK_COPPER_CHEST_WEATHERED_CLOSE
+                }
+            }
+            Some(WeatherState::Oxidized) => {
+                if opening {
+                    &BLOCK_COPPER_CHEST_OXIDIZED_OPEN
+                } else {
+                    &BLOCK_COPPER_CHEST_OXIDIZED_CLOSE
+                }
+            }
+            _ => {
+                if opening {
+                    &BLOCK_COPPER_CHEST_OPEN
+                } else {
+                    &BLOCK_COPPER_CHEST_CLOSE
+                }
+            }
+        };
+    }
+    if opening {
+        &BLOCK_CHEST_OPEN
+    } else {
+        &BLOCK_CHEST_CLOSE
+    }
+}
+
 /// Number of slots in a single chest block (3 rows of 9).
 pub const CHEST_SLOTS: usize = 27;
 
-/// Vanilla `ChestLidController.shouldBeOpen` latch: how many ticks the lid stays
-/// open after the last viewer closed (10 ticks, i.e. half a second).
-const LID_KEEP_OPEN_TICKS: i32 = 10;
-
-/// Vanilla `ChestBlockEntity.eventId` value for the lid animation.
-///
-/// The client animates a chest lid from this block event; without it the lid
-/// snaps instead of swinging.
+/// Vanilla `ChestBlockEntity.EVENT_SET_OPEN_COUNT`.
 const LID_EVENT_ID: i32 = 1;
 
-/// Vanilla `LidBlockEntity.getOpenNess`.
-///
-/// The client is never told the lid angle: it re-derives it from the event, the
-/// same way the server does here so other code can query it.
+/// Server counterpart of Vanilla `ChestLidController`.
 #[derive(Debug, Default)]
 struct ChestLidController {
-    open: bool,
-    open_ticks: f32,
-    ticks_since_last_open: i32,
+    should_be_open: bool,
+    openness: f32,
+    old_openness: f32,
 }
 
 impl ChestLidController {
-    /// Vanilla `ChestLidController.tickLid` with the `LID_KEEP_OPEN_TICKS` latch.
-    fn tick_lid(&mut self, openers: i32) {
-        if openers > 0 {
-            self.open = true;
-            self.ticks_since_last_open = 0;
-        } else if self.open {
-            self.ticks_since_last_open += 1;
-            if self.ticks_since_last_open > LID_KEEP_OPEN_TICKS {
-                self.open = false;
-            }
-        }
+    fn should_be_open(&mut self, should_be_open: bool) {
+        self.should_be_open = should_be_open;
+    }
 
-        // Vanilla lerps the angle by 0.1 per tick and clamps it to [0, 1].
-        let target = if self.open { 1.0 } else { 0.0 };
-        let delta = (target - self.open_ticks).clamp(-0.1, 0.1);
-        self.open_ticks = (self.open_ticks + delta).clamp(0.0, 1.0);
+    /// Vanilla `ChestLidController.tickLid`: exactly 0.1 per tick toward the
+    /// event-selected target, with no server-side close delay.
+    fn tick_lid(&mut self) {
+        self.old_openness = self.openness;
+        if !self.should_be_open && self.openness > 0.0 {
+            self.openness = (self.openness - 0.1).max(0.0);
+        } else if self.should_be_open && self.openness < 1.0 {
+            self.openness = (self.openness + 0.1).min(1.0);
+        }
+    }
+
+    fn openness(&self, partial_tick: f32) -> f32 {
+        self.old_openness + (self.openness - self.old_openness) * partial_tick
     }
 }
 
@@ -127,7 +161,8 @@ impl ChestBlockEntity {
             openers_counter: ContainerOpenersCounter::without_open_state(
                 &BLOCK_CHEST_OPEN,
                 &BLOCK_CHEST_CLOSE,
-            ),
+            )
+            .with_block_sound_resolver(chest_hinge_sound),
             loot: SyncMutex::new(RandomizableContainer::none()),
             lid: SyncMutex::new(ChestLidController::default()),
         }
@@ -148,6 +183,12 @@ impl ChestBlockEntity {
             pos,
             state,
         )
+    }
+
+    /// Vanilla `ChestBlockEntity.getOpenNess` for render-time lid interpolation.
+    #[must_use]
+    pub fn openness(&self, partial_tick: f32) -> f32 {
+        self.lid.lock().openness(partial_tick)
     }
 
     /// Viewer counter used for the double-chest lid animation and comparator.
@@ -178,21 +219,17 @@ impl BlockEntity for ChestBlockEntity {
         &self.base
     }
 
-    /// Vanilla `ChestBlockEntity.tick`.
-    ///
-    /// A chest has no `open` block state; the lid is animated purely by the
-    /// block event the server broadcasts when the lid starts to move, so the
-    /// only work here is driving the lid controller and emitting event 1 on the
-    /// transition.
-    fn tick(&self, world: &Arc<World>) {
-        let mut lid = self.lid.lock();
-        let was_open = lid.open;
-        lid.tick_lid(self.openers_counter.openers());
-        // Vanilla broadcasts the event whenever `shouldBeOpen` or `open`
-        // changes, which for a closed chest is exactly once per open.
-        if lid.open != was_open {
-            let pos = self.get_block_pos();
-            world.block_event(pos, self.base.block_state().get_block(), LID_EVENT_ID, 0);
+    /// Vanilla `ChestBlockEntity.lidAnimateTick`.
+    fn tick(&self, _world: &Arc<World>) {
+        self.lid.lock().tick_lid();
+    }
+
+    fn trigger_event(&self, event: i32, open_count: i32) -> bool {
+        if event == LID_EVENT_ID {
+            self.lid.lock().should_be_open(open_count > 0);
+            true
+        } else {
+            false
         }
     }
 
@@ -321,6 +358,42 @@ mod tests {
     use steel_registry::{init_vanilla_registry, vanilla_blocks, vanilla_items};
 
     #[test]
+    fn copper_chest_hinge_sounds_follow_live_oxidation_and_wax_variants() {
+        use steel_registry::vanilla_blocks;
+
+        init_vanilla_registry();
+        for (block, open, close) in [
+            (
+                &vanilla_blocks::COPPER_CHEST,
+                &BLOCK_COPPER_CHEST_OPEN,
+                &BLOCK_COPPER_CHEST_CLOSE,
+            ),
+            (
+                &vanilla_blocks::WAXED_EXPOSED_COPPER_CHEST,
+                &BLOCK_COPPER_CHEST_OPEN,
+                &BLOCK_COPPER_CHEST_CLOSE,
+            ),
+            (
+                &vanilla_blocks::WEATHERED_COPPER_CHEST,
+                &BLOCK_COPPER_CHEST_WEATHERED_OPEN,
+                &BLOCK_COPPER_CHEST_WEATHERED_CLOSE,
+            ),
+            (
+                &vanilla_blocks::WAXED_OXIDIZED_COPPER_CHEST,
+                &BLOCK_COPPER_CHEST_OXIDIZED_OPEN,
+                &BLOCK_COPPER_CHEST_OXIDIZED_CLOSE,
+            ),
+        ] {
+            assert_eq!(chest_hinge_sound(block, true).key, open.key);
+            assert_eq!(chest_hinge_sound(block, false).key, close.key);
+        }
+        assert_eq!(
+            chest_hinge_sound(&vanilla_blocks::CHEST, true).key,
+            BLOCK_CHEST_OPEN.key,
+        );
+    }
+
+    #[test]
     fn chest_holds_twenty_seven_slots() {
         init_vanilla_registry();
         let chest = ChestBlockEntity::new_chest(
@@ -440,37 +513,39 @@ mod tests {
     }
 
     #[test]
-    fn lid_opens_while_viewed_and_closes_after_the_latch() {
-        let mut lid = ChestLidController::default();
+    fn lid_event_immediately_selects_open_or_closed_target() {
+        init_vanilla_registry();
+        let chest = ChestBlockEntity::new_chest(
+            Weak::new(),
+            BlockPos::new(1, 2, 3),
+            vanilla_blocks::CHEST.default_state(),
+        );
+        assert!(chest.trigger_event(LID_EVENT_ID, 2));
+        assert!(chest.lid.lock().should_be_open);
+        chest.lid.lock().tick_lid();
+        assert!((chest.lid.lock().openness(1.0) - 0.1).abs() < f32::EPSILON);
 
-        // A viewer opens the chest: the lid starts moving up immediately.
-        lid.tick_lid(1);
-        assert!(lid.open);
-        assert!(lid.open_ticks > 0.0);
-
-        // Ten more ticks with the viewer gone keeps it open (vanilla's latch).
-        for _ in 0..LID_KEEP_OPEN_TICKS {
-            lid.tick_lid(0);
-            assert!(lid.open, "the lid must stay open for the latch window");
-        }
-
-        // Past the latch the lid closes again and the angle returns to 0.
-        for _ in 0..(LID_KEEP_OPEN_TICKS * 3) {
-            lid.tick_lid(0);
-        }
-        assert!(!lid.open);
-        assert_eq!(lid.open_ticks, 0.0);
+        assert!(chest.trigger_event(LID_EVENT_ID, 0));
+        assert!(!chest.lid.lock().should_be_open);
+        chest.lid.lock().tick_lid();
+        assert_eq!(chest.lid.lock().openness(1.0), 0.0);
+        assert!(!chest.trigger_event(2, 1));
     }
 
     #[test]
-    fn lid_angle_lerps_by_a_tenth_per_tick() {
+    fn lid_angle_moves_by_a_tenth_per_tick_without_a_close_latch() {
         let mut lid = ChestLidController::default();
-        lid.tick_lid(1);
-        // One tick moves the angle by vanilla's 0.1 step, never a snap.
-        assert!((lid.open_ticks - 0.1).abs() < f32::EPSILON);
+        lid.should_be_open(true);
         for _ in 0..20 {
-            lid.tick_lid(1);
+            lid.tick_lid();
         }
-        assert!((lid.open_ticks - 1.0).abs() < f32::EPSILON);
+        assert!((lid.openness(1.0) - 1.0).abs() < f32::EPSILON);
+        lid.should_be_open(false);
+        lid.tick_lid();
+        assert!((lid.openness(1.0) - 0.9).abs() < f32::EPSILON);
+        for _ in 0..20 {
+            lid.tick_lid();
+        }
+        assert_eq!(lid.openness(1.0), 0.0);
     }
 }

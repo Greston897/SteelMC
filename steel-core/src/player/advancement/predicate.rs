@@ -1162,7 +1162,7 @@ mod tests {
         use steel_registry::{init_vanilla_registry, vanilla_potions};
 
         init_vanilla_registry();
-        let contents = PotionContents::of(vanilla_potions::LONG_SWIFTNESS);
+        let contents = PotionContents::of(&vanilla_potions::LONG_SWIFTNESS);
         let context = TriggerContext::default().with_potion_contents(&contents);
         assert!(!matches_brewed_potion("{}", &TriggerContext::default()));
         assert!(matches_brewed_potion("{}", &context));
@@ -1209,7 +1209,7 @@ mod tests {
         let custom =
             MobEffectInstance::new(vanilla_mob_effects::SPEED, 200, 1, true, false, true, None);
         let contents = PotionContents::new(
-            Some(RegistryReference::new(vanilla_potions::LONG_SWIFTNESS)),
+            Some(RegistryReference::new(&vanilla_potions::LONG_SWIFTNESS)),
             None,
             vec![custom],
             None,

@@ -79,7 +79,7 @@ impl ChestBlock {
             .set_value(&BlockStateProperties::CHEST_TYPE, ChestType::Single)
     }
 
-    fn open_menu(
+    pub(super) fn open_menu(
         &self,
         world: &Arc<World>,
         pos: BlockPos,
@@ -131,13 +131,7 @@ impl ChestBlock {
 
 impl BlockBehavior for ChestBlock {
     fn tick(&self, state: BlockStateId, world: &Arc<World>, pos: BlockPos) {
-        if let Some(entity) = world.get_block_entity(pos)
-            && let Some(container) = entity.downcast_ref::<ChestBlockEntity>()
-        {
-            container
-                .openers_counter()
-                .recheck_openers(world, pos, state, state.get_block());
-        }
+        recheck_chest_openers(state, world, pos);
     }
 
     fn get_state_for_placement(&self, context: &BlockPlaceContext<'_>) -> Option<BlockStateId> {
@@ -185,12 +179,7 @@ impl BlockBehavior for ChestBlock {
         pos: BlockPos,
         state: BlockStateId,
     ) -> BlockEntityCreation {
-        BlockEntityCreation::from_registered_factory(BLOCK_ENTITIES.create(
-            &vanilla_block_entity_types::CHEST,
-            level,
-            pos,
-            state,
-        ))
+        create_chest_block_entity(level, pos, state)
     }
 
     /// Vanilla `ChestBlock.getTicker` returns `ChestBlockEntity::lidAnimateTick`.
@@ -203,14 +192,18 @@ impl BlockBehavior for ChestBlock {
         _state: BlockStateId,
         block_entity_type: BlockEntityTypeRef,
     ) -> Option<BlockEntityTicker> {
-        // Vanilla registers the same ticker for the plain and trapped chest.
-        if block_entity_type == &vanilla_block_entity_types::CHEST
-            || block_entity_type == &vanilla_block_entity_types::TRAPPED_CHEST
-        {
-            Some(BlockEntityTicker::for_entity_tick(block_entity_type))
-        } else {
-            None
-        }
+        chest_block_entity_ticker(block_entity_type)
+    }
+
+    fn trigger_event(
+        &self,
+        _state: BlockStateId,
+        world: &Arc<World>,
+        pos: BlockPos,
+        event: i32,
+        open_count: i32,
+    ) -> bool {
+        chest_trigger_event(world, pos, event, open_count)
     }
 
     fn has_analog_output_signal(&self, _state: BlockStateId) -> bool {
@@ -383,13 +376,18 @@ impl BlockBehavior for TrappedChestBlock {
         _state: BlockStateId,
         block_entity_type: BlockEntityTypeRef,
     ) -> Option<BlockEntityTicker> {
-        if block_entity_type == &vanilla_block_entity_types::TRAPPED_CHEST
-            || block_entity_type == &vanilla_block_entity_types::CHEST
-        {
-            Some(BlockEntityTicker::for_entity_tick(block_entity_type))
-        } else {
-            None
-        }
+        chest_block_entity_ticker(block_entity_type)
+    }
+
+    fn trigger_event(
+        &self,
+        _state: BlockStateId,
+        world: &Arc<World>,
+        pos: BlockPos,
+        event: i32,
+        open_count: i32,
+    ) -> bool {
+        chest_trigger_event(world, pos, event, open_count)
     }
 
     fn has_analog_output_signal(&self, _state: BlockStateId) -> bool {
@@ -407,8 +405,58 @@ impl BlockBehavior for TrappedChestBlock {
     }
 }
 
+/// Vanilla `BaseEntityBlock.triggerEvent` forwarding for chest lid events.
+pub(super) fn chest_trigger_event(
+    world: &Arc<World>,
+    pos: BlockPos,
+    event: i32,
+    open_count: i32,
+) -> bool {
+    world
+        .get_block_entity(pos)
+        .is_some_and(|entity| entity.trigger_event(event, open_count))
+}
+
+/// Shared `ChestBlock.tick`: refreshes stale viewer counts for wooden and copper chests.
+pub(super) fn recheck_chest_openers(state: BlockStateId, world: &Arc<World>, pos: BlockPos) {
+    if let Some(entity) = world.get_block_entity(pos)
+        && let Some(container) = entity.downcast_ref::<ChestBlockEntity>()
+    {
+        container
+            .openers_counter()
+            .recheck_openers(world, pos, state, state.get_block());
+    }
+}
+
+/// Creates the shared `minecraft:chest` block entity used by wooden and copper chests.
+pub(super) fn create_chest_block_entity(
+    level: Weak<World>,
+    pos: BlockPos,
+    state: BlockStateId,
+) -> BlockEntityCreation {
+    BlockEntityCreation::from_registered_factory(BLOCK_ENTITIES.create(
+        &vanilla_block_entity_types::CHEST,
+        level,
+        pos,
+        state,
+    ))
+}
+
+/// Vanilla `ChestBlock.getTicker`: both plain and trapped chests animate their lids.
+pub(super) fn chest_block_entity_ticker(
+    block_entity_type: BlockEntityTypeRef,
+) -> Option<BlockEntityTicker> {
+    if block_entity_type == &vanilla_block_entity_types::CHEST
+        || block_entity_type == &vanilla_block_entity_types::TRAPPED_CHEST
+    {
+        Some(BlockEntityTicker::for_entity_tick(block_entity_type))
+    } else {
+        None
+    }
+}
+
 /// Comparator signal from the Vanilla-composed chest inventory at `pos`.
-fn container_signal(world: &World, pos: BlockPos) -> i32 {
+pub(super) fn container_signal(world: &World, pos: BlockPos) -> i32 {
     let Some(containers) = super::chest_container::chest_containers_at(world, pos, false) else {
         return 0;
     };
@@ -444,9 +492,9 @@ fn connect_double_chest(state: BlockStateId, world: &Arc<World>, pos: BlockPos) 
             continue;
         }
         let this_type = if side == left {
-            ChestType::Right
-        } else {
             ChestType::Left
+        } else {
+            ChestType::Right
         };
         let other_type = match this_type {
             ChestType::Left => ChestType::Right,

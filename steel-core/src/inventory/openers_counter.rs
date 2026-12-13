@@ -32,6 +32,8 @@ pub struct OpenerHooks {
     pub close_sound: SoundEventRef,
     /// Whether the block has an `open` boolean state to drive.
     pub sets_open_state: bool,
+    /// Whether viewer-count changes emit chest lid block event 1.
+    pub emits_lid_events: bool,
 }
 
 /// Vanilla `ContainerOpenersCounter`.
@@ -43,6 +45,9 @@ pub struct ContainerOpenersCounter {
     openers: AtomicI32,
     max_interaction_range: AtomicU64,
     hooks: OpenerHooks,
+    /// Chest sounds are looked up from the current block so retained copper
+    /// chest entities follow oxidation and wax transformations.
+    sound_for_block: Option<fn(BlockRef, bool) -> SoundEventRef>,
 }
 
 impl ContainerOpenersCounter {
@@ -53,6 +58,7 @@ impl ContainerOpenersCounter {
             openers: AtomicI32::new(0),
             max_interaction_range: AtomicU64::new(0),
             hooks,
+            sound_for_block: None,
         }
     }
 
@@ -63,7 +69,18 @@ impl ContainerOpenersCounter {
             open_sound,
             close_sound,
             sets_open_state: false,
+            emits_lid_events: true,
         })
+    }
+
+    /// Resolves chest hinge sounds from the current block at each open/close.
+    #[must_use]
+    pub const fn with_block_sound_resolver(
+        mut self,
+        sound_for_block: fn(BlockRef, bool) -> SoundEventRef,
+    ) -> Self {
+        self.sound_for_block = Some(sound_for_block);
+        self
     }
 
     /// Tracks the greatest active opener reach (vanilla uses reach + 4 for its scan).
@@ -102,14 +119,14 @@ impl ContainerOpenersCounter {
         block: BlockRef,
         source: Option<&dyn Entity>,
     ) {
-        let openers = self.openers.fetch_add(1, Ordering::AcqRel) + 1;
-        self.notify_signal_change(world, pos, block);
-        if openers != 1 {
-            return;
+        let previous = self.openers.fetch_add(1, Ordering::AcqRel);
+        let current = previous + 1;
+        if previous == 0 {
+            self.on_open(world, pos, state, block);
+            self.container_event(world, pos, true, source);
+            world.schedule_block_tick_default(pos, block, 5);
         }
-        self.on_open(world, pos, state, block);
-        self.container_event(world, pos, true, source);
-        world.schedule_block_tick_default(pos, block, 5);
+        self.notify_signal_change(world, pos, block, current);
     }
 
     /// Vanilla `ContainerOpenersCounter.decrementOpeners`.
@@ -141,13 +158,13 @@ impl ContainerOpenersCounter {
             })
             .unwrap_or(0);
         let remaining = (old - 1).max(0);
-        if old != remaining {
-            self.notify_signal_change(world, pos, block);
-        }
         if old == 1 {
             self.max_interaction_range.store(0, Ordering::Release);
             self.on_close(world, pos, state, block);
             self.container_event(world, pos, false, source);
+        }
+        if old != remaining {
+            self.notify_signal_change(world, pos, block, remaining);
         }
         remaining
     }
@@ -202,15 +219,15 @@ impl ContainerOpenersCounter {
         self.max_interaction_range
             .store(max_range.to_bits(), Ordering::Release);
         let old = self.openers.swap(actual, Ordering::AcqRel);
-        if old != actual {
-            self.notify_signal_change(world, pos, block);
-        }
         if old == 0 && actual > 0 {
             self.on_open(world, pos, state, block);
             self.container_event(world, pos, true, None);
         } else if old > 0 && actual == 0 {
             self.on_close(world, pos, state, block);
             self.container_event(world, pos, false, None);
+        }
+        if old != actual {
+            self.notify_signal_change(world, pos, block, actual);
         }
         if self.hooks.sets_open_state {
             self.sync_open_state(world, pos, state, block, actual > 0);
@@ -239,11 +256,16 @@ impl ContainerOpenersCounter {
         world.game_event(event, pos, &GameEventContext::new(source, None));
     }
 
-    #[expect(
-        clippy::unused_self,
-        reason = "the helper mirrors the vanilla signature"
-    )]
-    fn notify_signal_change(&self, world: &Arc<World>, pos: BlockPos, block: BlockRef) {
+    fn notify_signal_change(
+        &self,
+        world: &Arc<World>,
+        pos: BlockPos,
+        block: BlockRef,
+        current: i32,
+    ) {
+        if self.hooks.emits_lid_events {
+            world.block_event(pos, block, 1, current);
+        }
         if block == &TRAPPED_CHEST {
             world.update_neighbors_at(pos, block);
             world.update_neighbors_at(pos.below(), block);
@@ -254,14 +276,20 @@ impl ContainerOpenersCounter {
         if self.hooks.sets_open_state {
             self.sync_open_state(world, pos, state, block, true);
         }
-        world.play_block_sound(self.hooks.open_sound, pos, 0.5, 0.5, None);
+        let sound = self
+            .sound_for_block
+            .map_or(self.hooks.open_sound, |resolve| resolve(block, true));
+        world.play_block_sound(sound, pos, 0.5, 0.5, None);
     }
 
     fn on_close(&self, world: &Arc<World>, pos: BlockPos, state: BlockStateId, block: BlockRef) {
         if self.hooks.sets_open_state {
             self.sync_open_state(world, pos, state, block, false);
         }
-        world.play_block_sound(self.hooks.close_sound, pos, 0.5, 0.5, None);
+        let sound = self
+            .sound_for_block
+            .map_or(self.hooks.close_sound, |resolve| resolve(block, false));
+        world.play_block_sound(sound, pos, 0.5, 0.5, None);
     }
 
     #[expect(
@@ -301,6 +329,7 @@ mod tests {
             open_sound: &BLOCK_BARREL_OPEN,
             close_sound: &BLOCK_BARREL_CLOSE,
             sets_open_state: true,
+            emits_lid_events: false,
         });
         assert_eq!(counter.openers(), 0);
         counter.openers.fetch_add(1, Ordering::AcqRel);

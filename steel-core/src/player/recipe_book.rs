@@ -519,7 +519,7 @@ mod tests {
     use std::io::Cursor;
 
     use steel_registry::item_stack_template::ItemStackTemplate;
-    use steel_registry::{RegistryEntry as _, init_vanilla_registry, vanilla_items};
+    use steel_registry::{init_vanilla_registry, vanilla_items};
     use steel_utils::codec::VarInt;
     use steel_utils::serial::{ReadFrom as _, WriteTo as _};
 
@@ -795,7 +795,7 @@ mod tests {
             .expect("brewing_reagent property set")
             .1;
         assert_eq!(inputs.len(), 3);
-        assert!(!inputs.contains(&vanilla_items::GLASS_BOTTLE.id() as i32));
+        assert!(!inputs.contains(&(vanilla_items::GLASS_BOTTLE.id() as i32)));
         for item in [
             &*vanilla_items::GUNPOWDER,
             &*vanilla_items::DRAGON_BREATH,
