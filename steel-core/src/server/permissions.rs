@@ -188,24 +188,21 @@ impl Server {
         }
 
         let mut states = self.player_permission_states.read().clone();
-        let listed = match self.player_data_storage.load_operator_list().await? {
-            Some(operators) => {
-                let revoked = strip_operators(&mut states, &operators);
-                if revoked > 0 {
-                    log::info!("Revoked operator from {revoked} player(s) missing from ops.json");
-                }
-                operators
-            }
-            // No file: nobody is an operator, as in vanilla. Any `op` still in
-            // memory is stale and is stripped so the rewritten file matches.
-            None => {
-                let revoked = strip_operators(&mut states, &[]);
-                if revoked > 0 {
-                    log::info!("Revoked operator from {revoked} player(s): ops.json is missing");
-                }
-                Vec::new()
-            }
-        };
+        // No file means nobody is an operator, as in vanilla: `op` is not stored
+        // in `permissions.json`, so an empty list is the only consistent answer
+        // and any `op` still in memory is stale. The rewritten file matches.
+        let stored = self.player_data_storage.load_operator_list().await?;
+        let missing = stored.is_none();
+        let listed = stored.unwrap_or_default();
+        let revoked = strip_operators(&mut states, &listed);
+        if revoked > 0 {
+            let reason = if missing {
+                "ops.json is missing"
+            } else {
+                "missing from ops.json"
+            };
+            log::info!("Revoked operator from {revoked} player(s): {reason}");
+        }
         for uuid in &listed {
             let state = states.get(*uuid).cloned().unwrap_or_default();
             if !state.groups().iter().any(|group| group == OP_GROUP) {

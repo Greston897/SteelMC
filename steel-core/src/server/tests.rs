@@ -4795,10 +4795,8 @@ fn a_missing_ops_file_grants_no_operator_and_is_rebuilt_empty() {
             let first = offline_server(runtime, &save_root, UNROUTABLE_SERVICES)
                 .await
                 .expect("the first server should start");
-            let states = permission_index(&[(
-                operator_uuid,
-                vec!["builder".to_owned(), "op".to_owned()],
-            )]);
+            let states =
+                permission_index(&[(operator_uuid, vec!["builder".to_owned(), "op".to_owned()])]);
             *first.player_permission_states.write() = states;
             first
                 .write_permission_files()
