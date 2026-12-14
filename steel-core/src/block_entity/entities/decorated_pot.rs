@@ -564,9 +564,15 @@ mod tests {
     #[test]
     fn custom_data_merges_recursively_without_replacing_stored_components() {
         let pot = empty_pot();
-        pot.set_decorations(four_decorations());
+        let decorations = four_decorations();
+        pot.set_decorations(decorations.clone());
         let mut placed_from = ItemStack::new(&vanilla_items::DECORATED_POT);
         placed_from.set(REPAIR_COST, 3_i32);
+        // Applying an item stack intentionally resets implicit components from
+        // that stack's prototype. Supply the existing values so this test
+        // isolates custom-only loading and stored-component preservation.
+        placed_from.set(POT_DECORATIONS, decorations);
+        placed_from.set(CONTAINER, ItemContainerContents::empty());
         pot.apply_components_from_item_stack(&placed_from);
 
         let mut sherds = NbtCompound::new();
