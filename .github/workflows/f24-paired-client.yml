@@ -1,0 +1,198 @@
+name: F-24 Decorated Pot Paired Client
+
+on:
+  push:
+    paths:
+      - '.ci/f24_*'
+      - '.ci/test_f24_*.py'
+      - '.github/workflows/f24-paired-client.yml'
+      - 'steel-core/src/behavior/blocks/container/block_entity_blocks*.rs'
+      - 'steel-core/src/block_entity/entities/decorated_pot.rs'
+      - 'steel-core/src/block_entity/mod.rs'
+      - 'steel-core/src/behavior/items/block_item.rs'
+      - 'steel-core/src/behavior/items/game_master_block_item.rs'
+      - 'steel-core/src/player/game_mode/block_interaction.rs'
+      - 'steel-core/src/player/game_mode/item_interaction.rs'
+      - 'steel-registry/src/data_components/components/pot_decorations.rs'
+  pull_request:
+    paths:
+      - '.ci/f24_*'
+      - '.ci/test_f24_*.py'
+      - '.github/workflows/f24-paired-client.yml'
+      - 'steel-core/src/behavior/blocks/container/block_entity_blocks*.rs'
+      - 'steel-core/src/block_entity/entities/decorated_pot.rs'
+      - 'steel-core/src/block_entity/mod.rs'
+      - 'steel-core/src/behavior/items/block_item.rs'
+      - 'steel-core/src/behavior/items/game_master_block_item.rs'
+      - 'steel-core/src/player/game_mode/block_interaction.rs'
+      - 'steel-core/src/player/game_mode/item_interaction.rs'
+      - 'steel-registry/src/data_components/components/pot_decorations.rs'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: f24-paired-client-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  paired-client:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: FlintTestMC/FlintCLI
+          ref: 8b5a3f30692472c23674e18d5ae1041299b939d7
+          path: FlintCLI
+      - uses: actions/checkout@v4
+        with:
+          repository: azalea-rs/azalea
+          ref: b18059bd055ede990472e45ac86fc24cb37a346b
+          path: azalea-f24
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: vanilla-evidence-optimized-no-lto
+          cache-on-failure: true
+      - name: Check differential harness unit tests
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 -m unittest discover -s .ci -p 'test_f24_*.py' -v
+      - name: Build pinned Azalea 26.3 F-24 client
+        env:
+          CARGO_BUILD_JOBS: 2
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/f24-client
+        run: |
+          set -euo pipefail
+          cp -a FlintCLI "$RUNNER_TEMP/flint-cli"
+          cd "$RUNNER_TEMP/flint-cli"
+          cat > rust-toolchain.toml <<'EOF'
+          [toolchain]
+          channel = "nightly-2026-11-24"
+          components = ["rustfmt", "clippy"]
+          EOF
+          mkdir -p src/bin
+          cp "$GITHUB_WORKSPACE/.ci/f24_client.rs" src/bin/f24.rs
+          python3 "$GITHUB_WORKSPACE/.ci/f24_instrument_azalea.py" "$GITHUB_WORKSPACE/azalea-f24"
+          python3 "$GITHUB_WORKSPACE/.ci/f24_instrument_flint.py" src/bot.rs Cargo.toml "$GITHUB_WORKSPACE/azalea-f24"
+          git -C "$GITHUB_WORKSPACE/azalea-f24" diff > /tmp/f24-azalea-codec-backport.diff
+          git diff -- src/bot.rs Cargo.toml > /tmp/f24-flint-instrumentation.diff
+          { cargo update && cargo build --bin f24; } \
+            2>&1 | tee /tmp/f24-client-build.log
+      - name: Fetch verified official Vanilla 26.3
+        run: python3 .ci/download_vanilla_server.py
+      - name: Run all scenarios on official Vanilla 26.3 first
+        timeout-minutes: 25
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          set -o pipefail
+          python3 .ci/f24_paired_client.py --engine vanilla \
+            --vanilla-jar server.jar --steel-binary target/evidence/steel \
+            --client target/f24-client/debug/f24 \
+            --workdir "$RUNNER_TEMP/f24-worlds" --output "$RUNNER_TEMP/f24-evidence" \
+            2>&1 | tee /tmp/f24-vanilla-run.log
+      - name: Build actual Steel executable
+        env:
+          CARGO_BUILD_JOBS: 2
+        run: |
+          set -o pipefail
+          cargo build -p steel --profile evidence 2>&1 | tee /tmp/f24-steel-build.log
+      - name: Run identical scenarios on Steel second
+        timeout-minutes: 25
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          set -o pipefail
+          python3 .ci/f24_paired_client.py --engine steel \
+            --vanilla-jar server.jar --steel-binary target/evidence/steel \
+            --client target/f24-client/debug/f24 \
+            --workdir "$RUNNER_TEMP/f24-worlds" --output "$RUNNER_TEMP/f24-evidence" \
+            2>&1 | tee /tmp/f24-steel-run.log
+      - name: Compare complete paired protocol and server evidence
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          set -o pipefail
+          python3 .ci/f24_paired_client.py --compare-only \
+            --vanilla-jar server.jar --steel-binary target/evidence/steel \
+            --client target/f24-client/debug/f24 \
+            --workdir "$RUNNER_TEMP/f24-worlds" --output "$RUNNER_TEMP/f24-evidence" \
+            2>&1 | tee /tmp/f24-compare.log
+      - name: Publish paired evidence summary and diagnostics
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          if [ -f source.json ]; then cp source.json /tmp/f24-vanilla-source.json; fi
+          args=()
+          for path in /tmp/f24-client-build.log /tmp/f24-azalea-codec-backport.diff \
+                      /tmp/f24-flint-instrumentation.diff \
+                      /tmp/f24-vanilla-run.log /tmp/f24-steel-run.log /tmp/f24-compare.log \
+                      "$RUNNER_TEMP/f24-evidence/comparison.json" \
+                      "$RUNNER_TEMP/f24-evidence/comparison-summary.json" \
+                      "$RUNNER_TEMP/f24-evidence/vanilla/diagnostic-summary.json" \
+                      "$RUNNER_TEMP/f24-evidence/steel/diagnostic-summary.json" \
+                      "$RUNNER_TEMP/f24-evidence/vanilla/manifest.json" \
+                      "$RUNNER_TEMP/f24-evidence/steel/manifest.json" \
+                      "$RUNNER_TEMP/f24-evidence/vanilla/failed-case.json" \
+                      "$RUNNER_TEMP/f24-evidence/steel/failed-case.json"; do
+            [ ! -f "$path" ] || args+=("$path")
+          done
+          if [ "${#args[@]}" -gt 0 ]; then
+            python3 .ci/report.py 'F-24 decorated pot paired protocol client' "${args[@]}"
+          fi
+      - name: Publish full recoverable logs
+        if: always()
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python3 .ci/publish_full_logs.py 'f24-paired-client' \
+            /tmp/f24-*.log "$RUNNER_TEMP/f24-evidence"/*/server-*.log \
+            "$RUNNER_TEMP/f24-evidence"/*/rcon-transcript.json \
+            "$RUNNER_TEMP/f24-evidence"/*/client-logs/*.log
+      - name: Upload complete raw protocol evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: f24-paired-client-evidence
+          path: |
+            ${{ runner.temp }}/f24-evidence
+            /tmp/f24-*-run.log
+            /tmp/f24-compare.log
+            /tmp/f24-steel-build.log
+            /tmp/f24-client-build.log
+            /tmp/f24-azalea-codec-backport.diff
+            /tmp/f24-flint-instrumentation.diff
+            /tmp/f24-vanilla-source.json
+          if-no-files-found: warn
+      - name: State exact evidence boundary in job summary
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          path = Path(os.environ['RUNNER_TEMP']) / 'f24-evidence/comparison.json'
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
+              out.write('## F-24 specialized paired protocol client\n\n')
+              if not path.exists():
+                  out.write('No complete paired comparison; inspect the failing engine manifest and client logs.\n')
+              else:
+                  data = json.loads(path.read_text())
+                  out.write(f"- Result: **{'PASS' if data['passed'] else 'FAIL'}**\n")
+                  out.write(f"- Matched cases: **{data['matched_cases']}/{data['paired_cases']}**\n")
+                  out.write(f"- RCON semantic assertions per engine: **{data['server_assertions_per_engine']}**\n")
+                  out.write(f"- Protocol assertions per engine: **{data['protocol_assertions_per_engine']}**\n")
+                  out.write('- Reference: official Vanilla 26.3 ran first; identical pinned Azalea 26.3 scenarios ran on Steel.\n')
+              out.write('\n**Human-live = NOT RUN.** This protocol client does not verify rendered sherd models, ')
+              out.write('wobble/particle pixels, audible output, visual GUI layout, F3, or manual mouse ergonomics.\n')
+          PY

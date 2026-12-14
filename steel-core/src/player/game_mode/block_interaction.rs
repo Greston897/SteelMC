@@ -450,7 +450,7 @@ mod tests {
     use steel_registry::data_components::components::PotDecorations;
     use steel_registry::data_components::vanilla_components::{CONTAINER, POT_DECORATIONS};
     use steel_registry::{vanilla_blocks, vanilla_items};
-    use steel_utils::ChunkPos;
+    use steel_utils::{ChunkPos, types::UpdateFlags};
 
     #[test]
     fn use_item_on_rejects_non_finite_hit_locations() {
