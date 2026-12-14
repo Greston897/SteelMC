@@ -176,15 +176,23 @@ class EngineServer:
                 time.sleep(0.4)
         else:
             raise TimeoutError(f'{self.engine} did not become RCON-ready; see {log_path}')
+        self.ensure_probe()
         # Vanilla 26.3 has no legacy always-loaded spawn chunk guarantee here.
         # FillCommand validates both corners with getLoadedBlockPos, so pin the
         # complete 8x6-chunk test area before any world mutation on either engine.
         self.ensure_test_chunks()
         if initialize:
             self.initialize_world()
-        elif not smoke.probe_reply(self.cmd('scoreboard players get probe ci')):
-            self.cmd('scoreboard objectives add ci dummy')
-            self.cmd('scoreboard players set probe ci 731')
+
+    def ensure_probe(self):
+        if smoke.probe_reply(self.cmd('scoreboard players get probe ci', allow_error=True)):
+            return
+        # On a restart the objective normally already exists; on a fresh world
+        # both creation and marker initialization are required before `check`.
+        self.cmd('scoreboard objectives add ci dummy', allow_error=True)
+        self.cmd('scoreboard players set probe ci 731')
+        if not smoke.probe_reply(self.cmd('scoreboard players get probe ci')):
+            raise AssertionError(f'{self.engine}: failed to initialize the RCON probe')
 
     def ensure_test_chunks(self):
         self.cmd('forceload add -64 -48 63 47')
@@ -203,8 +211,6 @@ class EngineServer:
         return reply
 
     def initialize_world(self):
-        self.cmd('scoreboard objectives add ci dummy')
-        self.cmd('scoreboard players set probe ci 731')
         self.cmd(f'fill -56 {PLATFORM_Y} -40 56 {PLATFORM_Y} 40 minecraft:stone')
         self.check(f'block 0 {PLATFORM_Y} 0 minecraft:stone', wait=120)
         for rule, value in [
