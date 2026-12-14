@@ -115,8 +115,8 @@ jobs:
           args=()
           for path in /tmp/f23-vanilla-run.log /tmp/f23-steel-run.log /tmp/f23-compare.log \
                       "$RUNNER_TEMP/f23-evidence/comparison.json" \
-                      "$RUNNER_TEMP/f23-evidence/vanilla/rcon-transcript.json" \
-                      "$RUNNER_TEMP/f23-evidence/steel/rcon-transcript.json" \
+                      "$RUNNER_TEMP/f23-evidence/vanilla/diagnostic-summary.json" \
+                      "$RUNNER_TEMP/f23-evidence/steel/diagnostic-summary.json" \
                       "$RUNNER_TEMP/f23-evidence/vanilla/manifest.json" \
                       "$RUNNER_TEMP/f23-evidence/steel/manifest.json"; do
             [ ! -f "$path" ] || args+=("$path")
@@ -133,6 +133,7 @@ jobs:
         run: |
           python3 .ci/publish_full_logs.py 'f23-paired-client' \
             /tmp/f23-*.log "$RUNNER_TEMP/f23-evidence"/*/server-*.log \
+            "$RUNNER_TEMP/f23-evidence"/*/rcon-transcript.json \
             "$RUNNER_TEMP/f23-evidence"/*/client-logs/*.log
       - name: Upload complete raw protocol evidence
         if: always()

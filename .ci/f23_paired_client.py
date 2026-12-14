@@ -176,11 +176,20 @@ class EngineServer:
                 time.sleep(0.4)
         else:
             raise TimeoutError(f'{self.engine} did not become RCON-ready; see {log_path}')
+        # Vanilla 26.3 has no legacy always-loaded spawn chunk guarantee here.
+        # FillCommand validates both corners with getLoadedBlockPos, so pin the
+        # complete 8x6-chunk test area before any world mutation on either engine.
+        self.ensure_test_chunks()
         if initialize:
             self.initialize_world()
         elif not smoke.probe_reply(self.cmd('scoreboard players get probe ci')):
             self.cmd('scoreboard objectives add ci dummy')
             self.cmd('scoreboard players set probe ci 731')
+
+    def ensure_test_chunks(self):
+        self.cmd('forceload add -64 -48 63 47')
+        for pos in [(-56, -40), (56, 40)]:
+            self.check(f'loaded {pos[0]} {PLATFORM_Y} {pos[1]}', wait=120)
 
     def cmd(self, command, allow_error=False):
         reply = self.rcon.command(command)
@@ -331,6 +340,17 @@ class EngineServer:
         }
         (self.output / 'manifest.json').write_text(json.dumps(payload, indent=2))
         (self.output / 'rcon-transcript.json').write_text(json.dumps(self.transcript, indent=2))
+        diagnostic = {
+            'engine': self.engine,
+            'status': status,
+            'error': error,
+            'transcript_entries': len(self.transcript),
+            'first_entries': self.transcript[:16],
+            'last_entries': self.transcript[-8:],
+            'completed_cases': list(self.cases),
+            'failed_assertions': [a for a in self.assertions if not a.get('passed')],
+        }
+        (self.output / 'diagnostic-summary.json').write_text(json.dumps(diagnostic, indent=2))
 
 
 class ClientRunner:
