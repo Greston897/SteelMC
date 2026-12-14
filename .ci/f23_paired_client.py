@@ -672,9 +672,12 @@ def run_engine(engine, client_binary):
 
             def automate(process, _parts, pos=pos, hopper=hopper, barrel=barrel, lock=lock,
                          comparator=comparator, wire=wire, case=reconnect_case):
+                # Power the future hopper position first. RCON transports may
+                # space commands across ticks; placing an enabled hopper first
+                # gives it a legitimate window to pull one item before locking.
+                engine.cmd(f'setblock {xyz(lock)} minecraft:redstone_block')
                 engine.cmd(f'setblock {xyz(hopper)} minecraft:hopper[facing=east]')
                 engine.cmd(f'setblock {xyz(barrel)} minecraft:barrel[facing=up]')
-                engine.cmd(f'setblock {xyz(lock)} minecraft:redstone_block')
                 engine.cmd(f'setblock {comparator[0]} {comparator[1] - 1} {comparator[2]} minecraft:stone')
                 engine.cmd(f'setblock {wire[0]} {wire[1] - 1} {wire[2]} minecraft:stone')
                 # Diode FACING points toward its input: read the chest to the
@@ -685,6 +688,10 @@ def run_engine(engine, client_binary):
                                     f'block {xyz(hopper)} minecraft:hopper[facing=east,enabled=false]')
                 engine.record_check(case, 'comparator_nonempty_signal_1',
                                     f'block {xyz(wire)} minecraft:redstone_wire[power=1]')
+                engine.record_observation(case, 'locked_chest_nbt', f'data get block {xyz(pos)}')
+                engine.record_observation(case, 'locked_hopper_nbt', f'data get block {xyz(hopper)}')
+                engine.record_check(case, 'locked_hopper_own_inventory_empty',
+                                    f'data block {xyz(hopper)} {{Items:[]}}')
                 engine.record_check(case, 'locked_hopper_retains_chest_stack',
                                     f'data block {xyz(pos)} {stack_nbt(0, "diamond", 64)}')
                 engine.observe(f'data block {xyz(barrel)} {{Items:[]}}', seconds=0.5)
