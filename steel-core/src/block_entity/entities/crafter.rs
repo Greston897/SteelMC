@@ -713,6 +713,11 @@ mod tests {
             let mut container = crafter.container.lock();
             container.set_item(0, ItemStack::with_count(&OAK_PLANKS, 8));
             container.set_item(4, ItemStack::with_count(&OAK_PLANKS, 7));
+            // Vanilla also treats a later empty slot as a zero-sized smaller
+            // stack. Fill the tail so only slot 4 changes between assertions.
+            for slot in 5..9 {
+                container.set_item(slot, ItemStack::with_count(&OAK_PLANKS, 8));
+            }
             assert!(!container.can_place_item(0, &ItemStack::new(&OAK_PLANKS)));
             container.set_item(4, ItemStack::empty());
             assert!(!container.can_place_item(0, &ItemStack::new(&OAK_PLANKS)));

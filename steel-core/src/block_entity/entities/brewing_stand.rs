@@ -865,7 +865,11 @@ mod tests {
             lingering.potion_key(),
             Some(Identifier::vanilla_static("water"))
         );
-        assert!(container.get_item(INGREDIENT_SLOT).is_empty());
+        // `Items.DRAGON_BREATH` declares `craftRemainder(GLASS_BOTTLE)`;
+        // Vanilla `doBrew` places it in the exhausted ingredient slot.
+        let remainder = container.get_item(INGREDIENT_SLOT);
+        assert!(remainder.is(&vanilla_items::GLASS_BOTTLE));
+        assert_eq!(remainder.count(), 1);
         assert_eq!(stand.fuel(), 18);
     }
 

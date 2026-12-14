@@ -908,9 +908,12 @@ fn crafter_dispenses_main_result_before_slot_ordered_remainders() {
     assert!(crafter.dispense_from(&fixture.world));
     let output = output.lock();
     assert!(output.get_item(0).is(&vanilla_items::CAKE));
-    for slot in 1..=3 {
-        assert!(output.get_item(slot).is(&vanilla_items::BUCKET));
-    }
+    // Each `dispenseItem` call uses `HopperBlockEntity.addItem`; empty buckets
+    // stack to 16, so the three slot-ordered remainders merge into slot 1.
+    let buckets = output.get_item(1);
+    assert!(buckets.is(&vanilla_items::BUCKET));
+    assert_eq!(buckets.count(), 3);
+    assert!(output.items()[2..].iter().all(ItemStack::is_empty));
     assert!(grid.lock().items().iter().all(ItemStack::is_empty));
 }
 
@@ -993,9 +996,15 @@ fn double_chest_target_is_right_then_left_from_either_half_and_notifies_both() {
             .expect("right chest entity"),
     )
     .expect("right chest container");
-    right
-        .lock()
-        .set_item(0, ItemStack::with_count(&vanilla_items::STONE, 63));
+    {
+        let mut right_guard = right.lock();
+        right_guard.set_item(0, ItemStack::with_count(&vanilla_items::STONE, 63));
+        // Leave no earlier empty RIGHT slots: the ordered 54-slot pass must
+        // top up RIGHT 0, skip full RIGHT 1..26, then continue into LEFT 0.
+        for slot in 1..27 {
+            right_guard.set_item(slot, ItemStack::with_count(&vanilla_items::STONE, 64));
+        }
+    }
 
     for queried in [left_pos, right_pos] {
         let target = container_target_at(world, queried).expect("compound chest target");
