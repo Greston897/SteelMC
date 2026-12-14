@@ -191,14 +191,18 @@ impl BlockItem {
         let Some(block_entity) = context.world.get_block_entity(pos) else {
             return;
         };
-        if block_entity.get_type().key != block_entity_type {
+        let placed_type = block_entity.get_type();
+        if placed_type.key != block_entity_type {
             return;
         }
-        if let Err(error) = block_entity.load_with_owned_components(&payload) {
-            log::warn!(
-                "failed to restore block-entity item data at {pos:?} for {block_entity_type}: {error}"
-            );
+        if placed_type.only_op_can_set_nbt
+            && !context
+                .player()
+                .is_some_and(Player::has_game_master_permissions)
+        {
+            return;
         }
+        block_entity.load_custom_data(&payload);
     }
 
     fn update_block_entity_components(context: &BlockPlaceContext<'_>, pos: BlockPos) {

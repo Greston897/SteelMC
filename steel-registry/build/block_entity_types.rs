@@ -54,11 +54,17 @@ pub(crate) fn build() -> TokenStream {
             .map(|block_name| Ident::new(&block_name.to_shouty_snake_case(), Span::call_site()));
 
         let key = quote! { Identifier::vanilla_static(#block_entity_type_name_str) };
+        // Vanilla `BlockEntityTypes.OP_ONLY_CUSTOM_DATA`.
+        let only_op_can_set_nbt = matches!(
+            block_entity_type_name.as_str(),
+            "command_block" | "lectern" | "sign" | "hanging_sign" | "mob_spawner" | "trial_spawner"
+        );
 
         stream.extend(quote! {
             pub static #block_entity_type_ident: BlockEntityType = BlockEntityType {
                 key: #key,
                 valid_blocks: &[#(&vanilla_blocks::#valid_block_idents),*],
+                only_op_can_set_nbt: #only_op_can_set_nbt,
             };
         });
         register_stream.extend(quote! {

@@ -57,6 +57,7 @@ use steel_registry::{
 use steel_utils::{
     BlockPos, BlockStateId, ErasedType,
     locks::{SyncMutex, SyncRwLock},
+    nbt::{merge_nbt_compounds, nbt_compounds_equal},
 };
 
 pub use components::ImplicitComponentGetter;
@@ -442,10 +443,44 @@ pub trait BlockEntity: ErasedType + Send + Sync {
     /// chunk data from the server.
     fn load_additional(&self, nbt: &BorrowedNbtCompound<'_>);
 
+    /// Loads only entity-specific data, leaving the base component map intact.
+    fn load_custom_only(&self, nbt: &BorrowedNbtCompound<'_>) {
+        self.load_additional(nbt);
+    }
+
     /// Loads entity-specific data and the base block-entity component map.
     fn load_with_components(&self, nbt: &BorrowedNbtCompound<'_>) {
         self.load_additional(nbt);
         self.base().load_components(nbt);
+    }
+
+    /// Applies typed item custom data with Vanilla `TypedEntityData.loadInto`
+    /// semantics: recursively merge into `saveCustomOnly`, load custom fields
+    /// only, and mark the entity changed only when the merged data differs.
+    fn load_custom_data(&self, payload: &NbtCompound) -> bool {
+        let before = self.save_custom_only();
+        let mut merged = before.clone();
+        merge_nbt_compounds(&mut merged, payload);
+        if nbt_compounds_equal(&before, &merged) {
+            return false;
+        }
+
+        let mut encoded = Vec::new();
+        merged.write(&mut encoded);
+        let borrowed = match read_borrowed_compound(&mut Cursor::new(encoded.as_slice())) {
+            Ok(borrowed) => borrowed,
+            Err(error) => {
+                log::warn!(
+                    "Failed to reborrow custom data for block entity {} at {:?}: {error}",
+                    self.get_type().key,
+                    self.get_block_pos(),
+                );
+                return false;
+            }
+        };
+        self.load_custom_only(&borrowed);
+        self.set_changed();
+        true
     }
 
     /// Reads the components this entity represents through its own fields.

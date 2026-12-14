@@ -11,6 +11,8 @@ pub struct BlockEntityType {
     pub key: Identifier,
     /// Blocks for which vanilla accepts this block entity type.
     pub valid_blocks: &'static [BlockRef],
+    /// Whether placing typed custom NBT requires `Player.canUseGameMasterBlocks`.
+    pub only_op_can_set_nbt: bool,
 }
 
 impl BlockEntityType {
@@ -115,6 +117,7 @@ mod tests {
         let alternate = Box::leak(Box::new(BlockEntityType {
             key: Identifier::new_static("test", "alternate_barrel"),
             valid_blocks,
+            only_op_can_set_nbt: false,
         }));
         let mut registry = BlockEntityTypeRegistry::new();
 
@@ -123,5 +126,30 @@ mod tests {
 
         assert!(registry.has_block_entity(&vanilla_blocks::BARREL));
         assert_eq!(registry.iter().count(), 2);
+    }
+
+    #[test]
+    fn op_only_custom_data_matches_the_vanilla_set() {
+        init_vanilla_registry();
+        let mut actual = crate::REGISTRY
+            .block_entity_types
+            .iter()
+            .filter(|(_, block_entity_type)| block_entity_type.only_op_can_set_nbt)
+            .map(|(_, block_entity_type)| block_entity_type.key.path.as_ref())
+            .collect::<Vec<_>>();
+        actual.sort_unstable();
+        assert_eq!(
+            actual,
+            [
+                "command_block",
+                "hanging_sign",
+                "lectern",
+                "mob_spawner",
+                "sign",
+                "trial_spawner",
+            ]
+        );
+        assert!(!vanilla_block_entity_types::DECORATED_POT.only_op_can_set_nbt);
+        assert!(!vanilla_block_entity_types::JUKEBOX.only_op_can_set_nbt);
     }
 }

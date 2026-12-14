@@ -428,7 +428,9 @@ mod tests {
     use std::str::FromStr as _;
 
     use steel_registry::data_components::components::{BlockEntityData, CustomData};
-    use steel_registry::data_components::vanilla_components::{BLOCK_ENTITY_DATA, MAX_STACK_SIZE};
+    use steel_registry::data_components::vanilla_components::{
+        BLOCK_ENTITY_DATA, MAX_STACK_SIZE, REPAIR_COST,
+    };
     use steel_registry::{init_vanilla_registry, vanilla_blocks, vanilla_items};
     use steel_utils::Identifier;
 
@@ -527,7 +529,7 @@ mod tests {
             Some("minecraft:chests/simple_dungeon")
         );
 
-        let mut with_both = saved.clone();
+        let mut with_both = saved;
         with_both.insert("item", ItemStack::new(&vanilla_items::EMERALD).to_nbt_tag());
         let restored = empty_pot();
         restored.load_with_owned_components(&with_both).unwrap();
@@ -557,6 +559,39 @@ mod tests {
         assert_eq!(collected.get(POT_DECORATIONS), Some(four_decorations()));
         assert_eq!(collected.get(CONTAINER), Some(contents));
         assert!(pot.save_custom_only().contains("sherds"));
+    }
+
+    #[test]
+    fn custom_data_merges_recursively_without_replacing_stored_components() {
+        let pot = empty_pot();
+        pot.set_decorations(four_decorations());
+        let mut placed_from = ItemStack::new(&vanilla_items::DECORATED_POT);
+        placed_from.set(REPAIR_COST, 3_i32);
+        pot.apply_components_from_item_stack(&placed_from);
+
+        let mut sherds = NbtCompound::new();
+        sherds.insert(
+            "front",
+            ItemStackTemplate::new(&vanilla_items::BLADE_POTTERY_SHERD).to_nbt_tag(),
+        );
+        let mut payload = NbtCompound::new();
+        payload.insert("sherds", sherds.clone());
+        assert!(pot.load_custom_data(&payload));
+
+        assert_eq!(
+            pot.decorations(),
+            PotDecorations::new(
+                Some(ItemStackTemplate::new(&vanilla_items::BRICK)),
+                Some(ItemStackTemplate::new(&vanilla_items::ANGLER_POTTERY_SHERD)),
+                Some(ItemStackTemplate::new(&vanilla_items::ARCHER_POTTERY_SHERD)),
+                Some(ItemStackTemplate::new(&vanilla_items::BLADE_POTTERY_SHERD)),
+            )
+        );
+        assert_eq!(pot.collect_components().get(REPAIR_COST), Some(3));
+
+        let mut unchanged = NbtCompound::new();
+        unchanged.insert("sherds", sherds);
+        assert!(!pot.load_custom_data(&unchanged));
     }
 
     #[test]

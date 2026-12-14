@@ -10,9 +10,10 @@ use crate::test_support::{TestWorld, fresh_test_world, insert_ready_full_chunk, 
 use simdnbt::owned::NbtCompound;
 use steel_registry::ItemStackTemplate;
 use steel_registry::data_components::ItemContainerContents;
-use steel_registry::data_components::components::{BlockEntityData, CustomData};
+use steel_registry::data_components::components::{BlockEntityData, CustomData, PotDecorations};
 use steel_registry::data_components::vanilla_components::{BLOCK_ENTITY_DATA, CONTAINER};
 use steel_registry::vanilla_blocks;
+use steel_registry::vanilla_enchantments::SILK_TOUCH;
 use steel_registry::vanilla_game_rules::TNT_EXPLODES;
 use steel_utils::{BlockLocalAabb, ChunkPos};
 
@@ -1070,9 +1071,7 @@ fn decorated_pot_fixture(name: &str) -> (TestWorld, SharedBlockEntity) {
     (fixture, block_entity)
 }
 
-fn distinct_pot_decorations() -> steel_registry::data_components::components::PotDecorations {
-    use steel_registry::data_components::components::PotDecorations;
-
+fn distinct_pot_decorations() -> PotDecorations {
     PotDecorations::new(
         Some(ItemStackTemplate::new(&vanilla_items::BRICK)),
         Some(ItemStackTemplate::new(&vanilla_items::ANGLER_POTTERY_SHERD)),
@@ -1117,10 +1116,115 @@ fn decorated_pot_block_loot_selects_intact_components_or_ordered_dynamic_sherds(
         assert_eq!(drop.count(), 1);
     }
 
-    pot.set_decorations(steel_registry::data_components::components::PotDecorations::EMPTY);
+    pot.set_decorations(PotDecorations::EMPTY);
     assert!(
         context.get_drops(cracked_state).is_empty(),
         "an empty dynamic sherd drop still wins over the intact-pot alternative"
+    );
+}
+
+#[test]
+fn op_only_block_entity_payload_is_ignored_without_a_game_master_player() {
+    let (fixture, _) = decorated_pot_fixture("op_only_block_entity_payload");
+    let world = &fixture.world;
+    let support = TARGET.below();
+    assert!(world.set_block(
+        support,
+        vanilla_blocks::STONE.default_state(),
+        UpdateFlags::UPDATE_ALL,
+    ));
+
+    let mut payload = NbtCompound::new();
+    payload.insert(
+        "Book",
+        ItemStack::new(&vanilla_items::WRITTEN_BOOK).to_nbt_tag_ref(),
+    );
+    let custom_data = CustomData::try_from_compound(payload).unwrap();
+    let mut placing_stack = ItemStack::new(&vanilla_items::LECTERN);
+    placing_stack.set(
+        BLOCK_ENTITY_DATA,
+        BlockEntityData::new(&vanilla_block_entity_types::LECTERN, custom_data),
+    );
+    let source = PlacementSource::direct(
+        None,
+        InteractionHand::MainHand,
+        &mut placing_stack,
+        PlacementOrientation::Directional {
+            direction: Direction::North,
+        },
+        false,
+    );
+    let context = BlockPlaceContext::new(
+        world,
+        source,
+        &BlockHitResult {
+            location: DVec3::new(9.5, 64.0, 8.5),
+            direction: Direction::Up,
+            block_pos: support,
+            miss: false,
+            inside: false,
+            world_border_hit: false,
+        },
+    );
+    assert_eq!(
+        BlockItem::new(&vanilla_blocks::LECTERN).place(context),
+        InteractionResult::Success
+    );
+    let lectern = world.get_block_entity(TARGET).unwrap();
+    assert!(!lectern.save_custom_only().contains("Book"));
+}
+
+#[test]
+fn decorated_pot_empty_hand_wobbles_without_unpacking_deferred_loot() {
+    let (fixture, block_entity) = decorated_pot_fixture("decorated_pot_empty_hand_loot");
+    let world = &fixture.world;
+    let mut payload = NbtCompound::new();
+    payload.insert("LootTable", "minecraft:chests/simple_dungeon");
+    payload.insert("LootTableSeed", 23_i64);
+    block_entity.load_with_owned_components(&payload).unwrap();
+
+    let player =
+        crate::test_support::TestPlayerBuilder::new(Arc::clone(world), "PotUser", 901).build();
+    let mut inventory =
+        InventoryAccess::new(Arc::clone(&player.inventory), InteractionHand::MainHand);
+    let hit = BlockHitResult {
+        block_pos: SOURCE,
+        direction: Direction::Up,
+        location: DVec3::new(8.5, 65.0, 8.5),
+        miss: false,
+        inside: false,
+        world_border_hit: false,
+    };
+    assert_eq!(
+        DecoratedPotBlock::new(&vanilla_blocks::DECORATED_POT).use_without_item(
+            world.get_block_state(SOURCE),
+            world,
+            SOURCE,
+            &player,
+            &hit,
+            &mut inventory,
+        ),
+        InteractionResult::Success
+    );
+
+    let pot = block_entity
+        .downcast_ref::<DecoratedPotBlockEntity>()
+        .unwrap();
+    assert_eq!(
+        pot.loot_table().as_deref(),
+        Some("minecraft:chests/simple_dungeon")
+    );
+    assert!(
+        block_entity
+            .container_ref()
+            .unwrap()
+            .lock()
+            .get_item(0)
+            .is_empty()
+    );
+    assert_eq!(
+        pot.wobble_state().map(|(_, style)| style),
+        Some(WobbleStyle::Negative)
     );
 }
 
@@ -1242,7 +1346,7 @@ fn decorated_pot_projectile_shatters_into_sherds_and_spills_contents() {
         ))
         .iter()
         .filter_map(|entity| entity.downcast_ref::<ItemEntity>())
-        .map(|item| item.get_item())
+        .map(ItemEntity::get_item)
         .collect();
     assert_eq!(items.len(), 5, "four sherds plus the contained stack");
     for expected in [
@@ -1274,10 +1378,7 @@ fn decorated_pot_tool_gate_requires_break_tag_and_respects_silk_touch() {
     )));
     let mut sword = ItemStack::new(&vanilla_items::DIAMOND_SWORD);
     assert!(shatters_decorated_pot(&sword));
-    sword.upgrade_enchantment(
-        steel_registry::vanilla_enchantments::SILK_TOUCH.key.clone(),
-        1,
-    );
+    sword.upgrade_enchantment(SILK_TOUCH.key.clone(), 1);
     assert!(!shatters_decorated_pot(&sword));
     assert!(shatters_decorated_pot(&ItemStack::new(
         &vanilla_items::TRIDENT

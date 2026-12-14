@@ -38,9 +38,8 @@ impl ItemBehavior for GameMasterBlockItem {
     fn use_on(&self, context: &mut UseOnContext) -> InteractionResult {
         // Vanilla `OperatorOnlyBlockItem.getPlacementState` returns `null`
         // unless `player.isCreativeLevelTwoOp()`, which aborts placement before
-        // any state is chosen. Steel models the vanilla permission levels with
-        // permission groups, so the operator group is the equivalent gate.
-        if !context.player.is_operator() {
+        // any state is chosen.
+        if !context.player.has_game_master_permissions() {
             return InteractionResult::Fail;
         }
         self.base.use_on(context)
