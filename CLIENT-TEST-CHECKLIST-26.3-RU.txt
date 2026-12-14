@@ -3,16 +3,20 @@ STEELMC — ЕДИНЫЙ КЛИЕНТСКИЙ ЧЕКЛИСТ ПАРИТЕТА С
 Файл: CLIENT-TEST-CHECKLIST-26.3-RU.txt
 Кодировка: UTF-8, LF. Язык: русский; registry ID, классы, пути и команды — как в 26.3.
 Составлен статически по HEAD 8594baa4a4e50bebf64cf276d4a94564c45a8d72.
+Обновлён фактическими CI-результатами ветки; SHA и scope каждого опыта указаны у отметки.
+Последний проверенный код F-24 и smoke: 8d932476a937d01f696ddbe2f0c13e91aa854545.
+Подтверждённый F-23 code HEAD: 7a4abe39a9171ceb7411d9fbd5ff8396b1123804.
 
-ВАЖНО: ЭТО ПЛАН ПРОВЕРКИ, А НЕ ОТЧЁТ О ПРОЙДЕННЫХ ТЕСТАХ
-------------------------------------------------------
-На указанном HEAD в этом прогоне НЕ выполнялись сборка Steel, cargo test/clippy/fmt,
-клиентские подключения и RCON-прогоны. В среде составления нет официального server jar /
-валидного asset cache, а хосты Mojang не входят в разрешённый сетевой список.
-Поэтому все runtime-результаты ниже изначально NOT RUN. Пометка EXPECTED_FAIL_STATIC —
-не наблюдённый клиентом FAIL, а сильный прогноз по конкретному production call-path HEAD.
-Его нужно подтвердить или опровергнуть на реальных процессах vanilla 26.3 и Steel.
-Пустой чекбокс [ ] никогда не означает PASS.
+ВАЖНО: ПЛАН ПРОВЕРКИ И ЖУРНАЛ ПОДТВЕРЖДЁННЫХ РЕЗУЛЬТАТОВ
+--------------------------------------------------------
+При первоначальном составлении на 8594baa не выполнялись сборка Steel, cargo test/clippy/fmt,
+клиентские подключения и RCON-прогоны, поэтому исходные runtime-результаты были NOT RUN.
+Пометка EXPECTED_FAIL_STATIC — не наблюдённый клиентом FAIL, а сильный прогноз по конкретному
+production call-path исходного HEAD. Ниже [x] добавлены только после реальных paired CI:
+  * F-23 — PASS@7a4abe3, Actions run 49309010114 (66/66 protocol/server cases);
+  * F-24 и BE42 — PASS@8d93247, Actions run 49364700571 (15/15 protocol/server cases);
+  * PRE-12 и SMK-01..38 — обновлены до PASS@8d93247, Actions run 49364700340 (38/38).
+Пустой чекбокс [ ] никогда не означает PASS; PARTIAL тоже оставляет чекбокс открытым.
 
 Старые LIVE-CLIENT-TEST-PLAN-RU.md, финальное «60/60» в HONEST-REMAINING-26.3-RU.md
 и комментарии в коде не используются как доказательство готовности. Некоторые из них
@@ -23,7 +27,9 @@ STEELMC — ЕДИНЫЙ КЛИЕНТСКИЙ ЧЕКЛИСТ ПАРИТЕТА С
 ----------------------------------
 Steel:
   branch: arena/1e95d33e-steelmc
-  HEAD: 8594baa4a4e50bebf64cf276d4a94564c45a8d72
+  baseline HEAD: 8594baa4a4e50bebf64cf276d4a94564c45a8d72
+  latest tested code HEAD (F-24 + smoke): 8d932476a937d01f696ddbe2f0c13e91aa854545
+  F-23 tested code HEAD: 7a4abe39a9171ceb7411d9fbd5ff8396b1123804
   workspace version: 0.17.0+mc26.3 (Cargo.toml)
   toolchain: nightly-2026-10-14 (rust-toolchain.toml)
   protocol: 777; data_version: 5023; datapack format: 121.0; resource pack: 97.1
@@ -71,6 +77,11 @@ N/A                 — применимо только с ссылкой на v
 чекбокс остаётся [ ], а рядом записывается фактический FAIL после live-прогона.
 Для вероятностных правил один удачный исход не PASS: нужна записанная серия и одинаковые
 начальные условия. Для seed-deterministic систем сравниваются именно seed и полный вывод.
+Для F-23/F-24/BE42 отметка [x] относится только к записанному protocol/server опыту на
+verified_HEAD. Pinned Azalea — реальный protocol client, но не официальный графический
+клиент: human_live (пиксели, слышимый звук, визуальный GUI/F3, ручная мышь) остаётся NOT RUN.
+Полные ID-строки не наследуют [x], пока не выполнены все их test= коды; частичное покрытие
+записывается как PARTIAL с [ ]. Docs-only коммит ссылки на evidence не меняет tested code HEAD.
 
 Шаблон записи каждого опыта:
   Case / ID объекта:
@@ -151,7 +162,9 @@ N/A                 — применимо только с ссылкой на v
       автодополнением именно 26.3; старые гайды 1.x не являются эталоном для новых схем.
 
 [x] PRE-12. Автоматическая smoke-регрессия (реальный сервер + RCON, без клиентов):
-      PASS@18cf799, Actions run 49184727208 (vanilla + steel + compare), evidence profile.
+      PASS@8d93247, Actions run 49364700340 (vanilla + steel + compare), evidence profile;
+      предыдущий PASS@18cf799 / run 49184727208 сохранён в истории раздела 6.
+      Ссылка: https://github.com/Greston897/SteelMC/actions/runs/49364700340
       python3 .ci/live_server_smoke.py --binary "$PWD/target/release/steel" \
         --workdir /tmp/steel-smoke --output /tmp/steel-smoke-out
       python3 .ci/live_server_smoke.py --vanilla-jar /путь/minecraft_server.26.3.jar \
@@ -544,37 +557,72 @@ R-STAT  — увеличить штатным действием, /data/Scoreboa
       Vanilla: стадии трещин и вылупление (на moss быстрее); Steel HEAD: HATCH не завершается
       появлением snifflet. Не принимать наличие property HATCH за реализацию.
 
-[ ] F-23. Восемь copper chests не создают BlockEntity (дефект исходного HEAD; код исправлен).
+[x] F-23. Восемь copper chests не создавали BlockEntity (исходный дефект; исправлено).
       Исходный статус на 8594baa: EXPECTED_FAIL_STATIC.
-      Текущий статус на c8bb16e: IMPLEMENTED; Rust CI PASS (Lint 49179158717, focused
-      regressions 49179158644: 5 copper-chest + 7 chest-BE + 7 openers/lid tests);
-      live=NOT RUN, поэтому чекбокс остаётся открытым до paired vanilla/Steel PASS.
+      Реализация на c8bb16e..7a4abe3: IMPLEMENTED; Rust CI PASS (Lint 49179158717, focused
+      regressions 49179158644: 5 copper-chest + 7 chest-BE + 7 openers/lid tests).
+      Подтверждённый опыт: protocol/server PASS@7a4abe39a9171ceb7411d9fbd5ff8396b1123804,
+      Actions run 49309010114: официальный Vanilla 26.3 первым, затем Steel тем же pinned
+      Azalea client; 66/66 paired cases, 342 server + 81 protocol assertions на каждый
+      сервер, failures=[] и decoder_error=false.
+      Ссылка: https://github.com/Greston897/SteelMC/actions/runs/49309010114
+      Пины: official Vanilla JAR SHA-1 33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c;
+      Steel/client SHA-256 и git_head сохранены в pins.json и manifest.json каждого engine
+      в артефакте f23-paired-client-evidence.
+      Профиль: evidence build, offline LAN, flat plains platform, normal/noon/clear,
+      view/simulation=6, frozen time/weather/mobs; random_tick_speed
+      меняется только в явных oxidation-gate cases.
       ID: copper_chest, exposed_copper_chest, weathered_copper_chest, oxidized_copper_chest,
       waxed_copper_chest, waxed_exposed_copper_chest, waxed_weathered_copper_chest,
-      waxed_oxidized_copper_chest. Все 8 behaviors теперь создают и тикают ChestBlockEntity,
+      waxed_oxidized_copper_chest. Все 8 behaviors создают и тикают ChestBlockEntity,
       используют общий chest menu/container/comparator path и event 1 для крышки. Добавлены
       pairing с выбором наименее окисленной половины и unwax при разном wax, сохранение BE
-      второй половины, живые hinge sounds, OPEN_CHEST/piglin anger, переводимые single/double
+      второй половины, hinge sound events, OPEN_CHEST/piglin anger, переводимые single/double
       titles, блокировка pathfinding, weathering gate по живым viewers и нормализация сундука
       при сборке copper golem. Исправлена ориентация LEFT/RIGHT обычных и медных сундуков.
       Действие для каждого ID: поставить, ПКМ, /data get block X Y Z, положить предмет,
       comparator/hopper, собрать двойной сундук, restart; затем wax/scrape/oxidation chain
       при открытом и закрытом GUI и сборка copper golem рядом с одиночным сундуком.
-      Vanilla: 27-slot chest BE, GUI/loot/comparator/persistence; Steel c8bb16e: статический
-      и Rust unit путь реализован, клиентский paired результат ещё не записан.
+      Наблюдено на Vanilla и Steel: 27/54-slot menus и titles, per-ID NBT/orientation,
+      mixed-pair выбор возраста/wax, locked/unlocked hopper + comparator, reconnect/restart,
+      wax/scrape consumption+durability+sound IDs, open-viewer weathering gate и 5 golem cases.
+      Граница: human_live=NOT RUN (рендер/lid pixels, слышимый звук, визуальный GUI/F3,
+      ручная мышь). После 7a4abe3 менялись shared F-24 paths; повторный F-23 run на
+      8d93247=NOT RUN, поэтому PASS привязан именно к 7a4abe3. Полные B1199..B1206,
+      I1638..I1645 и BE02 этой отметкой не закрываются.
 
-[ ] F-24. DecoratedPot: реализованы placement+sherds BE, но не контейнер и block mechanics.
-      Статус: EXPECTED_FAIL_STATIC; live=NOT RUN.
+[x] F-24. DecoratedPot: исходный HEAD имел placement+sherds BE без контейнера/mechanics;
+      теперь protocol/server PASS@8d932476a937d01f696ddbe2f0c13e91aa854545.
+      Исходный статус на 8594baa: EXPECTED_FAIL_STATIC.
       Vanilla 26.3 DecoratedPotBlockEntity — ContainerSingleItem с отдельным NBT `item`,
       `pot_decorations`/`container` implicit components, wobble, comparator, hopper,
-      dynamic sherds, CRACKED break/projectile rules. Steel BE хранит только 4 sherds+LootTable;
-      DecoratedPotBlock не реализует useItemOn/useWithoutItem/onProjectileHit/cracked/comparator.
+      dynamic sherds, CRACKED break/projectile rules. На исходном HEAD Steel BE хранил только
+      4 sherds+LootTable, без useItemOn/useWithoutItem/onProjectileHit/cracked/comparator.
       Действие: (a) ПКМ 16 diamonds по одному, затем 17-й и другой предмет; (b) /data get
       block ... item; (c) comparator по fullness, hopper extraction; (d) пустая рука — negative
       wobble, не GUI и не мгновенное извлечение; (e) сломать Silk/обычным BREAKS_DECORATED_POTS
       инструментом, стрелой; (f) скрафтить 4 разных sherds, поставить, pick-block/restart.
-      Vanilla: insert/stack до max, contents выпадают при разрушении, сигнал и CRACKED совпадают.
-      Steel HEAD: предмет не вставляется; отсутствуют item NBT/components и спец-разрушение.
+      Подтверждённый опыт: Actions run 49364700571, Vanilla первым и Steel вторым одним
+      client binary; 15/15 paired cases, 113 server + 38 protocol assertions на каждый
+      сервер, failure_summaries=[] и decoder_error=false.
+      Ссылка: https://github.com/Greston897/SteelMC/actions/runs/49364700571
+      Steel SHA-256: 90730f8a713779281b0e1d8693729d1ef16297b88895aa003c4acbc2f7c5e675;
+      client SHA-256: 9ac083c8792bd695e4042e2e57990bb7456841a80edacbee623caa84335da7be;
+      Vanilla JAR SHA-1: 33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c. Client: Azalea
+      b18059bd + отдельно раскрытые #407/#410 codecs и #409 player-action backports.
+      Профиль: evidence build, offline LAN parity fixture, overworld/plains, flat air +
+      stone platform x=-56..56,z=-40..40,y=-63, pot targets в case manifests; seed мира
+      не сравнивается (worldgen исключён), normal/noon/clear, view/simulation=6,
+      smart_ticking/async_pathfinding=true, advance_time/weather/spawn_mobs/mob_griefing=false,
+      random_tick_speed=0, projectiles_can_break_blocks=true. Survival для use/break/consume,
+      Creative OP для plain/Ctrl pick-block. Есть reconnect, disk save/stop/start и restart cases.
+      Наблюдено на обоих серверах: storage/crafting/loot/pick_replace, 5 restart cases и
+      break/{empty,sword,silk_sword,trident,mace,bow}; legal 16+1 capacity split, 17-й insert
+      отклонён с wobble/fail sound/no dust и conservation, exact comparator/hopper/NBT,
+      observer 2001 CRACKED state, intact-vs-sherds+contents drops и typed BE components.
+      Граница: human_live=NOT RUN (4-face sherd render/orientation, видимые wobble/dust,
+      слышимые insert/break sounds, визуальный crafting GUI/F3, ручная мышь/Ctrl+pick).
+      Полные B1274 и I0393 остаются [ ] PARTIAL; B-BE закрыт отдельной строкой BE42.
 
 [ ] F-25. Все 13 shelves: в vanilla нет chest GUI; нужен direct swap и bitmask comparator.
       Статус: EXPECTED_FAIL_STATIC; live=NOT RUN.
@@ -723,50 +771,53 @@ R-STAT  — увеличить штатным действием, /data/Scoreboa
 6. РЕГРЕССИЯ 38 RUNTIME SMOKE ASSERTIONS
 ---------------------------------------
 Исторический run 45093319882: 38/38 matched assertions на d8810e6/812c597, без клиентов.
-Подтверждённый прогон: Actions 49184727208 на 18cf79966dc14da9a4d6c948c61422e2080abd24:
-официальный Vanilla 26.3/Java 25 и Steel (evidence profile), все 38 ordered conditions совпали
-в compare_live_servers.py. Это server+RCON evidence без графического клиента; более поздние
-HEAD требуют нового run и не наследуют отметку автоматически.
+Предыдущий подтверждённый прогон: Actions 49184727208 на
+18cf79966dc14da9a4d6c948c61422e2080abd24. Свежий прогон: Actions 49364700340 на
+8d932476a937d01f696ddbe2f0c13e91aa854545: официальный Vanilla 26.3/Java 25 и Steel
+(evidence profile), все 38 ordered conditions совпали в compare_live_servers.py.
+Ссылка: https://github.com/Greston897/SteelMC/actions/runs/49364700340
+Это server+RCON evidence без графического клиента; более поздние code HEAD требуют нового
+run и не наследуют отметку автоматически.
 Команды запуска приведены в PRE-12; exact actions/assertions исполняет .ci/live_server_smoke.py.
 Ниже обязательный ordered inventory — порядок важен для compare_live_servers.py.
-[x] SMK-01 boot_real_server | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-02 tcp_status_and_ping_without_players | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-03 rcon_rejects_wrong_password | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-04 forceload_loads_chunk_without_players | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-05 setblock_and_execute_read_world | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-06 clone_copies_live_block | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-07 item_replace_and_container_predicate | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-08 redstone_neighbor_update_lights_lamp | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-09 scheduled_tick_unlights_lamp | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-10 hopper_moves_items_on_server_ticks_without_players | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-11 container_wildcard_matches | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-12 container_negative_predicate | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-13 falling_sand_lands_on_solid_block | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-14 piston_extends_and_pushes | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-15 piston_head_created | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-16 piston_retracts | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-17 normal_piston_does_not_pull | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-18 furnace_smelts_on_real_ticks | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-19 powered_hopper_is_disabled | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-20 powered_hopper_does_not_transfer_over_ticks | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-21 locked_hopper_retains_source | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-22 unpowered_hopper_resumes_transfer | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-23 comparator_reads_filled_container | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-24 inventory_write_updates_comparator | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-25 comparator_relights_after_item_write | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-26 summoned_entity_is_queryable_without_players | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-27 live_damage_changes_pig_health_to_six | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-28 instant_health_restores_live_entity | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-29 dead_entity_is_not_selectable | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-30 graceful_stop_saves_world | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-31 restart_same_disk_world | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-32 scoreboard_survives_restart | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-33 chunk_blocks_survive_restart | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-34 container_items_survive_restart | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-35 transferred_items_survive_restart | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-36 furnace_output_survives_restart | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-37 falling_block_result_survives_restart | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
-[x] SMK-38 second_clean_shutdown | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-01 boot_real_server | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-02 tcp_status_and_ping_without_players | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-03 rcon_rejects_wrong_password | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-04 forceload_loads_chunk_without_players | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-05 setblock_and_execute_read_world | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-06 clone_copies_live_block | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-07 item_replace_and_container_predicate | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-08 redstone_neighbor_update_lights_lamp | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-09 scheduled_tick_unlights_lamp | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-10 hopper_moves_items_on_server_ticks_without_players | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-11 container_wildcard_matches | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-12 container_negative_predicate | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-13 falling_sand_lands_on_solid_block | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-14 piston_extends_and_pushes | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-15 piston_head_created | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-16 piston_retracts | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-17 normal_piston_does_not_pull | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-18 furnace_smelts_on_real_ticks | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-19 powered_hopper_is_disabled | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-20 powered_hopper_does_not_transfer_over_ticks | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-21 locked_hopper_retains_source | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-22 unpowered_hopper_resumes_transfer | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-23 comparator_reads_filled_container | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-24 inventory_write_updates_comparator | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-25 comparator_relights_after_item_write | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-26 summoned_entity_is_queryable_without_players | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-27 live_damage_changes_pig_health_to_six | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-28 instant_health_restores_live_entity | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-29 dead_entity_is_not_selectable | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-30 graceful_stop_saves_world | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-31 restart_same_disk_world | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-32 scoreboard_survives_restart | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-33 chunk_blocks_survive_restart | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-34 container_items_survive_restart | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-35 transferred_items_survive_restart | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-36 furnace_output_survives_restart | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-37 falling_block_result_survives_restart | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
+[x] SMK-38 second_clean_shutdown | historical=matched@d8810e6 | verified_HEAD=PASS@8d93247 | run=49364700340 | scope=server+RCON,no_clients
 
 7. РЕГРЕССИЯ 26 VANILLA-AUDIT RULES
 ----------------------------------
@@ -3055,16 +3106,16 @@ related указывает дополнительный системный ке�
 [ ] B1198 minecraft:waxed_oxidized_copper_bulb | class=CopperBulbBlock | props=LIT,POWERED | test=B-ID,B-BREAK,B-STATE,B-PLACE | related=- | run=NOT RUN
 
 [BCLASS-236] WeatheringCopperChestBlock — 4 ID
-[ ] B1199 minecraft:copper_chest | class=WeatheringCopperChestBlock | props=HORIZONTAL_FACING,CHEST_TYPE,WATERLOGGED | test=B-ID,B-BREAK,B-STATE,B-PLACE,B-BE,B-USE,B-FLUID,B-TICK | related=F-23 | run=NOT RUN
-[ ] B1200 minecraft:exposed_copper_chest | class=WeatheringCopperChestBlock | props=HORIZONTAL_FACING,CHEST_TYPE,WATERLOGGED | test=B-ID,B-BREAK,B-STATE,B-PLACE,B-BE,B-USE,B-FLUID,B-TICK | related=F-23 | run=NOT RUN
-[ ] B1201 minecraft:weathered_copper_chest | class=WeatheringCopperChestBlock | props=HORIZONTAL_FACING,CHEST_TYPE,WATERLOGGED | test=B-ID,B-BREAK,B-STATE,B-PLACE,B-BE,B-USE,B-FLUID,B-TICK | related=F-23 | run=NOT RUN
-[ ] B1202 minecraft:oxidized_copper_chest | class=WeatheringCopperChestBlock | props=HORIZONTAL_FACING,CHEST_TYPE,WATERLOGGED | test=B-ID,B-BREAK,B-STATE,B-PLACE,B-BE,B-USE,B-FLUID,B-TICK | related=F-23 | run=NOT RUN
+[ ] B1199 minecraft:copper_chest | class=WeatheringCopperChestBlock | props=HORIZONTAL_FACING,CHEST_TYPE,WATERLOGGED | test=B-ID,B-BREAK,B-STATE,B-PLACE,B-BE,B-USE,B-FLUID,B-TICK | related=F-23 | run=PARTIAL | evidence=F-23:PASS@7a4abe3/49309010114 | remaining=full_ID_matrix,B-FLUID,current_HEAD_recheck
+[ ] B1200 minecraft:exposed_copper_chest | class=WeatheringCopperChestBlock | props=HORIZONTAL_FACING,CHEST_TYPE,WATERLOGGED | test=B-ID,B-BREAK,B-STATE,B-PLACE,B-BE,B-USE,B-FLUID,B-TICK | related=F-23 | run=PARTIAL | evidence=F-23:PASS@7a4abe3/49309010114 | remaining=full_ID_matrix,B-FLUID,current_HEAD_recheck
+[ ] B1201 minecraft:weathered_copper_chest | class=WeatheringCopperChestBlock | props=HORIZONTAL_FACING,CHEST_TYPE,WATERLOGGED | test=B-ID,B-BREAK,B-STATE,B-PLACE,B-BE,B-USE,B-FLUID,B-TICK | related=F-23 | run=PARTIAL | evidence=F-23:PASS@7a4abe3/49309010114 | remaining=full_ID_matrix,B-FLUID,current_HEAD_recheck
+[ ] B1202 minecraft:oxidized_copper_chest | class=WeatheringCopperChestBlock | props=HORIZONTAL_FACING,CHEST_TYPE,WATERLOGGED | test=B-ID,B-BREAK,B-STATE,B-PLACE,B-BE,B-USE,B-FLUID,B-TICK | related=F-23 | run=PARTIAL | evidence=F-23:PASS@7a4abe3/49309010114 | remaining=full_ID_matrix,B-FLUID,current_HEAD_recheck
 
 [BCLASS-237] CopperChestBlock — 4 ID
-[ ] B1203 minecraft:waxed_copper_chest | class=CopperChestBlock | props=HORIZONTAL_FACING,CHEST_TYPE,WATERLOGGED | test=B-ID,B-BREAK,B-STATE,B-PLACE,B-BE,B-USE,B-FLUID | related=F-23 | run=NOT RUN
-[ ] B1204 minecraft:waxed_exposed_copper_chest | class=CopperChestBlock | props=HORIZONTAL_FACING,CHEST_TYPE,WATERLOGGED | test=B-ID,B-BREAK,B-STATE,B-PLACE,B-BE,B-USE,B-FLUID | related=F-23 | run=NOT RUN
-[ ] B1205 minecraft:waxed_weathered_copper_chest | class=CopperChestBlock | props=HORIZONTAL_FACING,CHEST_TYPE,WATERLOGGED | test=B-ID,B-BREAK,B-STATE,B-PLACE,B-BE,B-USE,B-FLUID | related=F-23 | run=NOT RUN
-[ ] B1206 minecraft:waxed_oxidized_copper_chest | class=CopperChestBlock | props=HORIZONTAL_FACING,CHEST_TYPE,WATERLOGGED | test=B-ID,B-BREAK,B-STATE,B-PLACE,B-BE,B-USE,B-FLUID | related=F-23 | run=NOT RUN
+[ ] B1203 minecraft:waxed_copper_chest | class=CopperChestBlock | props=HORIZONTAL_FACING,CHEST_TYPE,WATERLOGGED | test=B-ID,B-BREAK,B-STATE,B-PLACE,B-BE,B-USE,B-FLUID | related=F-23 | run=PARTIAL | evidence=F-23:PASS@7a4abe3/49309010114 | remaining=full_ID_matrix,B-FLUID,current_HEAD_recheck
+[ ] B1204 minecraft:waxed_exposed_copper_chest | class=CopperChestBlock | props=HORIZONTAL_FACING,CHEST_TYPE,WATERLOGGED | test=B-ID,B-BREAK,B-STATE,B-PLACE,B-BE,B-USE,B-FLUID | related=F-23 | run=PARTIAL | evidence=F-23:PASS@7a4abe3/49309010114 | remaining=full_ID_matrix,B-FLUID,current_HEAD_recheck
+[ ] B1205 minecraft:waxed_weathered_copper_chest | class=CopperChestBlock | props=HORIZONTAL_FACING,CHEST_TYPE,WATERLOGGED | test=B-ID,B-BREAK,B-STATE,B-PLACE,B-BE,B-USE,B-FLUID | related=F-23 | run=PARTIAL | evidence=F-23:PASS@7a4abe3/49309010114 | remaining=full_ID_matrix,B-FLUID,current_HEAD_recheck
+[ ] B1206 minecraft:waxed_oxidized_copper_chest | class=CopperChestBlock | props=HORIZONTAL_FACING,CHEST_TYPE,WATERLOGGED | test=B-ID,B-BREAK,B-STATE,B-PLACE,B-BE,B-USE,B-FLUID | related=F-23 | run=PARTIAL | evidence=F-23:PASS@7a4abe3/49309010114 | remaining=full_ID_matrix,B-FLUID,current_HEAD_recheck
 
 [BCLASS-238] WeatheringCopperGolemStatueBlock — 4 ID
 [ ] B1207 minecraft:copper_golem_statue | class=WeatheringCopperGolemStatueBlock | props=COPPER_GOLEM_POSE,HORIZONTAL_FACING,WATERLOGGED | test=B-ID,B-BREAK,B-STATE,B-PLACE,B-BE,B-USE,B-FLUID,B-TICK | related=- | run=NOT RUN
@@ -3148,7 +3199,7 @@ related указывает дополнительный системный ке�
 [ ] B1272 minecraft:frogspawn | class=FrogspawnBlock | props=- | test=B-ID,B-BREAK,B-PLACE,B-TICK | related=- | run=NOT RUN
 
 [BCLASS-260] DecoratedPotBlock — 1 ID
-[ ] B1274 minecraft:decorated_pot | class=DecoratedPotBlock | props=CRACKED,HORIZONTAL_FACING,WATERLOGGED | test=B-ID,B-BREAK,B-STATE,B-PLACE,B-BE,B-USE,B-FLUID | related=F-24 | run=NOT RUN
+[ ] B1274 minecraft:decorated_pot | class=DecoratedPotBlock | props=CRACKED,HORIZONTAL_FACING,WATERLOGGED | test=B-ID,B-BREAK,B-STATE,B-PLACE,B-BE,B-USE,B-FLUID | related=F-24 | run=PARTIAL | evidence=F-24+BE42:PASS@8d93247/49364700571 | remaining=full_B-ID,B-STATE,B-PLACE,B-BREAK,B-USE,B-FLUID
 
 [BCLASS-261] CrafterBlock — 1 ID
 [ ] B1275 minecraft:crafter | class=CrafterBlock | props=CRAFTING,ORIENTATION,TRIGGERED | test=B-ID,B-BREAK,B-STATE,B-PLACE,B-BE,B-USE | related=- | run=NOT RUN
@@ -3573,7 +3624,7 @@ related указывает дополнительный системный ке�
 [ ] I0390 minecraft:warped_shelf | class=BlockItem | block=warped_shelf | wall=- | max=64 | traits=container | test=I-ID,I-BLOCK,I-USE,I-COMP | related=- | run=NOT RUN
 [ ] I0391 minecraft:bookshelf | class=BlockItem | block=bookshelf | wall=- | max=64 | traits=- | test=I-ID,I-BLOCK,I-USE | related=- | run=NOT RUN
 [ ] I0392 minecraft:chiseled_bookshelf | class=BlockItem | block=chiseled_bookshelf | wall=- | max=64 | traits=container | test=I-ID,I-BLOCK,I-USE,I-COMP | related=- | run=NOT RUN
-[ ] I0393 minecraft:decorated_pot | class=BlockItem | block=decorated_pot | wall=- | max=64 | traits=container | test=I-ID,I-BLOCK,I-USE,I-COMP | related=- | run=NOT RUN
+[ ] I0393 minecraft:decorated_pot | class=BlockItem | block=decorated_pot | wall=- | max=64 | traits=container | test=I-ID,I-BLOCK,I-USE,I-COMP | related=F-24 | run=PARTIAL | evidence=F-24:PASS@8d93247/49364700571 | remaining=I-ID_full,I-BLOCK_matrix,I-USE_air_fluid_entity_hands,I-COMP_full
 [ ] I0394 minecraft:mossy_cobblestone | class=BlockItem | block=mossy_cobblestone | wall=- | max=64 | traits=- | test=I-ID,I-BLOCK,I-USE | related=- | run=NOT RUN
 [ ] I0395 minecraft:obsidian | class=BlockItem | block=obsidian | wall=- | max=64 | traits=- | test=I-ID,I-BLOCK,I-USE | related=- | run=NOT RUN
 [ ] I0397 minecraft:end_rod | class=BlockItem | block=end_rod | wall=- | max=64 | traits=- | test=I-ID,I-BLOCK,I-USE | related=- | run=NOT RUN
@@ -4203,14 +4254,14 @@ related указывает дополнительный системный ке�
 [ ] I1635 minecraft:waxed_exposed_copper_bulb | class=BlockItem | block=waxed_exposed_copper_bulb | wall=- | max=64 | traits=- | test=I-ID,I-BLOCK,I-USE | related=- | run=NOT RUN
 [ ] I1636 minecraft:waxed_weathered_copper_bulb | class=BlockItem | block=waxed_weathered_copper_bulb | wall=- | max=64 | traits=- | test=I-ID,I-BLOCK,I-USE | related=- | run=NOT RUN
 [ ] I1637 minecraft:waxed_oxidized_copper_bulb | class=BlockItem | block=waxed_oxidized_copper_bulb | wall=- | max=64 | traits=- | test=I-ID,I-BLOCK,I-USE | related=- | run=NOT RUN
-[ ] I1638 minecraft:copper_chest | class=BlockItem | block=copper_chest | wall=- | max=64 | traits=- | test=I-ID,I-BLOCK,I-USE | related=- | run=NOT RUN
-[ ] I1639 minecraft:exposed_copper_chest | class=BlockItem | block=exposed_copper_chest | wall=- | max=64 | traits=- | test=I-ID,I-BLOCK,I-USE | related=- | run=NOT RUN
-[ ] I1640 minecraft:weathered_copper_chest | class=BlockItem | block=weathered_copper_chest | wall=- | max=64 | traits=- | test=I-ID,I-BLOCK,I-USE | related=- | run=NOT RUN
-[ ] I1641 minecraft:oxidized_copper_chest | class=BlockItem | block=oxidized_copper_chest | wall=- | max=64 | traits=- | test=I-ID,I-BLOCK,I-USE | related=- | run=NOT RUN
-[ ] I1642 minecraft:waxed_copper_chest | class=BlockItem | block=waxed_copper_chest | wall=- | max=64 | traits=- | test=I-ID,I-BLOCK,I-USE | related=- | run=NOT RUN
-[ ] I1643 minecraft:waxed_exposed_copper_chest | class=BlockItem | block=waxed_exposed_copper_chest | wall=- | max=64 | traits=- | test=I-ID,I-BLOCK,I-USE | related=- | run=NOT RUN
-[ ] I1644 minecraft:waxed_weathered_copper_chest | class=BlockItem | block=waxed_weathered_copper_chest | wall=- | max=64 | traits=- | test=I-ID,I-BLOCK,I-USE | related=- | run=NOT RUN
-[ ] I1645 minecraft:waxed_oxidized_copper_chest | class=BlockItem | block=waxed_oxidized_copper_chest | wall=- | max=64 | traits=- | test=I-ID,I-BLOCK,I-USE | related=- | run=NOT RUN
+[ ] I1638 minecraft:copper_chest | class=BlockItem | block=copper_chest | wall=- | max=64 | traits=- | test=I-ID,I-BLOCK,I-USE | related=F-23 | run=PARTIAL | evidence=F-23:PASS@7a4abe3/49309010114 | remaining=I-ID_full,I-BLOCK_matrix,I-USE_hands_priority,current_HEAD_recheck
+[ ] I1639 minecraft:exposed_copper_chest | class=BlockItem | block=exposed_copper_chest | wall=- | max=64 | traits=- | test=I-ID,I-BLOCK,I-USE | related=F-23 | run=PARTIAL | evidence=F-23:PASS@7a4abe3/49309010114 | remaining=I-ID_full,I-BLOCK_matrix,I-USE_hands_priority,current_HEAD_recheck
+[ ] I1640 minecraft:weathered_copper_chest | class=BlockItem | block=weathered_copper_chest | wall=- | max=64 | traits=- | test=I-ID,I-BLOCK,I-USE | related=F-23 | run=PARTIAL | evidence=F-23:PASS@7a4abe3/49309010114 | remaining=I-ID_full,I-BLOCK_matrix,I-USE_hands_priority,current_HEAD_recheck
+[ ] I1641 minecraft:oxidized_copper_chest | class=BlockItem | block=oxidized_copper_chest | wall=- | max=64 | traits=- | test=I-ID,I-BLOCK,I-USE | related=F-23 | run=PARTIAL | evidence=F-23:PASS@7a4abe3/49309010114 | remaining=I-ID_full,I-BLOCK_matrix,I-USE_hands_priority,current_HEAD_recheck
+[ ] I1642 minecraft:waxed_copper_chest | class=BlockItem | block=waxed_copper_chest | wall=- | max=64 | traits=- | test=I-ID,I-BLOCK,I-USE | related=F-23 | run=PARTIAL | evidence=F-23:PASS@7a4abe3/49309010114 | remaining=I-ID_full,I-BLOCK_matrix,I-USE_hands_priority,current_HEAD_recheck
+[ ] I1643 minecraft:waxed_exposed_copper_chest | class=BlockItem | block=waxed_exposed_copper_chest | wall=- | max=64 | traits=- | test=I-ID,I-BLOCK,I-USE | related=F-23 | run=PARTIAL | evidence=F-23:PASS@7a4abe3/49309010114 | remaining=I-ID_full,I-BLOCK_matrix,I-USE_hands_priority,current_HEAD_recheck
+[ ] I1644 minecraft:waxed_weathered_copper_chest | class=BlockItem | block=waxed_weathered_copper_chest | wall=- | max=64 | traits=- | test=I-ID,I-BLOCK,I-USE | related=F-23 | run=PARTIAL | evidence=F-23:PASS@7a4abe3/49309010114 | remaining=I-ID_full,I-BLOCK_matrix,I-USE_hands_priority,current_HEAD_recheck
+[ ] I1645 minecraft:waxed_oxidized_copper_chest | class=BlockItem | block=waxed_oxidized_copper_chest | wall=- | max=64 | traits=- | test=I-ID,I-BLOCK,I-USE | related=F-23 | run=PARTIAL | evidence=F-23:PASS@7a4abe3/49309010114 | remaining=I-ID_full,I-BLOCK_matrix,I-USE_hands_priority,current_HEAD_recheck
 [ ] I1646 minecraft:copper_golem_statue | class=BlockItem | block=copper_golem_statue | wall=- | max=64 | traits=block_state | test=I-ID,I-BLOCK,I-USE,I-COMP | related=- | run=NOT RUN
 [ ] I1647 minecraft:exposed_copper_golem_statue | class=BlockItem | block=exposed_copper_golem_statue | wall=- | max=64 | traits=block_state | test=I-ID,I-BLOCK,I-USE,I-COMP | related=- | run=NOT RUN
 [ ] I1648 minecraft:weathered_copper_golem_statue | class=BlockItem | block=weathered_copper_golem_statue | wall=- | max=64 | traits=block_state | test=I-ID,I-BLOCK,I-USE,I-COMP | related=- | run=NOT RUN
@@ -7992,7 +8043,7 @@ related указывает дополнительный системный ке�
 
 10.11 BLOCK ENTITY TYPES — 49 (factory наличие != behavior parity)
 [ ] BE01 minecraft:furnace | valid_blocks=minecraft:furnace | test=B-BE | related=- | run=NOT RUN
-[ ] BE02 minecraft:chest | valid_blocks=minecraft:chest,minecraft:copper_chest,minecraft:exposed_copper_chest,minecraft:oxidized_copper_chest,minecraft:waxed_copper_chest,minecraft:waxed_exposed_copper_chest,minecraft:waxed_oxidized_copper_chest,minecraft:waxed_weathered_copper_chest,minecraft:weathered_copper_chest | test=B-BE | related=F-23 | run=NOT RUN
+[ ] BE02 minecraft:chest | valid_blocks=minecraft:chest,minecraft:copper_chest,minecraft:exposed_copper_chest,minecraft:oxidized_copper_chest,minecraft:waxed_copper_chest,minecraft:waxed_exposed_copper_chest,minecraft:waxed_oxidized_copper_chest,minecraft:waxed_weathered_copper_chest,minecraft:weathered_copper_chest | test=B-BE | related=F-23 | run=PARTIAL | evidence=F-23_copper:PASS@7a4abe3/49309010114 | remaining=minecraft:chest_B-BE,current_HEAD_recheck
 [ ] BE03 minecraft:trapped_chest | valid_blocks=minecraft:trapped_chest | test=B-BE | related=- | run=NOT RUN
 [ ] BE04 minecraft:ender_chest | valid_blocks=minecraft:ender_chest | test=B-BE | related=- | run=NOT RUN
 [ ] BE05 minecraft:jukebox | valid_blocks=minecraft:jukebox | test=B-BE | related=- | run=NOT RUN
@@ -8032,7 +8083,7 @@ related указывает дополнительный системный ке�
 [ ] BE39 minecraft:chiseled_bookshelf | valid_blocks=minecraft:chiseled_bookshelf | test=B-BE | related=- | run=NOT RUN
 [ ] BE40 minecraft:shelf | valid_blocks=minecraft:acacia_shelf,minecraft:bamboo_shelf,minecraft:birch_shelf,minecraft:cherry_shelf,minecraft:crimson_shelf,minecraft:dark_oak_shelf,minecraft:jungle_shelf,minecraft:mangrove_shelf,minecraft:oak_shelf,minecraft:pale_oak_shelf,minecraft:poplar_shelf,minecraft:spruce_shelf,minecraft:warped_shelf | test=B-BE | related=- | run=NOT RUN
 [ ] BE41 minecraft:brushable_block | valid_blocks=minecraft:suspicious_gravel,minecraft:suspicious_sand | test=B-BE | related=- | run=NOT RUN
-[ ] BE42 minecraft:decorated_pot | valid_blocks=minecraft:decorated_pot | test=B-BE | related=- | run=NOT RUN
+[x] BE42 minecraft:decorated_pot | valid_blocks=minecraft:decorated_pot | test=B-BE | related=F-24 | verified_HEAD=PASS@8d93247 | run=49364700571 | scope=B-BE_protocol/server,human_live=NOT_RUN
 [ ] BE43 minecraft:crafter | valid_blocks=minecraft:crafter | test=B-BE | related=- | run=NOT RUN
 [ ] BE44 minecraft:trial_spawner | valid_blocks=minecraft:trial_spawner | test=B-BE | related=- | run=NOT RUN
 [ ] BE45 minecraft:vault | valid_blocks=minecraft:vault | test=B-BE | related=- | run=NOT RUN
