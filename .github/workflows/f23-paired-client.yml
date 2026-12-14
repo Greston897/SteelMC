@@ -123,7 +123,9 @@ jobs:
                       "$RUNNER_TEMP/f23-evidence/vanilla/diagnostic-summary.json" \
                       "$RUNNER_TEMP/f23-evidence/steel/diagnostic-summary.json" \
                       "$RUNNER_TEMP/f23-evidence/vanilla/manifest.json" \
-                      "$RUNNER_TEMP/f23-evidence/steel/manifest.json"; do
+                      "$RUNNER_TEMP/f23-evidence/steel/manifest.json" \
+                      "$RUNNER_TEMP/f23-evidence/vanilla/failed-case.json" \
+                      "$RUNNER_TEMP/f23-evidence/steel/failed-case.json"; do
             [ ! -f "$path" ] || args+=("$path")
           done
           if [ "${#args[@]}" -gt 0 ]; then

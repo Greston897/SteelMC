@@ -232,6 +232,11 @@ pub fn f23_packet_line(packet: &ClientboundGamePacket) -> Option<String> {
             "action_parameter": p.action_parameter,
             "block": p.block.to_str(),
         }),
+        ClientboundGamePacket::BlockUpdate(p) => json!({
+            "packet": "block_update",
+            "pos": [p.pos.x, p.pos.y, p.pos.z],
+            "block": block_state_text(p.block_state),
+        }),
         ClientboundGamePacket::Sound(p) => json!({
             "packet": "sound",
             "sound": sound_id(&p.sound),
@@ -263,6 +268,19 @@ fn block_pos_label(pos: [i32; 3]) -> String {
     format!("{}_{}_{}", pos[0], pos[1], pos[2])
 }
 
+fn block_state_text(state: azalea::block::BlockState) -> String {
+    let block = state.to_trait();
+    let mut props = block.property_map().into_iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect::<Vec<_>>();
+    props.sort();
+    if props.is_empty() {
+        format!("minecraft:{}", block.id())
+    } else {
+        format!("minecraft:{}[{}]", block.id(), props.join(","))
+    }
+}
+
 fn state_id(state: &str) -> &str {
     state.split('[').next().unwrap_or(state)
 }
@@ -280,6 +298,27 @@ fn require_state(state: Option<&str>, expected_id: &str) -> Result<()> {
         bail!("expected block {expected_id}, client observed {state}");
     }
     Ok(())
+}
+
+fn poll_block_id(
+    rt: &Runtime,
+    bot: &TestBot,
+    rec: &mut Recorder,
+    label: &str,
+    pos: [i32; 3],
+    expected_id: &str,
+) -> Result<Option<String>> {
+    let client = bot.client()?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let state = rec.block(bot, label, pos)?;
+        if state.as_deref().is_some_and(|state| state_id(state) == expected_id)
+            || Instant::now() >= deadline
+        {
+            return Ok(state);
+        }
+        rt.block_on(client.wait_updates(1));
+    }
 }
 
 fn setup_player(
@@ -653,8 +692,18 @@ fn transform(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) -> Re
         }
     } else {
         use_block(rt, bot, pos, 2, rec, "wax")?;
-        require_state(rec.block(bot, "after_wax", pos)?.as_deref(), &waxed)?;
-        if record_held(rec, bot, "honeycomb_after_wax", 2)?["count"].as_i64() != Some(1) {
+        let after_wax = poll_block_id(rt, bot, rec, "after_wax", pos, &waxed)?;
+        let remaining = record_held(rec, bot, "honeycomb_after_wax", 2)?;
+        if after_wax.as_deref().is_none_or(|state| state_id(state) != waxed.as_str()) {
+            let container_id = bot.client()?.component::<Inventory>()?.id;
+            bail!(
+                "wax did not produce {waxed}: client={after_wax:?}, remaining={remaining}, \
+                 container_id={container_id}, wax_packets={:?}, crosshair={:?}",
+                rec.packets.get("wax").cloned().unwrap_or_default(),
+                rec.crosshair,
+            );
+        }
+        if remaining["count"].as_i64() != Some(1) {
             bail!("waxing did not consume exactly one honeycomb");
         }
         // A second honeycomb must not be consumed; it opens the waxed chest instead.

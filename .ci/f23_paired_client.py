@@ -384,6 +384,13 @@ class ClientRunner:
                 'passed': False,
                 'error': str(error),
             })
+            failure = {'case': case, 'error': str(error)}
+            if output.exists():
+                try:
+                    failure['client_output'] = json.loads(output.read_text())
+                except (OSError, json.JSONDecodeError) as parse_error:
+                    failure['client_output_error'] = str(parse_error)
+            (self.engine.output / 'failed-case.json').write_text(json.dumps(failure, indent=2))
             raise
 
     def _validate(self, case, output, code, stdout_path, stderr_path):
@@ -760,7 +767,17 @@ def run_engine(engine, client_binary):
             pos = [-35 + index * 10, CHEST_Y, 12]
             case = f'transform/{variant}'
             engine.prepare_single(pos)
-            client.run(case, 'transform', variant=variant, pos=pos_text(pos))
+            try:
+                client.run(case, 'transform', variant=variant, pos=pos_text(pos))
+            except BaseException:
+                unwaxed = variant.removeprefix('waxed_')
+                waxed = f'waxed_{unwaxed}'
+                for label, candidate in [('unwaxed', unwaxed), ('waxed', waxed)]:
+                    engine.record_observation(
+                        case, f'server_{label}_id_after_client_failure',
+                        f'execute if block {xyz(pos)} minecraft:{candidate} run scoreboard players get probe ci',
+                    )
+                raise
             engine.record_check(case, 'final_variant_and_contents',
                                 f'block {xyz(pos)} minecraft:{variant}[facing=south,type=single]')
             engine.record_check(case, 'wax_scrape_preserve_be_items',
