@@ -798,11 +798,12 @@ class EngineServer:
         self.observations.append({'case': case, 'name': name, 'command': command, 'reply': reply})
         return reply
 
-    def item_selector(self, pos, item, count=None):
+    def item_selector(self, pos, item, count=None, single=False):
         count_nbt = '' if count is None else f',count:{count}'
+        single_args = ',sort=nearest,limit=1' if single else ''
         x, y, z = pos
         return (f'@e[type=minecraft:item,nbt={{Item:{{id:"{namespaced(item)}"{count_nbt}}}}},'
-                f'x={x},y={y},z={z},distance=..6]')
+                f'x={x},y={y},z={z},distance=..6{single_args}]')
 
     def item_entity_count(self, pos, item, count=None):
         self.cmd('scoreboard players set f24_count ci 0')
@@ -1119,13 +1120,16 @@ def run_engine(engine, client_binary):
             engine.record_item_count(case, 'contents_spill_once', pos, 'diamond', 1, count=3)
             engine.record_item_count(case, 'intact_pot_drop_count', pos, 'decorated_pot', 0 if cracked else 1, count=1)
             if not cracked:
-                selector = engine.item_selector(pos, 'decorated_pot', 1)
+                # The unbounded count assertion above proves uniqueness; Vanilla's
+                # /data entity grammar additionally requires a single selector.
+                selector = engine.item_selector(pos, 'decorated_pot', 1, single=True)
                 expected = f'{{Item:{{id:"minecraft:decorated_pot",count:1,components:{{"minecraft:pot_decorations":{sherds_nbt()}}}}}}}'
                 engine.record_check(case, 'intact_drop_preserves_four_sherds',
                                     f'data entity {selector} {expected}')
             for side, sherd in SHERDS.items():
                 engine.record_item_count(case, f'{side}_dynamic_drop', pos, sherd, 1 if cracked else 0, count=1)
-            engine.record_observation(case, 'drops', f'data get entity {engine.item_selector(pos, "diamond", 3)}')
+            drops = engine.item_selector(pos, 'diamond', 3, single=True)
+            engine.record_observation(case, 'drops', f'data get entity {drops}')
             engine.cmd(f'kill @e[type=minecraft:item,x={pos[0]},y={pos[1]},z={pos[2]},distance=..7]')
             engine.cmd(f'kill @e[type=minecraft:arrow,x={pos[0]},y={pos[1]},z={pos[2]},distance=..7]')
 

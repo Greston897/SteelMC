@@ -270,6 +270,13 @@ def all_cases():
 
 
 class F24ValidatorTests(unittest.TestCase):
+    def test_drop_data_selectors_are_single_only_after_unbounded_count_checks(self):
+        unbounded = f24.EngineServer.item_selector(None, POS, 'decorated_pot', 1)
+        single = f24.EngineServer.item_selector(None, POS, 'decorated_pot', 1, single=True)
+        self.assertNotIn('limit=', unbounded)
+        self.assertIn('sort=nearest,limit=1', single)
+        self.assertEqual(single.replace(',sort=nearest,limit=1', ''), unbounded)
+
     def test_disclosed_pick_codec_handles_negative_coordinates_and_bool(self):
         self.assertEqual(f24.pick_packet_hex(POS, False), '240000010000000fc300')
         self.assertEqual(f24.pick_packet_hex(POS, True), '240000010000000fc301')
