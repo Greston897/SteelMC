@@ -555,6 +555,86 @@ mod tests {
         assert_eq!(client_start, server_start);
     }
 
+    #[test]
+    fn beetroot_shaft_diagnostic() {
+        use steel_core::chunk::light::LightLayer;
+        use steel_core::world::LevelReader;
+        use steel_utils::BlockPos;
+
+        crate::init();
+        let mut world = SteelTestWorld::new();
+        world
+            .configure_world(&flint_core::test_spec::WorldConfig::default())
+            .unwrap();
+        let mut player = world.create_player();
+        player.select_hotbar(1).unwrap();
+        player.set_game_mode(FlintGameMode::Survival).unwrap();
+        world
+            .fill([[-1, 0, -1], [1, 4, 1]], &FlintBlock::new("minecraft:stone"))
+            .unwrap();
+        for _ in 0..4 {
+            world.do_tick().unwrap();
+        }
+        world
+            .fill([[0, 1, 0], [0, 4, 0]], &FlintBlock::new("minecraft:air"))
+            .unwrap();
+        world
+            .set_block([0, 0, 0], &FlintBlock::new("minecraft:dirt"))
+            .unwrap();
+        player.teleport([0.5, 1.0, 0.5], Some([0.0, 90.0])).unwrap();
+        world.do_tick().unwrap();
+        world.do_tick().unwrap();
+        world
+            .set_block([0, 0, 0], &FlintBlock::new("minecraft:farmland"))
+            .unwrap();
+        world.do_tick().unwrap();
+        world.do_tick().unwrap();
+        player
+            .set_slot(
+                FlintPlayerSlot::Hotbar1,
+                Some(&flint_core::Item::new("minecraft:beetroot_seeds")),
+            )
+            .unwrap();
+        player.select_hotbar(1).unwrap();
+
+        let concrete = player.as_any_mut().downcast_mut::<SteelTestPlayer>().unwrap();
+        let steel_world = concrete.player.get_world();
+        for y in 0..=6 {
+            let pos = BlockPos::new(0, y, 0);
+            eprintln!(
+                "BEETROOT_DIAG y={y} block={:?} sky={} block_light={} raw={}",
+                steel_world.get_block_state(pos),
+                steel_world.light_value_at(LightLayer::Sky, pos),
+                steel_world.light_value_at(LightLayer::Block, pos),
+                steel_world.raw_brightness(pos, 0),
+            );
+        }
+        let (start, end) = concrete.client_ray_endpoints();
+        let clip = steel_world.clip(start, end, ClipBlockShape::Outline, ClipFluid::None);
+        eprintln!(
+            "BEETROOT_DIAG pos={:?} pose={:?} eye={} ray={start:?}->{end:?} clip={clip:?}",
+            concrete.player.position(),
+            concrete.player.pose(),
+            concrete.player.get_eye_height(),
+        );
+        let result = if clip.is_miss() {
+            game_mode::use_item(&concrete.player, &steel_world, InteractionHand::MainHand)
+        } else {
+            game_mode::use_item_on(
+                &concrete.player,
+                &steel_world,
+                InteractionHand::MainHand,
+                &clip_to_block_hit(clip),
+            )
+        };
+        eprintln!(
+            "BEETROOT_DIAG result={result:?} placed={:?} slot={:?}",
+            world.get_block([0, 1, 0], &[]).unwrap(),
+            player.get_slot(FlintPlayerSlot::Hotbar1, vec![]).unwrap(),
+        );
+        assert_eq!(world.get_block([0, 1, 0], &[]).unwrap().id, "minecraft:beetroots");
+    }
+
     /// Reproduces the failing Flint player-interaction placement scenarios
     /// through the real world, player, and interaction path used by the Flint
     /// adapter.
