@@ -99,10 +99,6 @@ impl Args {
         self.values.get(key).map(String::as_str).with_context(|| format!("missing --{key}"))
     }
 
-    fn text_or(&self, key: &str, default: &str) -> &str {
-        self.values.get(key).map_or(default, String::as_str)
-    }
-
     fn pos(&self, key: &str) -> Result<[i32; 3]> {
         let raw = self.text(key)?;
         let parts = raw.split(',').map(str::parse::<i32>).collect::<std::result::Result<Vec<_>, _>>()?;
@@ -110,7 +106,11 @@ impl Args {
     }
 
     fn count(&self, key: &str, default: i32) -> Result<i32> {
-        self.values.get(key).map_or(Ok(default), |v| v.parse().context(key))
+        self.values.get(key).map_or(Ok(default), |value| {
+            value
+                .parse()
+                .map_err(|error| anyhow::anyhow!("invalid --{key}: {error}"))
+        })
     }
 
     fn flag(&self, key: &str) -> bool {

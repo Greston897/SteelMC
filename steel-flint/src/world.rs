@@ -325,6 +325,10 @@ impl FlintWorld for SteelTestWorld {
 
         self.server.worlds.advance_domain_game_times();
         self.world.tick_game(tick_count, true);
+        // The real ChunkMap tick drains light at the end of every game tick.
+        // Flint bypasses network broadcast, but gameplay reads must still see
+        // the final write's lighting without requiring another set_block call.
+        self.world.chunk_map.propagate_queued_light_changes();
         Ok(())
     }
 
@@ -580,6 +584,32 @@ mod tests {
             fixture.world.sky_darkening(),
             fixture.world.sun_angle_degrees(),
             fixture.world.get_block_entity(pos).is_some()
+        );
+    }
+
+    #[test]
+    fn stepped_world_flushes_the_last_queued_light_change() {
+        crate::init();
+        let mut fixture = SteelTestWorld::new();
+        let covered = [0, 1, 0];
+        let covered_steel = BlockPos::new(0, 1, 0);
+        fixture
+            .set_block(covered, &Block::new("minecraft:stone"))
+            .unwrap();
+        // Flush the opaque block before exercising the final write in a tick.
+        fixture
+            .set_block([1, 0, 0], &Block::new("minecraft:stone"))
+            .unwrap();
+        assert_eq!(fixture.world.raw_brightness(covered_steel, 0), 0);
+
+        fixture
+            .set_block(covered, &Block::new("minecraft:air"))
+            .unwrap();
+        fixture.do_tick().unwrap();
+        assert_eq!(
+            fixture.world.raw_brightness(covered_steel, 0),
+            15,
+            "a game tick must drain light queued by the final block write"
         );
     }
 

@@ -15,7 +15,6 @@ from pathlib import Path
 import re
 import select
 import secrets
-import shutil
 import subprocess
 import time
 import uuid
@@ -294,10 +293,30 @@ class EngineServer:
         for pos in (west, east):
             self.prepare_single(pos)
 
-    def save_manifest(self, status, error=None):
+    def binary_pins(self, client_binary):
+        data = {
+            'git_head': subprocess.check_output(
+                ['git', '-C', str(REPO), 'rev-parse', 'HEAD'], text=True,
+            ).strip(),
+            'client_sha256': hashlib.sha256(client_binary.resolve().read_bytes()).hexdigest(),
+            'azalea_rev': '8041a14706fbdb2b8c481d2e8960d7411e850796',
+        }
+        if self.engine == 'vanilla':
+            data['vanilla_jar_sha1'] = hashlib.sha1(self.vanilla_jar.resolve().read_bytes()).hexdigest()
+            data['steel_sha256'] = None
+        else:
+            data['vanilla_jar_sha1'] = None
+            data['steel_sha256'] = hashlib.sha256(self.steel_binary.resolve().read_bytes()).hexdigest()
+        return data
+
+    def save_manifest(self, status, error=None, client_binary=None):
+        pins = self.binary_pins(client_binary) if client_binary is not None else None
+        if pins is not None:
+            (self.output / 'pins.json').write_text(json.dumps(pins, indent=2))
         payload = {
             'schema': 1,
             'engine': self.engine,
+            'pins': pins,
             'status': status,
             'protocol_client': 'Azalea 8041a14706fbdb2b8c481d2e8960d7411e850796 (26.3)',
             'human_live': 'NOT RUN',
@@ -325,6 +344,18 @@ class ClientRunner:
         return command, self.log_dir / f'{safe}.stdout.log', self.log_dir / f'{safe}.stderr.log'
 
     def validate(self, case, output, code, stdout_path, stderr_path):
+        try:
+            return self._validate(case, output, code, stdout_path, stderr_path)
+        except BaseException as error:
+            self.engine.assertions.append({
+                'case': case,
+                'name': 'client_protocol_validation',
+                'passed': False,
+                'error': str(error),
+            })
+            raise
+
+    def _validate(self, case, output, code, stdout_path, stderr_path):
         if code != 0 or not output.exists():
             stderr = stderr_path.read_text(errors='replace') if stderr_path.exists() else ''
             stdout = stdout_path.read_text(errors='replace') if stdout_path.exists() else ''
@@ -493,8 +524,10 @@ def canonical_case(data):
 def compare_results(vanilla, steel, output):
     if vanilla['status'] != 'pass' or steel['status'] != 'pass':
         raise AssertionError('paired comparison requires two complete PASS manifests')
-    if set(vanilla['cases']) != set(steel['cases']):
-        raise AssertionError('engine case inventories differ')
+    if not vanilla['cases'] or set(vanilla['cases']) != set(steel['cases']):
+        raise AssertionError('engine case inventories are empty or differ')
+    if not all(a.get('passed') for manifest in (vanilla, steel) for a in manifest['assertions']):
+        raise AssertionError('a PASS manifest contains a failed assertion')
     failures = []
     compared = []
     for case in sorted(vanilla['cases']):
@@ -507,6 +540,12 @@ def compare_results(vanilla, steel, output):
             compared.append(case)
     va = {(a['case'], a['name']) for a in vanilla['assertions'] if a['passed']}
     sa = {(a['case'], a['name']) for a in steel['assertions'] if a['passed']}
+    asserted_cases = {case for case, _ in va}
+    if not va or asserted_cases != set(vanilla['cases']):
+        failures.append({
+            'case': '_server_assertion_coverage',
+            'missing': sorted(set(vanilla['cases']) - asserted_cases),
+        })
     if va != sa:
         failures.append({'case': '_server_assertions', 'vanilla_only': sorted(va - sa),
                          'steel_only': sorted(sa - va)})
@@ -773,10 +812,10 @@ def run_engine(engine, client_binary):
 
         engine.cmd('save-all')
         engine.stop()
-        engine.save_manifest('pass')
+        engine.save_manifest('pass', client_binary=client_path)
         return engine.output / 'manifest.json'
     except BaseException as error:
-        engine.save_manifest('fail', str(error))
+        engine.save_manifest('fail', str(error), client_binary=client_path)
         engine.abort()
         raise
 

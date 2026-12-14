@@ -49,12 +49,6 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: '1'
         run: python3 -m unittest discover -s .ci -p 'test_f23_*.py' -v
-      - name: Build actual Steel executable
-        env:
-          CARGO_BUILD_JOBS: 2
-        run: |
-          set -o pipefail
-          cargo build -p steel --profile evidence 2>&1 | tee /tmp/f23-steel-build.log
       - name: Build pinned Azalea 26.3 F-23 client
         env:
           CARGO_BUILD_JOBS: 2
@@ -71,6 +65,12 @@ jobs:
           cp "$GITHUB_WORKSPACE/.ci/f23_client.rs" src/bin/f23.rs
           python3 "$GITHUB_WORKSPACE/.ci/f23_instrument_flint.py" src/bot.rs
           cargo build --bin f23 2>&1 | tee /tmp/f23-client-build.log
+      - name: Build actual Steel executable
+        env:
+          CARGO_BUILD_JOBS: 2
+        run: |
+          set -o pipefail
+          cargo build -p steel --profile evidence 2>&1 | tee /tmp/f23-steel-build.log
       - name: Fetch verified official Vanilla 26.3
         run: python3 .ci/download_vanilla_server.py
       - name: Run identical scenarios on Vanilla first, then Steel
@@ -90,7 +90,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           PYTHONDONTWRITEBYTECODE: '1'
         run: |
-          cp source.json /tmp/f23-vanilla-source.json
+          if [ -f source.json ]; then cp source.json /tmp/f23-vanilla-source.json; fi
           args=()
           for path in /tmp/f23-paired.log "$RUNNER_TEMP/f23-evidence/comparison.json" \
                       "$RUNNER_TEMP/f23-evidence/vanilla/manifest.json" \
