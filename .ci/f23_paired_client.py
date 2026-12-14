@@ -604,6 +604,36 @@ def validate_lid_sessions(case, data, targets):
     return phase_roles
 
 
+def connected_chest_pos(pos, facing, chest_type):
+    # Vanilla ChestBlockEntity.getConnectedDirection: LEFT=clockwise,
+    # RIGHT=counter-clockwise around Y.
+    offsets = {
+        ('north', 'left'): (1, 0), ('east', 'left'): (0, 1),
+        ('south', 'left'): (-1, 0), ('west', 'left'): (0, -1),
+        ('north', 'right'): (-1, 0), ('west', 'right'): (0, 1),
+        ('south', 'right'): (1, 0), ('east', 'right'): (0, -1),
+    }
+    try:
+        dx, dz = offsets[facing, chest_type]
+    except KeyError as error:
+        raise AssertionError(f'invalid double chest facing/type: {facing}/{chest_type}') from error
+    return [pos[0] + dx, pos[1], pos[2] + dz]
+
+
+def chest_session_targets(case, data):
+    targets = [list(map(int, target)) for target in data['scenario']['targets']]
+    if data['mode'] == 'inspect' and data['scenario'].get('size') == 54:
+        if len(targets) != 1:
+            raise AssertionError(f'{case}: double-chest inspect requires one clicked target')
+        pos = targets[0]
+        state = data.get('blocks', {}).get('_'.join(map(str, pos)))
+        if block_id(state) not in {namespaced(variant) for variant in CHESTS}:
+            raise AssertionError(f'{case}: missing authoritative clicked chest state: {state!r}')
+        connected = connected_chest_pos(pos, prop(state, 'facing'), prop(state, 'type'))
+        targets.append(connected)
+    return targets
+
+
 def expected_hinge_raw_pos(case, phase, opened):
     positions = [pos for pos, _block in opened]
     blocks = {block for _pos, block in opened}
@@ -620,7 +650,7 @@ def expected_hinge_raw_pos(case, phase, opened):
 
 
 def validate_packet_semantics(case, data):
-    targets = data['scenario']['targets']
+    targets = chest_session_targets(case, data)
     phase_roles = validate_lid_sessions(case, data, targets)
     assertions = []
     hinge_evidence = {}
@@ -754,7 +784,7 @@ def validate_packet_semantics(case, data):
 def canonical_case(data):
     if data.get('human_live') != 'NOT RUN' or data.get('client_evidence') != 'azalea-26.3-protocol':
         raise AssertionError('evidence scope labels were changed')
-    targets = data['scenario']['targets']
+    targets = chest_session_targets('canonical_case', data)
     packets = {}
     for phase, observed in data['packets'].items():
         strict = [p for p in observed if p['packet'] == 'open_screen'

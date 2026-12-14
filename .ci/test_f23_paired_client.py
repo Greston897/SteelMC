@@ -113,6 +113,20 @@ def double_case():
     return data
 
 
+def double_restart_case():
+    data = double_case()
+    west = data['scenario']['targets'][0]
+    data['mode'] = 'inspect'
+    data['scenario'] = {'pos': west, 'targets': [west], 'size': 54}
+    data['blocks'] = {
+        '4_65_0': 'minecraft:copper_chest[facing=south,type=right,waterlogged=false]',
+    }
+    data['packets']['reconnect_open'] = data['packets'].pop('double_open')
+    del data['packets']['double_shift']
+    data['packets']['reconnect_close'] = data['packets'].pop('double_close')
+    return data
+
+
 class F23ComparatorTests(unittest.TestCase):
     def test_protocol_evidence_accepts_lid_and_shift_round_trip(self):
         f23.validate_packet_semantics('sample', sample_case())
@@ -185,6 +199,47 @@ class F23ComparatorTests(unittest.TestCase):
         repeated['packets']['double_shift'].append(copy.deepcopy(sound))
         with self.assertRaisesRegex(AssertionError, 'lid recheck repeated a hinge Sound'):
             f23.validate_packet_semantics('pair_place/copper_chest', repeated)
+
+    def test_restart_double_chest_derives_both_halves_from_authoritative_state(self):
+        data = double_restart_case()
+        self.assertEqual(
+            f23.chest_session_targets('pair_restart/copper_chest', data),
+            [[4, 65, 0], [5, 65, 0]],
+        )
+        f23.validate_packet_semantics('pair_restart/copper_chest', data)
+        canonical = f23.canonical_case(data)
+        self.assertEqual(len(canonical['packets']['reconnect_open']['block_event']), 2)
+        self.assertEqual(len(canonical['packets']['reconnect_close']['block_event']), 2)
+
+        missing_other_half = copy.deepcopy(data)
+        missing_other_half['packets']['reconnect_close'] = [
+            p for p in missing_other_half['packets']['reconnect_close']
+            if p['packet'] != 'block_event' or p['pos'] != [5, 65, 0]
+        ]
+        with self.assertRaisesRegex(AssertionError, 'incomplete lid-close set'):
+            f23.validate_packet_semantics('pair_restart/copper_chest', missing_other_half)
+
+        wrong_facing = copy.deepcopy(data)
+        wrong_facing['blocks']['4_65_0'] = wrong_facing['blocks']['4_65_0'].replace(
+            'facing=south', 'facing=north',
+        )
+        self.assertEqual(
+            f23.chest_session_targets('pair_restart/copper_chest', wrong_facing),
+            [[4, 65, 0], [3, 65, 0]],
+        )
+        with self.assertRaisesRegex(AssertionError, r'expected Blocks hinge Sound at \[36, 524, 4\]'):
+            f23.validate_packet_semantics('pair_restart/copper_chest', wrong_facing)
+
+        for facing, chest_type, expected in (
+            ('north', 'left', [1, 0]), ('east', 'left', [0, 1]),
+            ('south', 'left', [-1, 0]), ('west', 'left', [0, -1]),
+            ('north', 'right', [-1, 0]), ('east', 'right', [0, -1]),
+            ('south', 'right', [1, 0]), ('west', 'right', [0, 1]),
+        ):
+            self.assertEqual(
+                f23.connected_chest_pos([10, 64, 20], facing, chest_type),
+                [10 + expected[0], 64, 20 + expected[1]],
+            )
 
     def test_wrong_transform_sound_and_provenance_are_blocking_per_engine(self):
         wrong_pitch = transform_case()
