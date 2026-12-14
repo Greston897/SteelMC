@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
-use steel_registry::{REGISTRY, RegistryExt as _};
+use steel_registry::{REGISTRY, RegistryExt as _, init_vanilla_registry};
 use steel_utils::{Identifier, nbt::nbt_to_json};
 
 const NATURAL_MOB_SPAWNS: &str = "minecraft:gameplay/natural_mob_spawns";
@@ -68,6 +68,7 @@ fn expected_count(count: &Value, context: &str) -> (i32, i32) {
     reason = "one exhaustive pass keeps every datapack assertion tied to its biome context"
 )]
 fn all_vanilla_26_3_biome_spawn_settings_match_the_extracted_datapack() {
+    init_vanilla_registry();
     let biome_dir = biome_dir();
     let version = fs::read_to_string(biome_dir.join("../../.version"))
         .expect("steel-utils must extract its pinned Vanilla datapack before this test");

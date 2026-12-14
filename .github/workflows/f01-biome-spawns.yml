@@ -1,0 +1,51 @@
+name: F-01 Biome Spawn Schema
+
+on:
+  push:
+    paths:
+      - 'steel-registry/build/biomes.rs'
+      - 'steel-registry/src/biome.rs'
+      - 'steel-registry/tests/biome_spawn_settings.rs'
+      - '.github/workflows/f01-biome-spawns.yml'
+  pull_request:
+    paths:
+      - 'steel-registry/build/biomes.rs'
+      - 'steel-registry/src/biome.rs'
+      - 'steel-registry/tests/biome_spawn_settings.rs'
+      - '.github/workflows/f01-biome-spawns.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: f01-biome-spawns-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-Dwarnings"
+
+jobs:
+  exhaustive-datapack-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: f01-biome-spawns
+          cache-on-failure: true
+      - name: Compare all 67 generated biome spawn tables with Vanilla 26.3
+        run: |
+          set -o pipefail
+          cargo test --locked -p steel-registry --test biome_spawn_settings \
+            -- --nocapture 2>&1 | tee /tmp/f01-biome-test.log
+      - name: Publish the focused regression log
+        if: always()
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 .ci/report.py 'F-01 exhaustive biome spawn schema regression' \
+            /tmp/f01-biome-test.log
