@@ -86,6 +86,34 @@ class F23ComparatorTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'no server inventory update'):
             f23.validate_packet_semantics('sample', data)
 
+    def test_transform_requires_authoritative_block_update(self):
+        data = sample_case()
+        data['mode'] = 'transform'
+        data['scenario'].update({
+            'unwaxed': 'minecraft:copper_chest',
+            'waxed': 'minecraft:waxed_copper_chest',
+        })
+        data['blocks']['after_wax'] = 'minecraft:waxed_copper_chest[facing=south,type=single]'
+        data['packets']['wax'] = []
+        with self.assertRaisesRegex(AssertionError, 'authoritative.*block update'):
+            f23.validate_packet_semantics('transform/copper_chest', data)
+
+    def test_transform_block_update_properties_are_strictly_compared(self):
+        left, right = sample_case(), sample_case()
+        for data in (left, right):
+            data['mode'] = 'transform'
+            data['scenario'].update({
+                'unwaxed': 'minecraft:copper_chest',
+                'waxed': 'minecraft:waxed_copper_chest',
+            })
+        update = {
+            'packet': 'block_update', 'pos': [4, 65, 0],
+            'block': 'minecraft:waxed_copper_chest[facing=south,type=single,waterlogged=false]',
+        }
+        left['packets']['wax'] = [update]
+        right['packets']['wax'] = [{**update, 'block': update['block'].replace('south', 'north')}]
+        self.assertNotEqual(f23.canonical_case(left), f23.canonical_case(right))
+
     def test_protocol_client_cannot_be_relabeled_as_human_live(self):
         data = sample_case()
         data['human_live'] = 'PASS'

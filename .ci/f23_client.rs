@@ -33,6 +33,7 @@ enum ExpectedPackets {
     Open,
     Close,
     InventoryUpdate,
+    BlockUpdate([i32; 3]),
 }
 
 impl ExpectedPackets {
@@ -51,6 +52,9 @@ impl ExpectedPackets {
             Self::Open => has("open_screen") && has("container_set_content") && lid(1) && hinge(".open"),
             Self::Close => lid(0) && hinge(".close"),
             Self::InventoryUpdate => has("container_set_slot") || has("container_set_content"),
+            Self::BlockUpdate(pos) => packets.iter().any(|p| {
+                p["packet"] == "block_update" && p["pos"] == json!(pos)
+            }),
         }
     }
 }
@@ -466,16 +470,60 @@ fn place_on(rt: &Runtime, bot: &TestBot, support: [i32; 3], hotbar_index: usize,
     rec.capture(bot, phase)
 }
 
-fn use_block(rt: &Runtime, bot: &TestBot, pos: [i32; 3], hotbar_index: usize, rec: &mut Recorder, phase: &str) -> Result<()> {
+fn use_block(
+    rt: &Runtime,
+    bot: &TestBot,
+    pos: [i32; 3],
+    hotbar_index: usize,
+    rec: &mut Recorder,
+    phase: &str,
+    secondary_use: bool,
+) -> Result<()> {
+    let client = bot.client()?;
     bot.select_hotbar((hotbar_index + 1) as u8)?;
+    if secondary_use {
+        // Vanilla 26.3 ChestBlock inherits BlockBehaviour.useItemOn's
+        // TRY_WITH_EMPTY_HAND. Without secondary use that opens the chest before
+        // HoneycombItem/AxeItem.useOn can run. Sneaking suppresses block use.
+        client.set_crouching(true)?;
+        rt.block_on(client.wait_ticks(4));
+        bot.sync_client_world()?;
+    }
     aim(rt, bot, bp(pos).center(), pos, rec, &format!("{phase}_aim"))?;
     Recorder::clear_packets(bot);
-    bot.interact()?;
-    if phase == "honeycomb_on_waxed" {
-        rec.capture_expected(rt, bot, phase, ExpectedPackets::Open)
-    } else {
-        rec.capture(bot, phase)
+    let interaction = bot.interact().and_then(|()| {
+        if phase == "honeycomb_on_waxed" {
+            rec.capture_expected(rt, bot, phase, ExpectedPackets::Open)
+        } else {
+            rec.capture_expected(rt, bot, phase, ExpectedPackets::BlockUpdate(pos))
+        }
+    });
+    if secondary_use {
+        client.set_crouching(false)?;
+        rt.block_on(client.wait_ticks(4));
+        bot.sync_client_world()?;
     }
+    interaction
+}
+
+fn require_block_update(
+    rec: &Recorder,
+    phase: &str,
+    pos: [i32; 3],
+    expected_id: &str,
+) -> Result<()> {
+    let packets = rec.packets.get(phase).cloned().unwrap_or_default();
+    let updates = packets.iter().filter(|p| {
+        p["packet"] == "block_update" && p["pos"] == json!(pos)
+    }).collect::<Vec<_>>();
+    if updates.len() != 1 {
+        bail!("{phase}: expected one server block update at {pos:?}, observed {packets:?}");
+    }
+    let observed = updates[0]["block"].as_str().context("block update has no state")?;
+    if state_id(observed) != expected_id {
+        bail!("{phase}: expected server block update {expected_id}, observed {packets:?}");
+    }
+    Ok(())
 }
 
 fn read_stdin_command(expected: &str) -> Result<String> {
@@ -676,7 +724,7 @@ fn transform(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) -> Re
 
     if original.starts_with("waxed_") {
         // Honeycomb cannot re-wax this chest, so normal block-use priority falls through to its GUI.
-        use_block(rt, bot, pos, 2, rec, "honeycomb_on_waxed")?;
+        use_block(rt, bot, pos, 2, rec, "honeycomb_on_waxed", false)?;
         let inventory = bot.client()?.get_inventory()?;
         if inventory.id() == 0 { bail!("honeycomb on waxed chest did not fall through to chest GUI"); }
         let snapshot = snapshot_container(&inventory, "waxed_honeycomb_control")?;
@@ -691,7 +739,8 @@ fn transform(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) -> Re
             bail!("already-waxed chest consumed honeycomb");
         }
     } else {
-        use_block(rt, bot, pos, 2, rec, "wax")?;
+        use_block(rt, bot, pos, 2, rec, "wax", true)?;
+        require_block_update(rec, "wax", pos, &waxed)?;
         let after_wax = poll_block_id(rt, bot, rec, "after_wax", pos, &waxed)?;
         let remaining = record_held(rec, bot, "honeycomb_after_wax", 2)?;
         if after_wax.as_deref().is_none_or(|state| state_id(state) != waxed.as_str()) {
@@ -717,14 +766,18 @@ fn transform(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) -> Re
         }
     }
 
-    use_block(rt, bot, pos, 3, rec, "scrape")?;
-    require_state(rec.block(bot, "after_scrape", pos)?.as_deref(), &unwaxed)?;
+    use_block(rt, bot, pos, 3, rec, "scrape", true)?;
+    require_block_update(rec, "scrape", pos, &unwaxed)?;
+    let after_scrape = poll_block_id(rt, bot, rec, "after_scrape", pos, &unwaxed)?;
+    require_state(after_scrape.as_deref(), &unwaxed)?;
     if record_held(rec, bot, "axe_after_scrape", 3)?["count"].as_i64() != Some(1) {
         bail!("scraping consumed the axe stack");
     }
     if original.starts_with("waxed_") {
-        use_block(rt, bot, pos, 2, rec, "rewax")?;
-        require_state(rec.block(bot, "after_rewax", pos)?.as_deref(), &waxed)?;
+        use_block(rt, bot, pos, 2, rec, "rewax", true)?;
+        require_block_update(rec, "rewax", pos, &waxed)?;
+        let after_rewax = poll_block_id(rt, bot, rec, "after_rewax", pos, &waxed)?;
+        require_state(after_rewax.as_deref(), &waxed)?;
         if record_held(rec, bot, "honeycomb_after_rewax", 2)?["count"].as_i64() != Some(1) {
             bail!("rewaxing did not consume exactly one honeycomb");
         }

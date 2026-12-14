@@ -484,6 +484,8 @@ def canonical_packet(packet):
         return {'packet': kind, 'items': packet['items'], 'carried': packet['carried']}
     if kind == 'block_event':
         return {key: packet[key] for key in ('packet', 'pos', 'action_id', 'action_parameter', 'block')}
+    if kind == 'block_update':
+        return {key: packet[key] for key in ('packet', 'pos', 'block')}
     if kind == 'sound':
         return {
             'packet': kind,
@@ -517,6 +519,17 @@ def validate_packet_semantics(case, data):
                       and p['sound'].endswith('.open')]
             if not lid or not sounds:
                 raise AssertionError(f'{case}/{phase}: missing protocol lid-open event or hinge sound')
+        if phase in ('wax', 'scrape', 'rewax'):
+            expected = (data['scenario']['unwaxed'] if phase == 'scrape'
+                        else data['scenario']['waxed'])
+            updates = [p for p in packets if p['packet'] == 'block_update'
+                       and p['pos'] in targets]
+            if (len(updates) != 1
+                    or updates[0].get('block', '').split('[', 1)[0] != expected):
+                raise AssertionError(
+                    f'{case}/{phase}: expected one authoritative {expected} block update; '
+                    f'observed_packets={json.dumps(packets, sort_keys=True)}'
+                )
         if 'shift' in phase:
             updates = [p for p in packets if p['packet'] in ('container_set_slot', 'container_set_content')]
             if not updates:
@@ -542,6 +555,8 @@ def canonical_case(data):
     for phase, observed in data['packets'].items():
         strict = [p for p in observed if p['packet'] == 'open_screen'
                   or (p['packet'] == 'container_set_content' and expected_open_phase(phase))
+                  or (p['packet'] == 'block_update' and phase in ('wax', 'scrape', 'rewax')
+                      and p['pos'] in targets)
                   or (p['packet'] in ('block_event', 'sound') and packet_near_targets(p, targets))]
         # Packet transport order can legitimately differ around menu/lid notifications;
         # compare the complete semantic multiset for each packet kind instead.
