@@ -6,7 +6,9 @@ use crate::bootstrap::init_globals;
 use crate::chunk::chunk_holder::TickingReadiness::EntityTicking;
 use crate::chunk::chunk_ticket_manager::ChunkTicketLevel;
 use crate::inventory::container::{Container as _, SimpleContainer};
-use crate::test_support::{TestWorld, fresh_test_world, insert_ready_full_chunk, tick_test_world};
+use crate::test_support::{
+    TestPlayerBuilder, TestWorld, fresh_test_world, insert_ready_full_chunk, tick_test_world,
+};
 use simdnbt::owned::NbtCompound;
 use steel_registry::ItemStackTemplate;
 use steel_registry::data_components::ItemContainerContents;
@@ -1183,8 +1185,7 @@ fn decorated_pot_empty_hand_wobbles_without_unpacking_deferred_loot() {
     payload.insert("LootTableSeed", 23_i64);
     block_entity.load_with_owned_components(&payload).unwrap();
 
-    let player =
-        crate::test_support::TestPlayerBuilder::new(Arc::clone(world), "PotUser", 901).build();
+    let player = TestPlayerBuilder::new(Arc::clone(world), "PotUser", 901).build();
     let mut inventory =
         InventoryAccess::new(Arc::clone(&player.inventory), InteractionHand::MainHand);
     let hit = BlockHitResult {
