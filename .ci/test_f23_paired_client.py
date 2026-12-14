@@ -183,6 +183,81 @@ class F23ComparatorTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'lid-close'):
             f23.validate_packet_semantics('sample', data)
 
+    def test_periodic_lid_heartbeats_are_normalized_within_their_open_session(self):
+        vanilla = transform_case('weathered_copper_chest')
+        vanilla['packets']['initial_open'] = vanilla['packets'].pop('open_empty')
+        vanilla['packets']['initial_shift'] = vanilla['packets'].pop('shift_diamond')
+        vanilla['packets']['initial_close'] = vanilla['packets'].pop('close')
+        steel = copy.deepcopy(vanilla)
+        opening = next(packet for packet in vanilla['packets']['initial_open']
+                       if packet['packet'] == 'block_event')
+        # This is the live Vanilla pattern: repeated five-tick count-1 events
+        # can appear in the open, shift, or pre-close capture window.
+        vanilla['packets']['initial_open'].append(copy.deepcopy(opening))
+        vanilla['packets']['initial_shift'].append(copy.deepcopy(opening))
+        vanilla['packets']['initial_close'].insert(0, copy.deepcopy(opening))
+        closing = next(packet for packet in vanilla['packets']['initial_close']
+                       if packet['packet'] == 'block_event' and packet['action_parameter'] == 0)
+        vanilla['packets']['initial_close'].append(copy.deepcopy(closing))
+        f23.validate_packet_semantics('transform/weathered_copper_chest', vanilla)
+        f23.validate_packet_semantics('transform/weathered_copper_chest', steel)
+        canonical_vanilla = f23.canonical_case(vanilla)
+        self.assertEqual(canonical_vanilla, f23.canonical_case(steel))
+        self.assertEqual(
+            [p['action_parameter'] for p in canonical_vanilla['packets']['initial_close']['block_event']],
+            [0],
+        )
+
+    def test_trailing_recheck_close_is_normalized_but_conflicting_events_are_blocking(self):
+        wrong_block = sample_case()
+        heartbeat = copy.deepcopy(wrong_block['packets']['open_empty'][2])
+        heartbeat['block'] = 'minecraft:weathered_copper_chest'
+        wrong_block['packets']['close'].insert(0, heartbeat)
+        with self.assertRaisesRegex(AssertionError, 'unmatched lid-close'):
+            f23.validate_packet_semantics('sample', wrong_block)
+
+        missing_open = sample_case()
+        heartbeat = missing_open['packets']['open_empty'].pop(2)
+        missing_open['packets']['close'].insert(0, heartbeat)
+        with self.assertRaisesRegex(AssertionError, 'unmatched lid-close'):
+            f23.validate_packet_semantics('sample', missing_open)
+
+        trailing_recheck = sample_case()
+        trailing_recheck['packets']['close'].insert(
+            0, copy.deepcopy(trailing_recheck['packets']['close'][0]),
+        )
+        f23.validate_packet_semantics('sample', trailing_recheck)
+        self.assertEqual(f23.canonical_case(sample_case()), f23.canonical_case(trailing_recheck))
+
+        conflicting_close = sample_case()
+        conflict = copy.deepcopy(conflicting_close['packets']['close'][0])
+        conflict['block'] = 'minecraft:weathered_copper_chest'
+        conflicting_close['packets']['close'].insert(0, conflict)
+        with self.assertRaisesRegex(AssertionError, 'unmatched lid-close'):
+            f23.validate_packet_semantics('sample', conflicting_close)
+
+    def test_long_open_gate_requires_live_periodic_lid_rechecks(self):
+        def gate_case(heartbeat_count):
+            data = sample_case()
+            data['mode'] = 'oxidation_hold'
+            data['packets']['gate_open'] = data['packets'].pop('open_empty')
+            data['packets'].pop('shift_diamond')
+            data['packets']['gate_close'] = data['packets'].pop('close')
+            opening = next(packet for packet in data['packets']['gate_open']
+                           if packet['packet'] == 'block_event')
+            data['packets']['gate_held'] = [copy.deepcopy(opening)
+                                            for _ in range(heartbeat_count)]
+            return data
+
+        short_hold, long_hold = gate_case(2), gate_case(20)
+        assertions = f23.validate_packet_semantics('oxidation_gate/copper_chest', short_hold)
+        self.assertIn('periodic_lid_recheck_heartbeats',
+                      {assertion['name'] for assertion in assertions})
+        f23.validate_packet_semantics('oxidation_gate/copper_chest', long_hold)
+        self.assertEqual(f23.canonical_case(short_hold), f23.canonical_case(long_hold))
+        with self.assertRaisesRegex(AssertionError, 'fewer than two periodic lid rechecks'):
+            f23.validate_packet_semantics('oxidation_gate/copper_chest', gate_case(1))
+
     def test_optimistic_shift_without_server_update_is_blocking(self):
         data = sample_case()
         data['packets']['shift_diamond'] = []
@@ -252,6 +327,9 @@ class F23ComparatorTests(unittest.TestCase):
             self.assertFalse(result['passed'])
             self.assertTrue(any('protocol_validation' in failure
                                 for failure in result['failures']))
+            summary = json.loads((root / 'comparison-summary.json').read_text())
+            self.assertNotIn('failures', summary)
+            self.assertTrue(summary['failure_summaries'])
 
     def test_compare_results_requires_complete_case_and_assertion_inventories(self):
         with tempfile.TemporaryDirectory() as tmp:

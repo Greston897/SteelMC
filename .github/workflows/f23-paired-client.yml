@@ -120,6 +120,7 @@ jobs:
           args=()
           for path in /tmp/f23-vanilla-run.log /tmp/f23-steel-run.log /tmp/f23-compare.log \
                       "$RUNNER_TEMP/f23-evidence/comparison.json" \
+                      "$RUNNER_TEMP/f23-evidence/comparison-summary.json" \
                       "$RUNNER_TEMP/f23-evidence/vanilla/diagnostic-summary.json" \
                       "$RUNNER_TEMP/f23-evidence/steel/diagnostic-summary.json" \
                       "$RUNNER_TEMP/f23-evidence/vanilla/manifest.json" \

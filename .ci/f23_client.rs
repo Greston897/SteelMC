@@ -964,6 +964,9 @@ fn oxidation_hold(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) 
     rec.containers.push(empty);
     ready("F23_READY")?;
     read_stdin_command("close")?;
+    // The controller holds this menu open for at least six seconds. Preserve
+    // the buffered five-tick lid rechecks before close_container clears the tail.
+    rec.capture(bot, "gate_held")?;
     close_container(rt, bot, chest, rec, "gate_close")?;
     ready("F23_CLOSED")?;
     let command = read_stdin_command("finish ")?;

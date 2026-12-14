@@ -213,9 +213,13 @@ mod tests {
 
     use super::*;
     use crate::behavior::init_behaviors;
-    use crate::block_entity::entities::EndGatewayBlockEntity;
+    use crate::block_entity::entities::{ChestBlockEntity, EndGatewayBlockEntity};
+    use crate::bootstrap::init_globals;
     use crate::chunk::chunk_ticket_manager::ChunkTicketLevel;
-    use crate::test_support::{fresh_test_world, insert_ready_full_chunk};
+    use crate::inventory::menu::kinds::chest;
+    use crate::test_support::{TestPlayerBuilder, fresh_test_world, insert_ready_full_chunk};
+    use glam::DVec3;
+    use text_components::TextComponent;
 
     #[test]
     fn ordered_queue_suppresses_only_exact_duplicates() {
@@ -252,6 +256,66 @@ mod tests {
         assert_eq!(popped_second.key(), second.key());
         assert_eq!(requeued_first.key(), first.key());
         assert!(queue.pop_front().is_none());
+    }
+
+    #[test]
+    fn chest_recheck_requeues_lid_count_after_each_publication() {
+        init_globals();
+        let fixture = fresh_test_world("chest_recheck_lid_heartbeat");
+        let world = &fixture.world;
+        let pos = BlockPos::new(8, 64, 8);
+        insert_ready_full_chunk(world, ChunkPos::from_block_pos(pos));
+        world.set_block(
+            pos,
+            vanilla_blocks::COPPER_CHEST.default_state(),
+            UpdateFlags::UPDATE_ALL,
+        );
+        let entity = world.get_block_entity(pos).expect("copper chest entity");
+        let counter = entity
+            .downcast_ref::<ChestBlockEntity>()
+            .expect("copper chest entity type")
+            .openers_counter();
+        let player = TestPlayerBuilder::new(Arc::clone(world), "LidViewer", 41).build();
+        player.base().set_position_local(DVec3::new(8.5, 64.0, 7.5));
+        world.players.insert(Arc::clone(&player));
+        let container = entity.container_ref().expect("copper chest container");
+        let inventory = Arc::clone(&player.inventory);
+        player.open_menu(TextComponent::plain("Chest"), move |ctx| {
+            chest(inventory, ctx.container_id, container, 3)
+        });
+
+        let take_only_event = || {
+            let mut queue = world.block_events.lock();
+            let event = queue.pop_front().expect("queued chest lid event");
+            assert!(queue.pop_front().is_none());
+            event
+        };
+        let initial = take_only_event();
+        assert_eq!((initial.param_a, initial.param_b), (1, 1));
+
+        // Vanilla's five-tick recheck emits the unchanged count again. Exact
+        // duplicates are coalesced only while they remain in the same tick's queue.
+        for _ in 0..2 {
+            counter.recheck_openers(
+                world,
+                pos,
+                world.get_block_state(pos),
+                &vanilla_blocks::COPPER_CHEST,
+            );
+            counter.recheck_openers(
+                world,
+                pos,
+                world.get_block_state(pos),
+                &vanilla_blocks::COPPER_CHEST,
+            );
+            assert_eq!(counter.openers(), 1);
+            let heartbeat = take_only_event();
+            assert_eq!(heartbeat.key(), initial.key());
+        }
+
+        player.close_container();
+        let closed = take_only_event();
+        assert_eq!((closed.param_a, closed.param_b), (1, 0));
     }
 
     #[test]

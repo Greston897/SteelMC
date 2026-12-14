@@ -56,6 +56,23 @@ TRANSFORM_SOUND_IDS = {
     'scrape': 'minecraft:item.axe.wax_off',
     'rewax': 'minecraft:item.honeycomb.wax_on',
 }
+# Vanilla ContainerOpenersCounter.recheckOpeners republishes a chest's current
+# lid count every five ticks while its menu is open. Those heartbeats can land
+# in any capture window of the same session, depending on server tick alignment.
+LID_SESSIONS = (
+    ('open_empty', ('shift_diamond',), 'close'),
+    ('existing_open', ('existing_shift',), 'existing_close'),
+    ('double_open', ('double_shift',), 'double_close'),
+    ('east_open', (), 'east_close'),
+    ('west_open', (), 'west_close'),
+    ('reconnect_open', (), 'reconnect_close'),
+    ('reinsert_open', ('reinsert_shift',), 'reinsert_close'),
+    ('initial_open', ('initial_shift',), 'initial_close'),
+    ('honeycomb_on_waxed', (), 'honeycomb_on_waxed_close'),
+    ('waxed_open', (), 'waxed_close'),
+    ('final_open', (), 'final_close'),
+    ('gate_open', ('gate_held',), 'gate_close'),
+)
 CHEST_HINGE_STEMS = {
     'copper_chest': 'block.copper_chest',
     'exposed_copper_chest': 'block.copper_chest',
@@ -529,8 +546,66 @@ def expected_open_phase(phase):
     return 'open' in phase or phase == 'honeycomb_on_waxed'
 
 
+def is_lid_event(packet, targets):
+    return (packet['packet'] == 'block_event' and packet_near_targets(packet, targets)
+            and packet['action_id'] == 1)
+
+
+def lid_identity(packet):
+    return tuple(packet['pos']), packet['block']
+
+
+def validate_lid_sessions(case, data, targets):
+    phase_roles = {}
+    closed_seen = {}
+    for opening, intermediate, closing in LID_SESSIONS:
+        session_phases = (opening, *intermediate, closing)
+        present = [phase for phase in session_phases if phase in data['packets']]
+        if not present:
+            continue
+        if opening not in present or closing not in present:
+            raise AssertionError(f'{case}: incomplete lid session {session_phases}: {present}')
+        opened = {
+            lid_identity(packet) for packet in data['packets'][opening]
+            if is_lid_event(packet, targets) and packet['action_parameter'] == 1
+        }
+        closed_seen[opening] = set()
+        phase_roles[opening] = ('open', opening, opened)
+        for phase in intermediate:
+            phase_roles[phase] = ('held', opening, opened)
+        phase_roles[closing] = ('close', opening, opened)
+
+    for phase, packets in data['packets'].items():
+        for packet in packets:
+            if packet['packet'] != 'block_event' or not packet_near_targets(packet, targets):
+                continue
+            if packet['action_id'] != 1 or phase not in phase_roles:
+                raise AssertionError(f'{case}/{phase}: unexpected chest block event {packet}')
+            role, opening, opened = phase_roles[phase]
+            parameter = packet['action_parameter']
+            identity = lid_identity(packet)
+            if role == 'open' and parameter != 1:
+                raise AssertionError(f'{case}/{phase}: expected lid count 1, got {parameter}')
+            if role == 'held' and (parameter != 1 or identity not in opened):
+                raise AssertionError(f'{case}/{phase}: unmatched lid heartbeat {packet}')
+            if role == 'close':
+                if identity not in opened or parameter not in (0, 1):
+                    raise AssertionError(f'{case}/{phase}: unmatched lid-close event {packet}')
+                if parameter == 0:
+                    closed_seen[opening].add(identity)
+
+    for opening, closed in closed_seen.items():
+        opened = phase_roles[opening][2]
+        if closed != opened:
+            raise AssertionError(
+                f'{case}: incomplete lid-close set for {opening}: '
+                f'expected={sorted(opened)}, observed={sorted(closed)}'
+            )
+
+
 def validate_packet_semantics(case, data):
     targets = data['scenario']['targets']
+    validate_lid_sessions(case, data, targets)
     assertions = []
     hinge_evidence = {}
 
@@ -600,6 +675,18 @@ def validate_packet_semantics(case, data):
                 'name': f'{phase}_sound_id', 'passed': True,
                 'expected': expected_sound, 'observer': OBSERVER_NAME,
             })
+        if phase == 'gate_held':
+            heartbeats = [p for p in packets if is_lid_event(p, targets)
+                          and p['action_parameter'] == 1]
+            if len(heartbeats) < 2:
+                raise AssertionError(
+                    f'{case}/{phase}: six-second open hold produced fewer than two '
+                    f'periodic lid rechecks; observed_packets={json.dumps(packets, sort_keys=True)}'
+                )
+            assertions.append({
+                'name': 'periodic_lid_recheck_heartbeats', 'passed': True,
+                'minimum': 2, 'observed': len(heartbeats),
+            })
         if 'shift' in phase:
             updates = [p for p in packets if p['packet'] in ('container_set_slot', 'container_set_content')]
             if not updates:
@@ -637,14 +724,40 @@ def canonical_case(data):
             canonical = canonical_packet(packet)
             values = by_kind.setdefault(packet['packet'], [])
             # setBlock during chest replacement may repeat an identical block
-            # notification in Vanilla. Collapse only byte-identical semantic
-            # updates; differing states/properties remain strictly compared.
-            if packet['packet'] != 'block_update' or canonical not in values:
+            # notification in Vanilla. Scheduled lid rechecks likewise repeat
+            # an unchanged viewer count (including a trailing zero after close).
+            # Collapse only byte-identical entries; differing values stay strict.
+            lid_notification = packet['packet'] == 'block_event' and packet['action_id'] == 1
+            deduplicate = packet['packet'] == 'block_update' or lid_notification
+            if not deduplicate or canonical not in values:
                 values.append(canonical)
         packets[phase] = {
             kind: sorted(values, key=lambda value: json.dumps(value, sort_keys=True))
             for kind, values in sorted(by_kind.items())
         }
+
+    # A Vanilla chest republishes its unchanged lid count every five ticks.
+    # Preserve the mandatory opening/closing transitions, but do not compare how
+    # many periodic heartbeats happened to land in each sampled capture window.
+    for opening, intermediate, closing in LID_SESSIONS:
+        if opening not in packets or closing not in packets:
+            continue
+        opened = {
+            json.dumps(packet, sort_keys=True)
+            for packet in packets[opening].get('block_event', [])
+            if packet['action_id'] == 1 and packet['action_parameter'] > 0
+        }
+        for phase in (*intermediate, closing):
+            events = packets.get(phase, {}).get('block_event', [])
+            retained = [
+                packet for packet in events
+                if not (packet['action_id'] == 1 and packet['action_parameter'] > 0
+                        and json.dumps(packet, sort_keys=True) in opened)
+            ]
+            if retained:
+                packets[phase]['block_event'] = retained
+            else:
+                packets.get(phase, {}).pop('block_event', None)
     containers = []
     for container in data['containers']:
         containers.append({k: v for k, v in container.items() if k != 'raw_container_id'})
@@ -657,6 +770,36 @@ def canonical_case(data):
         'packets': packets,
         'crosshair_nonempty': bool(data['crosshair']),
     }
+
+
+def canonical_differences(vanilla, steel, path='', limit=16):
+    differences = []
+
+    def visit(left, right, current):
+        if len(differences) >= limit:
+            return
+        if type(left) is not type(right):
+            differences.append({'path': current, 'vanilla': left, 'steel': right})
+            return
+        if isinstance(left, dict):
+            for key in sorted(set(left) | set(right)):
+                child = f'{current}/{key}'
+                if key not in left or key not in right:
+                    differences.append({'path': child, 'missing_in': 'vanilla' if key not in left
+                                        else 'steel'})
+                else:
+                    visit(left[key], right[key], child)
+        elif isinstance(left, list):
+            if len(left) != len(right):
+                differences.append({'path': f'{current}/length',
+                                    'vanilla': len(left), 'steel': len(right)})
+            for index, (a, b) in enumerate(zip(left, right)):
+                visit(a, b, f'{current}/{index}')
+        elif left != right:
+            differences.append({'path': current, 'vanilla': left, 'steel': right})
+
+    visit(vanilla, steel, path)
+    return differences
 
 
 def compare_results(vanilla, steel, output):
@@ -674,6 +817,7 @@ def compare_results(vanilla, steel, output):
     if not all(a.get('passed') for manifest in (vanilla, steel) for a in manifest['assertions']):
         raise AssertionError('a PASS manifest contains a failed assertion')
     failures = []
+    failure_summaries = []
     compared = []
     protocol_assertions = set()
     for case in sorted(vanilla['cases']):
@@ -684,12 +828,14 @@ def compare_results(vanilla, steel, output):
             s_protocol = validate_packet_semantics(case, s)
         except AssertionError as error:
             failures.append({'case': case, 'protocol_validation': str(error)})
+            failure_summaries.append({'case': case, 'protocol_validation': str(error)})
             continue
         protocol_assertions.update((case, a['name']) for a in v_protocol)
         protocol_assertions.update((case, a['name']) for a in s_protocol)
         vc, sc = canonical_case(v), canonical_case(s)
         if vc != sc:
             failures.append({'case': case, 'vanilla': vc, 'steel': sc})
+            failure_summaries.append({'case': case, 'differences': canonical_differences(vc, sc)})
         else:
             compared.append(case)
     va = {(a['case'], a['name']) for a in vanilla['assertions'] if a['passed']}
@@ -726,8 +872,13 @@ def compare_results(vanilla, steel, output):
             'F3/debug-screen visual observations',
         ],
         'failures': failures,
+        # Keep compact diagnostics after the large raw payloads so the 50 KiB
+        # commit-comment tail still identifies every mismatching case.
+        'failure_summaries': failure_summaries,
     }
     (output / 'comparison.json').write_text(json.dumps(result, indent=2))
+    summary = {key: value for key, value in result.items() if key != 'failures'}
+    (output / 'comparison-summary.json').write_text(json.dumps(summary, indent=2))
     return result
 
 

@@ -126,7 +126,7 @@ impl ContainerOpenersCounter {
             self.container_event(world, pos, true, source);
             world.schedule_block_tick_default(pos, block, 5);
         }
-        self.notify_signal_change(world, pos, block, current);
+        self.notify_signal_change(world, pos, block, previous, current);
     }
 
     /// Vanilla `ContainerOpenersCounter.decrementOpeners`.
@@ -164,7 +164,7 @@ impl ContainerOpenersCounter {
             self.container_event(world, pos, false, source);
         }
         if old != remaining {
-            self.notify_signal_change(world, pos, block, remaining);
+            self.notify_signal_change(world, pos, block, old, remaining);
         }
         remaining
     }
@@ -237,9 +237,10 @@ impl ContainerOpenersCounter {
             self.on_close(world, pos, state, block);
             self.container_event(world, pos, false, None);
         }
-        if old != actual {
-            self.notify_signal_change(world, pos, block, actual);
-        }
+        // Vanilla calls `openerCountChanged` even when a scheduled recheck
+        // finds the same viewer count. Chests therefore republish their lid
+        // count every five ticks; sounds and game events remain edge-triggered.
+        self.notify_signal_change(world, pos, block, old, actual);
         if self.hooks.sets_open_state {
             self.sync_open_state(world, pos, state, block, actual > 0);
         }
@@ -272,12 +273,13 @@ impl ContainerOpenersCounter {
         world: &Arc<World>,
         pos: BlockPos,
         block: BlockRef,
+        previous: i32,
         current: i32,
     ) {
         if self.hooks.emits_lid_events {
             world.block_event(pos, block, 1, current);
         }
-        if block == &TRAPPED_CHEST {
+        if block == &TRAPPED_CHEST && previous != current {
             world.update_neighbors_at(pos, block);
             world.update_neighbors_at(pos.below(), block);
         }
