@@ -388,7 +388,7 @@ fn place_transfer(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) 
     let pos = args.pos("pos")?;
     let support = [pos[0], pos[1] - 1, pos[2]];
     let short = variant.trim_start_matches("minecraft:");
-    setup_player(bot, &[(0, short, 1), (1, "diamond", 64)], [pos[0] as f64 + 0.5, 64.0, pos[2] as f64 + 2.5])?;
+    setup_player(bot, &[(0, short, 1), (1, "diamond", 64)], [pos[0] as f64 + 0.5, f64::from(pos[1]) - 1.0, pos[2] as f64 + 2.5])?;
     place_on(rt, bot, support, 0, rec, "place")?;
     let held = record_held(rec, bot, "chest_after_place", 0)?;
     if !held.is_null() { bail!("survival chest placement did not consume the stack: {held}"); }
@@ -418,7 +418,7 @@ fn inspect_only(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) ->
     let expected_size = args.count("size", 27)? as usize;
     let id = args.text("expect-item")?;
     let count = args.count("expect-count", 64)?;
-    setup_player(bot, &[], [pos[0] as f64 + 0.5, 64.0, pos[2] as f64 + 2.5])?;
+    setup_player(bot, &[], [pos[0] as f64 + 0.5, f64::from(pos[1]) - 1.0, pos[2] as f64 + 2.5])?;
     rec.block(bot, &block_pos_label(pos), pos)?;
     let chest = open_container(rt, bot, pos, rec, "reconnect_open")?;
     let snapshot = snapshot_container(&chest, "persisted")?;
@@ -435,7 +435,7 @@ fn inspect_hold(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) ->
     let reinsert_id = args.text("reinsert-item")?;
     let reinsert_count = args.count("reinsert-count", 32)?;
     let reinsert_short = reinsert_id.trim_start_matches("minecraft:");
-    setup_player(bot, &[(2, reinsert_short, reinsert_count as u8)], [pos[0] as f64 + 0.5, 64.0, pos[2] as f64 + 2.5])?;
+    setup_player(bot, &[(2, reinsert_short, reinsert_count as u8)], [pos[0] as f64 + 0.5, f64::from(pos[1]) - 1.0, pos[2] as f64 + 2.5])?;
     rec.block(bot, &block_pos_label(pos), pos)?;
     let chest = open_container(rt, bot, pos, rec, "reconnect_open")?;
     let snapshot = snapshot_container(&chest, "before_automation")?;
@@ -472,7 +472,7 @@ fn pair(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) -> Result<
     let east = args.pos("first-pos")?;
     let west = args.pos("second-pos")?;
     let preinsert = args.flag("preinsert");
-    let player = [west[0] as f64 + 1.0, 64.0, west[2] as f64 + 2.8];
+    let player = [west[0] as f64 + 1.0, f64::from(west[1]) - 1.0, west[2] as f64 + 2.8];
     setup_player(bot, &[
         (0, first.trim_start_matches("minecraft:"), 1),
         (1, second.trim_start_matches("minecraft:"), 1),
@@ -526,7 +526,7 @@ fn sneak_pair(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) -> R
     let east = args.pos("first-pos")?;
     let west = args.pos("second-pos")?;
     let short = variant.trim_start_matches("minecraft:");
-    setup_player(bot, &[(0, short, 1), (1, short, 1)], [west[0] as f64 + 1.0, 64.0, west[2] as f64 + 2.8])?;
+    setup_player(bot, &[(0, short, 1), (1, short, 1)], [west[0] as f64 + 1.0, f64::from(west[1]) - 1.0, west[2] as f64 + 2.8])?;
     place_pair_half(rt, bot, east, 0, rec, "place_first")?;
     let client = bot.client()?;
     client.set_crouching(true)?;
@@ -558,7 +558,7 @@ fn transform(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) -> Re
     let pos = args.pos("pos")?;
     setup_player(bot, &[
         (0, &original, 1), (1, "diamond", 64), (2, "honeycomb", 2), (3, "iron_axe", 1),
-    ], [pos[0] as f64 + 0.5, 64.0, pos[2] as f64 + 2.5])?;
+    ], [pos[0] as f64 + 0.5, f64::from(pos[1]) - 1.0, pos[2] as f64 + 2.5])?;
     place_on(rt, bot, [pos[0], pos[1] - 1, pos[2]], 0, rec, "place")?;
     require_state(rec.block(bot, "placed", pos)?.as_deref(), &format!("minecraft:{original}"))?;
     bot.select_hotbar(2)?;
@@ -624,7 +624,7 @@ fn golem(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) -> Result
     let pos = args.pos("pos")?;
     let adjacent = args.pos("adjacent")?;
     let expected = format!("minecraft:{}", args.text("expected-chest")?);
-    setup_player(bot, &[(0, "jack_o_lantern", 1)], [pos[0] as f64 + 0.5, 64.0, pos[2] as f64 + 2.8])?;
+    setup_player(bot, &[(0, "jack_o_lantern", 1)], [pos[0] as f64 + 0.5, f64::from(pos[1]), pos[2] as f64 + 2.8])?;
     rec.block(bot, "copper_before", pos)?;
     rec.block(bot, "adjacent_before", adjacent)?;
     place_on(rt, bot, pos, 0, rec, "build_golem")?;
@@ -641,7 +641,7 @@ fn golem(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) -> Result
 fn oxidation_hold(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) -> Result<Value> {
     let pos = args.pos("pos")?;
     let initial = format!("minecraft:{}", args.text("initial")?);
-    setup_player(bot, &[], [pos[0] as f64 + 0.5, 64.0, pos[2] as f64 + 2.5])?;
+    setup_player(bot, &[], [pos[0] as f64 + 0.5, f64::from(pos[1]), pos[2] as f64 + 2.5])?;
     require_state(rec.block(bot, "initial", pos)?.as_deref(), &initial)?;
     let chest = open_container(rt, bot, pos, rec, "gate_open")?;
     let empty = snapshot_container(&chest, "gate_empty")?;

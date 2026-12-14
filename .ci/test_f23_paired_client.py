@@ -100,8 +100,12 @@ class F23ComparatorTests(unittest.TestCase):
                 (root / engine / 'cases/sample.json').write_text(json.dumps(sample_case()))
             base = {'status': 'pass', 'cases': {'sample': 'cases/sample.json'},
                     'assertions': [{'case': 'sample', 'name': 'nbt', 'passed': True}]}
-            vanilla = {**base, '_root': root / 'vanilla'}
-            steel = {**copy.deepcopy(base), '_root': root / 'steel'}
+            vanilla_pins = {'git_head': 'abc123', 'client_sha256': 'client-hash',
+                            'vanilla_jar_sha1': 'vanilla-hash', 'steel_sha256': None}
+            steel_pins = {'git_head': 'abc123', 'client_sha256': 'client-hash',
+                          'vanilla_jar_sha1': None, 'steel_sha256': 'steel-hash'}
+            vanilla = {**base, 'pins': vanilla_pins, '_root': root / 'vanilla'}
+            steel = {**copy.deepcopy(base), 'pins': steel_pins, '_root': root / 'steel'}
             result = f23.compare_results(vanilla, steel, root)
             self.assertTrue(result['passed'])
             self.assertEqual(result['paired_cases'], 1)

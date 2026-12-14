@@ -35,6 +35,10 @@ CHESTS = [
     'waxed_weathered_copper_chest',
     'waxed_oxidized_copper_chest',
 ]
+PLATFORM_Y = -63
+GROUND_Y = PLATFORM_Y + 1
+CHEST_Y = PLATFORM_Y + 2
+
 NEXT_AGE = {
     'copper_chest': 'exposed_copper_chest',
     'exposed_copper_chest': 'weathered_copper_chest',
@@ -192,8 +196,8 @@ class EngineServer:
     def initialize_world(self):
         self.cmd('scoreboard objectives add ci dummy')
         self.cmd('scoreboard players set probe ci 731')
-        self.cmd('fill -56 63 -40 56 63 40 minecraft:stone')
-        self.check('block 0 63 0 minecraft:stone', wait=120)
+        self.cmd(f'fill -56 {PLATFORM_Y} -40 56 {PLATFORM_Y} 40 minecraft:stone')
+        self.check(f'block 0 {PLATFORM_Y} 0 minecraft:stone', wait=120)
         for rule, value in [
             ('advance_time', 'false'), ('advance_weather', 'false'),
             ('spawn_mobs', 'false'), ('mob_griefing', 'false'),
@@ -203,7 +207,7 @@ class EngineServer:
         self.cmd('difficulty normal')
         self.cmd('time set noon')
         self.cmd('weather clear')
-        self.cmd('setworldspawn 0 64 0')
+        self.cmd(f'setworldspawn 0 {GROUND_Y} 0')
 
     def stop(self):
         if self.rcon is not None:
@@ -524,6 +528,13 @@ def canonical_case(data):
 def compare_results(vanilla, steel, output):
     if vanilla['status'] != 'pass' or steel['status'] != 'pass':
         raise AssertionError('paired comparison requires two complete PASS manifests')
+    vp, sp = vanilla.get('pins'), steel.get('pins')
+    if not vp or not sp or vp.get('git_head') != sp.get('git_head'):
+        raise AssertionError('engine manifests are not pinned to the same git HEAD')
+    if not vp.get('client_sha256') or vp.get('client_sha256') != sp.get('client_sha256'):
+        raise AssertionError('Vanilla and Steel did not use the identical client binary')
+    if not vp.get('vanilla_jar_sha1') or not sp.get('steel_sha256'):
+        raise AssertionError('engine binary hashes are missing')
     if not vanilla['cases'] or set(vanilla['cases']) != set(steel['cases']):
         raise AssertionError('engine case inventories are empty or differ')
     if not all(a.get('passed') for manifest in (vanilla, steel) for a in manifest['assertions']):
@@ -578,7 +589,7 @@ def run_engine(engine, client_binary):
         engine.boot(initialize=True)
         single_x = [-35, -25, -15, -5, 5, 15, 25, 35]
         for index, variant in enumerate(CHESTS):
-            pos = [single_x[index], 65, 0]
+            pos = [single_x[index], CHEST_Y, 0]
             singles[variant] = pos
             engine.prepare_single(pos)
             place_case = f'single_place/{variant}'
@@ -640,7 +651,7 @@ def run_engine(engine, client_binary):
 
         pair_x = [-36, -26, -16, -6, 6, 16, 26, 36]
         for index, variant in enumerate(CHESTS):
-            west = [pair_x[index], 65, -14]
+            west = [pair_x[index], CHEST_Y, -14]
             east = [west[0] + 1, west[1], west[2]]
             case = f'pair_place/{variant}'
             engine.prepare_pair(west, east)
@@ -663,7 +674,7 @@ def run_engine(engine, client_binary):
             ('exposed_plus_normal', 'exposed_copper_chest', 'copper_chest', 'copper_chest'),
         ]
         for index, (name, first, second, expected) in enumerate(mixed):
-            west = [-30 + index * 20, 65, -28]
+            west = [-30 + index * 20, CHEST_Y, -28]
             east = [west[0] + 1, west[1], west[2]]
             case = f'mixed_pair/{name}'
             engine.prepare_pair(west, east)
@@ -710,7 +721,7 @@ def run_engine(engine, client_binary):
                                     f'block {xyz(pos)} minecraft:{descriptor["expected"]}')
 
         for index, variant in enumerate(CHESTS):
-            pos = [-35 + index * 10, 65, 12]
+            pos = [-35 + index * 10, CHEST_Y, 12]
             case = f'transform/{variant}'
             engine.prepare_single(pos)
             client.run(case, 'transform', variant=variant, pos=pos_text(pos))
@@ -720,7 +731,7 @@ def run_engine(engine, client_binary):
                                 f'data block {xyz(pos)} {stack_nbt(0, "diamond", 64)}')
             engine.record_observation(case, 'transformed_nbt', f'data get block {xyz(pos)}')
 
-        west, east = [-2, 65, 24], [-1, 65, 24]
+        west, east = [-2, CHEST_Y, 24], [-1, CHEST_Y, 24]
         case = 'pair_sneak/copper_chest'
         engine.prepare_pair(west, east)
         client.run(case, 'sneak_pair', variant='copper_chest',
@@ -738,7 +749,7 @@ def run_engine(engine, client_binary):
              'waxed_oxidized_copper_chest', 'weathered_copper_chest'),
         ]
         for index, (name, copper_block, adjacent_chest, expected) in enumerate(golem_cases):
-            pos = [-36 + index * 18, 64, 24]
+            pos = [-36 + index * 18, GROUND_Y, 24]
             adjacent = [pos[0] + 1, pos[1], pos[2]]
             case = f'golem/{name}'
             engine.prepare_single(pos, pedestal=False)
@@ -771,7 +782,7 @@ def run_engine(engine, client_binary):
             ('waxed_weathered_copper_chest', 'copper_chest'),
         ]
         for index, (initial, control_initial) in enumerate(oxidation_cases):
-            held = [-20 + index * 12, 64, 34]
+            held = [-20 + index * 12, GROUND_Y, 34]
             control = [held[0] + 8, held[1], held[2]]
             case = f'oxidation_gate/{initial}'
             engine.cmd('gamerule random_tick_speed 0')
@@ -812,12 +823,24 @@ def run_engine(engine, client_binary):
 
         engine.cmd('save-all')
         engine.stop()
-        engine.save_manifest('pass', client_binary=client_path)
+        engine.save_manifest('pass', client_binary=client_binary)
         return engine.output / 'manifest.json'
     except BaseException as error:
-        engine.save_manifest('fail', str(error), client_binary=client_path)
+        engine.save_manifest('fail', str(error), client_binary=client_binary)
         engine.abort()
         raise
+
+
+def compare_manifest_paths(vanilla_path, steel_path, output):
+    vanilla = json.loads(vanilla_path.read_text())
+    steel = json.loads(steel_path.read_text())
+    vanilla['_root'] = vanilla_path.parent
+    steel['_root'] = steel_path.parent
+    comparison = compare_results(vanilla, steel, output)
+    print(json.dumps({k: v for k, v in comparison.items() if k != 'failures'}, indent=2), flush=True)
+    if not comparison['passed']:
+        raise AssertionError(f'{len(comparison["failures"])} paired cases differ; see comparison.json')
+    print('F-23 PAIRED PROTOCOL PASS; human-live visual/audio checks remain NOT RUN', flush=True)
 
 
 def main():
@@ -827,18 +850,31 @@ def main():
     parser.add_argument('--client', type=Path, required=True)
     parser.add_argument('--workdir', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--engine', choices=['vanilla', 'steel'], help='diagnostic single-engine run')
+    parser.add_argument('--engine', choices=['vanilla', 'steel'], help='single-engine phase; not a paired PASS')
+    parser.add_argument('--compare-only', action='store_true',
+                        help='compare previously completed Vanilla and Steel phases')
     args = parser.parse_args()
-    args.workdir.mkdir(parents=True, exist_ok=False)
-    args.output.mkdir(parents=True, exist_ok=False)
+    if args.engine and args.compare_only:
+        parser.error('--engine and --compare-only are mutually exclusive')
+    resume = bool(args.engine or args.compare_only)
+    args.workdir.mkdir(parents=True, exist_ok=resume)
+    args.output.mkdir(parents=True, exist_ok=resume)
     pins = {
         'minecraft': '26.3',
         'flint_cli': '8b5a3f30692472c23674e18d5ae1041299b939d7',
         'azalea': '8041a14706fbdb2b8c481d2e8960d7411e850796',
         'flint_core': 'a6f4d12c02cd37877d5b77e81b51477b16ab54c3',
+        'platform_y': PLATFORM_Y,
         'scope': 'paired protocol/server mechanics; human_live=NOT RUN',
     }
     (args.output / 'pins.json').write_text(json.dumps(pins, indent=2))
+    if args.compare_only:
+        compare_manifest_paths(
+            args.output / 'vanilla/manifest.json',
+            args.output / 'steel/manifest.json',
+            args.output,
+        )
+        return 0
 
     manifests = {}
     engines = ['vanilla', 'steel'] if not args.engine else [args.engine]
@@ -854,15 +890,7 @@ def main():
     if args.engine:
         print(f'{args.engine}: PASS (single-engine diagnostic; not a paired PASS)', flush=True)
         return 0
-    vanilla = json.loads(manifests['vanilla'].read_text())
-    steel = json.loads(manifests['steel'].read_text())
-    vanilla['_root'] = manifests['vanilla'].parent
-    steel['_root'] = manifests['steel'].parent
-    comparison = compare_results(vanilla, steel, args.output)
-    print(json.dumps({k: v for k, v in comparison.items() if k != 'failures'}, indent=2), flush=True)
-    if not comparison['passed']:
-        raise AssertionError(f'{len(comparison["failures"])} paired cases differ; see comparison.json')
-    print('F-23 PAIRED PROTOCOL PASS; human-live visual/audio checks remain NOT RUN', flush=True)
+    compare_manifest_paths(manifests['vanilla'], manifests['steel'], args.output)
     return 0
 
 

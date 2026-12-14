@@ -65,25 +65,46 @@ jobs:
           cp "$GITHUB_WORKSPACE/.ci/f23_client.rs" src/bin/f23.rs
           python3 "$GITHUB_WORKSPACE/.ci/f23_instrument_flint.py" src/bot.rs
           cargo build --bin f23 2>&1 | tee /tmp/f23-client-build.log
+      - name: Fetch verified official Vanilla 26.3
+        run: python3 .ci/download_vanilla_server.py
+      - name: Run all scenarios on official Vanilla 26.3 first
+        timeout-minutes: 25
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          set -o pipefail
+          python3 .ci/f23_paired_client.py --engine vanilla \
+            --vanilla-jar server.jar --steel-binary target/evidence/steel \
+            --client target/f23-client/debug/f23 \
+            --workdir "$RUNNER_TEMP/f23-worlds" --output "$RUNNER_TEMP/f23-evidence" \
+            2>&1 | tee /tmp/f23-vanilla-run.log
       - name: Build actual Steel executable
         env:
           CARGO_BUILD_JOBS: 2
         run: |
           set -o pipefail
           cargo build -p steel --profile evidence 2>&1 | tee /tmp/f23-steel-build.log
-      - name: Fetch verified official Vanilla 26.3
-        run: python3 .ci/download_vanilla_server.py
-      - name: Run identical scenarios on Vanilla first, then Steel
+      - name: Run identical scenarios on Steel second
         timeout-minutes: 25
         env:
           PYTHONDONTWRITEBYTECODE: '1'
         run: |
           set -o pipefail
-          python3 .ci/f23_paired_client.py \
+          python3 .ci/f23_paired_client.py --engine steel \
             --vanilla-jar server.jar --steel-binary target/evidence/steel \
             --client target/f23-client/debug/f23 \
             --workdir "$RUNNER_TEMP/f23-worlds" --output "$RUNNER_TEMP/f23-evidence" \
-            2>&1 | tee /tmp/f23-paired.log
+            2>&1 | tee /tmp/f23-steel-run.log
+      - name: Compare complete paired protocol and server evidence
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          set -o pipefail
+          python3 .ci/f23_paired_client.py --compare-only \
+            --vanilla-jar server.jar --steel-binary target/evidence/steel \
+            --client target/f23-client/debug/f23 \
+            --workdir "$RUNNER_TEMP/f23-worlds" --output "$RUNNER_TEMP/f23-evidence" \
+            2>&1 | tee /tmp/f23-compare.log
       - name: Publish paired evidence summary and diagnostics
         if: always()
         env:
@@ -92,7 +113,10 @@ jobs:
         run: |
           if [ -f source.json ]; then cp source.json /tmp/f23-vanilla-source.json; fi
           args=()
-          for path in /tmp/f23-paired.log "$RUNNER_TEMP/f23-evidence/comparison.json" \
+          for path in /tmp/f23-vanilla-run.log /tmp/f23-steel-run.log /tmp/f23-compare.log \
+                      "$RUNNER_TEMP/f23-evidence/comparison.json" \
+                      "$RUNNER_TEMP/f23-evidence/vanilla/rcon-transcript.json" \
+                      "$RUNNER_TEMP/f23-evidence/steel/rcon-transcript.json" \
                       "$RUNNER_TEMP/f23-evidence/vanilla/manifest.json" \
                       "$RUNNER_TEMP/f23-evidence/steel/manifest.json"; do
             [ ! -f "$path" ] || args+=("$path")
@@ -117,7 +141,8 @@ jobs:
           name: f23-paired-client-evidence
           path: |
             ${{ runner.temp }}/f23-evidence
-            /tmp/f23-paired.log
+            /tmp/f23-*-run.log
+            /tmp/f23-compare.log
             /tmp/f23-steel-build.log
             /tmp/f23-client-build.log
             /tmp/f23-vanilla-source.json

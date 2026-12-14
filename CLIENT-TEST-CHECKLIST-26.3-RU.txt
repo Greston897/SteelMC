@@ -150,7 +150,8 @@ N/A                 — применимо только с ссылкой на v
       сравнивать namespaced ID + properties + поведение клиента. Команды/NBT уточнять
       автодополнением именно 26.3; старые гайды 1.x не являются эталоном для новых схем.
 
-[ ] PRE-12. Автоматическая smoke-регрессия (реальный сервер + RCON, без клиентов):
+[x] PRE-12. Автоматическая smoke-регрессия (реальный сервер + RCON, без клиентов):
+      PASS@18cf799, Actions run 49184727208 (vanilla + steel + compare), evidence profile.
       python3 .ci/live_server_smoke.py --binary "$PWD/target/release/steel" \
         --workdir /tmp/steel-smoke --output /tmp/steel-smoke-out
       python3 .ci/live_server_smoke.py --vanilla-jar /путь/minecraft_server.26.3.jar \
@@ -722,47 +723,50 @@ R-STAT  — увеличить штатным действием, /data/Scoreboa
 6. РЕГРЕССИЯ 38 RUNTIME SMOKE ASSERTIONS
 ---------------------------------------
 Исторический run 45093319882: 38/38 matched assertions на d8810e6/812c597, без клиентов.
-Это НЕ результат текущего HEAD. Для текущего HEAD каждая строка снова NOT RUN.
+Подтверждённый прогон: Actions 49184727208 на 18cf79966dc14da9a4d6c948c61422e2080abd24:
+официальный Vanilla 26.3/Java 25 и Steel (evidence profile), все 38 ordered conditions совпали
+в compare_live_servers.py. Это server+RCON evidence без графического клиента; более поздние
+HEAD требуют нового run и не наследуют отметку автоматически.
 Команды запуска приведены в PRE-12; exact actions/assertions исполняет .ci/live_server_smoke.py.
 Ниже обязательный ordered inventory — порядок важен для compare_live_servers.py.
-[ ] SMK-01 boot_real_server | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-02 tcp_status_and_ping_without_players | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-03 rcon_rejects_wrong_password | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-04 forceload_loads_chunk_without_players | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-05 setblock_and_execute_read_world | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-06 clone_copies_live_block | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-07 item_replace_and_container_predicate | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-08 redstone_neighbor_update_lights_lamp | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-09 scheduled_tick_unlights_lamp | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-10 hopper_moves_items_on_server_ticks_without_players | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-11 container_wildcard_matches | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-12 container_negative_predicate | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-13 falling_sand_lands_on_solid_block | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-14 piston_extends_and_pushes | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-15 piston_head_created | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-16 piston_retracts | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-17 normal_piston_does_not_pull | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-18 furnace_smelts_on_real_ticks | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-19 powered_hopper_is_disabled | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-20 powered_hopper_does_not_transfer_over_ticks | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-21 locked_hopper_retains_source | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-22 unpowered_hopper_resumes_transfer | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-23 comparator_reads_filled_container | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-24 inventory_write_updates_comparator | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-25 comparator_relights_after_item_write | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-26 summoned_entity_is_queryable_without_players | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-27 live_damage_changes_pig_health_to_six | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-28 instant_health_restores_live_entity | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-29 dead_entity_is_not_selectable | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-30 graceful_stop_saves_world | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-31 restart_same_disk_world | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-32 scoreboard_survives_restart | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-33 chunk_blocks_survive_restart | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-34 container_items_survive_restart | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-35 transferred_items_survive_restart | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-36 furnace_output_survives_restart | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-37 falling_block_result_survives_restart | historical=matched@d8810e6 | current_HEAD=NOT RUN
-[ ] SMK-38 second_clean_shutdown | historical=matched@d8810e6 | current_HEAD=NOT RUN
+[x] SMK-01 boot_real_server | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-02 tcp_status_and_ping_without_players | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-03 rcon_rejects_wrong_password | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-04 forceload_loads_chunk_without_players | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-05 setblock_and_execute_read_world | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-06 clone_copies_live_block | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-07 item_replace_and_container_predicate | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-08 redstone_neighbor_update_lights_lamp | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-09 scheduled_tick_unlights_lamp | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-10 hopper_moves_items_on_server_ticks_without_players | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-11 container_wildcard_matches | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-12 container_negative_predicate | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-13 falling_sand_lands_on_solid_block | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-14 piston_extends_and_pushes | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-15 piston_head_created | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-16 piston_retracts | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-17 normal_piston_does_not_pull | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-18 furnace_smelts_on_real_ticks | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-19 powered_hopper_is_disabled | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-20 powered_hopper_does_not_transfer_over_ticks | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-21 locked_hopper_retains_source | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-22 unpowered_hopper_resumes_transfer | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-23 comparator_reads_filled_container | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-24 inventory_write_updates_comparator | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-25 comparator_relights_after_item_write | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-26 summoned_entity_is_queryable_without_players | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-27 live_damage_changes_pig_health_to_six | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-28 instant_health_restores_live_entity | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-29 dead_entity_is_not_selectable | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-30 graceful_stop_saves_world | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-31 restart_same_disk_world | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-32 scoreboard_survives_restart | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-33 chunk_blocks_survive_restart | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-34 container_items_survive_restart | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-35 transferred_items_survive_restart | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-36 furnace_output_survives_restart | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-37 falling_block_result_survives_restart | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
+[x] SMK-38 second_clean_shutdown | historical=matched@d8810e6 | verified_HEAD=PASS@18cf799 | run=49184727208 | scope=server+RCON,no_clients
 
 7. РЕГРЕССИЯ 26 VANILLA-AUDIT RULES
 ----------------------------------
