@@ -2,6 +2,21 @@ use super::{block_breaking::BlockBreakAction, *};
 use crate::player::advancement::predicate::TriggerContext;
 use steel_registry::vanilla_criteria_triggers::ANY_BLOCK_USE;
 
+/// Vanilla `ServerGamePacketListenerImpl.addBlockDataToItem`.
+fn add_block_data_to_item(block_entity: &dyn BlockEntity, item_stack: &mut ItemStack) {
+    let mut nbt = block_entity.save_custom_only();
+    block_entity.remove_components_from_tag(&mut nbt);
+    if nbt.is_empty() {
+        item_stack.remove(vanilla_components::BLOCK_ENTITY_DATA);
+    } else if let Some(data) = CustomData::try_from_compound(nbt) {
+        item_stack.set(
+            vanilla_components::BLOCK_ENTITY_DATA,
+            BlockEntityData::new(block_entity.get_type(), data),
+        );
+    }
+    item_stack.apply_components(&block_entity.collect_components());
+}
+
 impl Player {
     /// Sends block update packets for a position and its neighbor.
     /// Optionally also sends an update for an additional placement position
@@ -219,20 +234,9 @@ impl Player {
             return;
         }
 
-        // Vanilla `ServerGamePacketListenerImpl.addBlockDataToItem`: save only
-        // custom fields, strip fields represented by components, then apply all
-        // stored and implicit components over the clone stack.
         let mut item_stack = item_stack;
         if include_data && let Some(block_entity) = block_entity {
-            let mut nbt = block_entity.save_custom_only();
-            block_entity.remove_components_from_tag(&mut nbt);
-            if let Some(data) = CustomData::try_from_compound(nbt) {
-                item_stack.set(
-                    vanilla_components::BLOCK_ENTITY_DATA,
-                    BlockEntityData::new(block_entity.get_type(), data),
-                );
-            }
-            item_stack.apply_components(&block_entity.collect_components());
+            add_block_data_to_item(block_entity.as_ref(), &mut item_stack);
         }
 
         let mut inventory = self.inventory.lock();
@@ -438,9 +442,14 @@ fn strip_formatting_codes(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::behavior::init_behaviors;
+    use crate::block_entity::entities::DecoratedPotBlockEntity;
+    use crate::bootstrap::init_globals;
     use crate::player::connection::NetworkConnection as _;
     use crate::test_support::{TestPlayerBuilder, fresh_test_world, insert_ready_full_chunk};
-    use steel_registry::vanilla_items;
+    use steel_registry::ItemStackTemplate;
+    use steel_registry::data_components::components::PotDecorations;
+    use steel_registry::data_components::vanilla_components::{CONTAINER, POT_DECORATIONS};
+    use steel_registry::{vanilla_blocks, vanilla_items};
     use steel_utils::ChunkPos;
 
     #[test]
@@ -480,5 +489,71 @@ mod tests {
         assert!(held_item.is(&vanilla_items::FIREWORK_ROCKET));
         assert_eq!(held_item.count(), 1);
         assert!(!player.connection.closed());
+    }
+
+    #[test]
+    fn decorated_pot_pick_block_distinguishes_plain_and_component_clones() {
+        init_globals();
+        let world_fixture = fresh_test_world("decorated_pot_pick_block_clone");
+        let world = &world_fixture.world;
+        let pos = BlockPos::new(8, 64, 8);
+        let _holder = insert_ready_full_chunk(world, ChunkPos::from_block_pos(pos));
+        let state = vanilla_blocks::DECORATED_POT.default_state();
+        assert!(world.set_block(pos, state, UpdateFlags::UPDATE_ALL));
+        let block_entity = world.get_block_entity(pos).unwrap();
+        let pot = block_entity
+            .downcast_ref::<DecoratedPotBlockEntity>()
+            .unwrap();
+        let decorations = PotDecorations::new(
+            Some(ItemStackTemplate::new(&vanilla_items::BRICK)),
+            Some(ItemStackTemplate::new(&vanilla_items::ANGLER_POTTERY_SHERD)),
+            Some(ItemStackTemplate::new(&vanilla_items::ARCHER_POTTERY_SHERD)),
+            Some(ItemStackTemplate::new(
+                &vanilla_items::ARMS_UP_POTTERY_SHERD,
+            )),
+        );
+        pot.set_decorations(decorations.clone());
+        pot.set_the_item(ItemStack::with_count(&vanilla_items::DIAMOND, 5));
+
+        let behavior = BLOCK_BEHAVIORS.get_behavior(&vanilla_blocks::DECORATED_POT);
+        let plain = behavior
+            .get_clone_item_stack(
+                &vanilla_blocks::DECORATED_POT,
+                state,
+                Some(block_entity.clone()),
+                false,
+            )
+            .unwrap();
+        assert_eq!(plain.get(POT_DECORATIONS), Some(&decorations));
+        assert!(
+            plain
+                .get(CONTAINER)
+                .unwrap()
+                .items()
+                .iter()
+                .all(Option::is_none)
+        );
+
+        let mut with_data = behavior
+            .get_clone_item_stack(
+                &vanilla_blocks::DECORATED_POT,
+                state,
+                Some(block_entity.clone()),
+                true,
+            )
+            .unwrap();
+        add_block_data_to_item(block_entity.as_ref(), &mut with_data);
+        assert!(
+            with_data
+                .get(vanilla_components::BLOCK_ENTITY_DATA)
+                .is_none()
+        );
+        assert_eq!(with_data.get(POT_DECORATIONS), Some(&decorations));
+        let stored = with_data.get(CONTAINER).unwrap().items()[0]
+            .as_ref()
+            .unwrap()
+            .create();
+        assert!(stored.is(&vanilla_items::DIAMOND));
+        assert_eq!(stored.count(), 5);
     }
 }
