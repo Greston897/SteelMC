@@ -601,11 +601,27 @@ def validate_lid_sessions(case, data, targets):
                 f'{case}: incomplete lid-close set for {opening}: '
                 f'expected={sorted(opened)}, observed={sorted(closed)}'
             )
+    return phase_roles
+
+
+def expected_hinge_raw_pos(case, phase, opened):
+    positions = [pos for pos, _block in opened]
+    blocks = {block for _pos, block in opened}
+    if len(blocks) != 1 or len(positions) not in (1, 2):
+        raise AssertionError(f'{case}/{phase}: invalid opened chest geometry {sorted(opened)}')
+    if len(positions) == 2:
+        a, b = positions
+        if a[1] != b[1] or sum(abs(x - y) for x, y in zip(a, b)) != 1:
+            raise AssertionError(f'{case}/{phase}: non-adjacent double chest halves {positions}')
+    return [
+        round((sum(pos[axis] for pos in positions) / len(positions) + 0.5) * 8)
+        for axis in range(3)
+    ]
 
 
 def validate_packet_semantics(case, data):
     targets = data['scenario']['targets']
-    validate_lid_sessions(case, data, targets)
+    phase_roles = validate_lid_sessions(case, data, targets)
     assertions = []
     hinge_evidence = {}
 
@@ -618,6 +634,25 @@ def validate_packet_semantics(case, data):
                   and p['sound'].endswith(f'.{action}')]
         if not lid or not sounds:
             raise AssertionError(f'{case}/{phase}: missing protocol lid-{action} event or hinge sound')
+        all_hinge_sounds = [
+            p for p in packets if p['packet'] == 'sound' and packet_near_targets(p, targets)
+            and p['sound'].startswith('minecraft:block.copper_chest')
+        ]
+        if len(sounds) != 1 or len(all_hinge_sounds) != 1:
+            raise AssertionError(
+                f'{case}/{phase}: expected exactly one hinge Sound for this chest session; '
+                f'observed_packets={json.dumps(packets, sort_keys=True)}'
+            )
+        _role, _opening, opened = phase_roles[phase]
+        expected_raw_pos = expected_hinge_raw_pos(case, phase, opened)
+        sound = sounds[0]
+        if (sound['source'] != 'Blocks' or sound['raw_pos'] != expected_raw_pos
+                or sound['volume'] != 0.5
+                or not 0.9 <= sound['pitch'] <= 1.0):
+            raise AssertionError(
+                f'{case}/{phase}: expected Blocks hinge Sound at {expected_raw_pos} '
+                f'with volume=0.5 and pitch in [0.9, 1.0]; observed={sound}'
+            )
         expected = sorted({expected_hinge_sound(p.get('block'), opening) for p in lid})
         observed = sorted({p['sound'] for p in sounds})
         if observed != expected:
@@ -639,6 +674,13 @@ def validate_packet_semantics(case, data):
             raise AssertionError(f'{case}: missing required transform phases {missing}')
 
     for phase, packets in data['packets'].items():
+        if phase in phase_roles and phase_roles[phase][0] == 'held':
+            repeated_sounds = [
+                p for p in packets if p['packet'] == 'sound' and packet_near_targets(p, targets)
+                and p['sound'].startswith('minecraft:block.copper_chest')
+            ]
+            if repeated_sounds:
+                raise AssertionError(f'{case}/{phase}: lid recheck repeated a hinge Sound')
         opens = [p for p in packets if p['packet'] == 'open_screen']
         if expected_open_phase(phase) and len(opens) != 1:
             raise AssertionError(f'{case}/{phase}: expected one OpenScreen, got {len(opens)}')
@@ -666,9 +708,12 @@ def validate_packet_semantics(case, data):
             if (len(action_sounds) != 1
                     or action_sounds[0]['sound'] != expected_sound
                     or action_sounds[0]['source'] != 'Blocks'
+                    or action_sounds[0]['volume'] != 1.0
+                    or action_sounds[0]['pitch'] != 1.0
                     or action_sounds[0].get('observer') != OBSERVER_NAME):
                 raise AssertionError(
-                    f'{case}/{phase}: expected one {expected_sound} observer Sound packet; '
+                    f'{case}/{phase}: expected one {expected_sound} observer Sound packet '
+                    f'with volume/pitch 1.0; '
                     f'observed_packets={json.dumps(packets, sort_keys=True)}'
                 )
             assertions.append({

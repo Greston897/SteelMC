@@ -46,7 +46,7 @@ def sample_case():
                  'action_parameter': 0, 'block': 'minecraft:copper_chest'},
                 {'packet': 'sound', 'sound': 'minecraft:block.copper_chest.close', 'source': 'Blocks',
                  'raw_pos': [36, 524, 4], 'pos': [4.5, 65.5, 0.5],
-                 'volume': 0.5, 'pitch': 1.04, 'seed': 12},
+                 'volume': 0.5, 'pitch': 0.94, 'seed': 12},
             ],
         },
     }
@@ -94,6 +94,25 @@ def transform_case(variant='copper_chest'):
     return data
 
 
+def double_case():
+    data = sample_case()
+    west, east = [4, 65, 0], [5, 65, 0]
+    data['mode'] = 'pair'
+    data['scenario']['targets'] = [west, east]
+    data['packets']['double_open'] = data['packets'].pop('open_empty')
+    data['packets']['double_shift'] = data['packets'].pop('shift_diamond')
+    data['packets']['double_close'] = data['packets'].pop('close')
+    for phase in ('double_open', 'double_close'):
+        packets = data['packets'][phase]
+        east_event = copy.deepcopy(next(p for p in packets if p['packet'] == 'block_event'))
+        east_event['pos'] = east
+        packets.append(east_event)
+        sound = next(p for p in packets if p['packet'] == 'sound')
+        sound['raw_pos'] = [40, 524, 4]
+        sound['pos'] = [5.0, 65.5, 0.5]
+    return data
+
+
 class F23ComparatorTests(unittest.TestCase):
     def test_protocol_evidence_accepts_lid_and_shift_round_trip(self):
         f23.validate_packet_semantics('sample', sample_case())
@@ -137,7 +156,42 @@ class F23ComparatorTests(unittest.TestCase):
                     [f23.expected_hinge_sound(f'minecraft:{variant}', False)],
                 )
 
+    def test_double_chest_requires_one_midpoint_hinge_sound_with_vanilla_payload(self):
+        data = double_case()
+        f23.validate_packet_semantics('pair_place/copper_chest', data)
+
+        duplicate = copy.deepcopy(data)
+        sound = next(p for p in duplicate['packets']['double_open'] if p['packet'] == 'sound')
+        duplicate['packets']['double_open'].append(copy.deepcopy(sound))
+        with self.assertRaisesRegex(AssertionError, 'exactly one hinge Sound'):
+            f23.validate_packet_semantics('pair_place/copper_chest', duplicate)
+
+        wrong_position = copy.deepcopy(data)
+        sound = next(p for p in wrong_position['packets']['double_open']
+                     if p['packet'] == 'sound')
+        sound['raw_pos'] = [44, 524, 4]
+        sound['pos'] = [5.5, 65.5, 0.5]
+        with self.assertRaisesRegex(AssertionError, r'expected Blocks hinge Sound at \[40, 524, 4\]'):
+            f23.validate_packet_semantics('pair_place/copper_chest', wrong_position)
+
+        wrong_pitch = copy.deepcopy(data)
+        sound = next(p for p in wrong_pitch['packets']['double_close'] if p['packet'] == 'sound')
+        sound['pitch'] = 0.5
+        with self.assertRaisesRegex(AssertionError, r'pitch in \[0.9, 1.0\]'):
+            f23.validate_packet_semantics('pair_place/copper_chest', wrong_pitch)
+
+        repeated = copy.deepcopy(data)
+        sound = next(p for p in repeated['packets']['double_open'] if p['packet'] == 'sound')
+        repeated['packets']['double_shift'].append(copy.deepcopy(sound))
+        with self.assertRaisesRegex(AssertionError, 'lid recheck repeated a hinge Sound'):
+            f23.validate_packet_semantics('pair_place/copper_chest', repeated)
+
     def test_wrong_transform_sound_and_provenance_are_blocking_per_engine(self):
+        wrong_pitch = transform_case()
+        wrong_pitch['packets']['wax'][1]['pitch'] = 0.5
+        with self.assertRaisesRegex(AssertionError, 'volume/pitch 1.0'):
+            f23.validate_packet_semantics('transform/copper_chest', wrong_pitch)
+
         wrong = transform_case()
         wrong['packets']['wax'][1]['sound'] = 'minecraft:item.axe.scrape'
         with self.assertRaisesRegex(AssertionError, 'expected one.*wax_on'):

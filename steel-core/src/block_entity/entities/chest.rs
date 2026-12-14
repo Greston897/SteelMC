@@ -9,11 +9,14 @@ use std::{
     sync::{Arc, Weak},
 };
 
+use glam::DVec3;
 use simdnbt::ToNbtTag;
 use simdnbt::borrow::{BaseNbtCompound as BorrowedNbtCompound, NbtCompound as NbtCompoundView};
 use simdnbt::owned::{NbtCompound, NbtList, NbtTag};
 use steel_registry::block_entity_type::BlockEntityTypeRef;
 use steel_registry::blocks::BlockRef;
+use steel_registry::blocks::block_state_ext::BlockStateExt;
+use steel_registry::blocks::properties::{BlockStateProperties, ChestType};
 use steel_registry::data_components::{
     DataComponentMap, SeededContainerLoot, vanilla_components::CONTAINER_LOOT,
 };
@@ -72,6 +75,28 @@ fn chest_hinge_sound(block: BlockRef, opening: bool) -> SoundEventRef {
     } else {
         &BLOCK_CHEST_CLOSE
     }
+}
+
+/// Vanilla `ChestBlockEntity.playSound`: one hinge sound at the pair midpoint.
+/// The LEFT half is silent; RIGHT shifts half a block toward its connected half.
+fn chest_sound_position(state: BlockStateId, pos: BlockPos) -> Option<DVec3> {
+    let chest_type = state.try_get_value(&BlockStateProperties::CHEST_TYPE)?;
+    if chest_type == ChestType::Left {
+        return None;
+    }
+    let (x, y, z) = pos.get_center();
+    let mut position = DVec3::new(x, y, z);
+    if chest_type == ChestType::Right {
+        let facing = if state.get_block().has_tag(&BlockTag::COPPER_CHESTS) {
+            state.try_get_value(&BlockStateProperties::FACING)?
+        } else {
+            state.try_get_value(&BlockStateProperties::HORIZONTAL_FACING)?
+        };
+        let (dx, dz) = facing.rotate_y_counter_clockwise().offset_xz();
+        position.x += f64::from(dx) * 0.5;
+        position.z += f64::from(dz) * 0.5;
+    }
+    Some(position)
 }
 
 /// Number of slots in a single chest block (3 rows of 9).
@@ -162,7 +187,8 @@ impl ChestBlockEntity {
                 &BLOCK_CHEST_OPEN,
                 &BLOCK_CHEST_CLOSE,
             )
-            .with_block_sound_resolver(chest_hinge_sound),
+            .with_block_sound_resolver(chest_hinge_sound)
+            .with_sound_position_resolver(chest_sound_position),
             loot: SyncMutex::new(RandomizableContainer::none()),
             lid: SyncMutex::new(ChestLidController::default()),
         }
@@ -390,6 +416,50 @@ mod tests {
         assert_eq!(
             chest_hinge_sound(&vanilla_blocks::CHEST, true).key,
             BLOCK_CHEST_OPEN.key,
+        );
+    }
+
+    #[test]
+    fn double_chest_sound_uses_one_pair_midpoint_for_every_facing() {
+        use steel_registry::blocks::properties::Direction;
+
+        init_vanilla_registry();
+        let pos = BlockPos::new(10, 64, 10);
+        let center = DVec3::new(10.5, 64.5, 10.5);
+        for (block, copper) in [
+            (&vanilla_blocks::CHEST, false),
+            (&vanilla_blocks::TRAPPED_CHEST, false),
+            (&vanilla_blocks::WEATHERED_COPPER_CHEST, true),
+        ] {
+            for facing in Direction::HORIZONTAL {
+                let base = block.default_state();
+                let faced = if copper {
+                    base.set_value(&BlockStateProperties::FACING, facing)
+                } else {
+                    base.set_value(&BlockStateProperties::HORIZONTAL_FACING, facing)
+                };
+                let single = faced.set_value(&BlockStateProperties::CHEST_TYPE, ChestType::Single);
+                let left = faced.set_value(&BlockStateProperties::CHEST_TYPE, ChestType::Left);
+                let right = faced.set_value(&BlockStateProperties::CHEST_TYPE, ChestType::Right);
+                let (dx, dz) = facing.rotate_y_counter_clockwise().offset_xz();
+                let midpoint = DVec3::new(
+                    center.x + f64::from(dx) * 0.5,
+                    center.y,
+                    center.z + f64::from(dz) * 0.5,
+                );
+                assert_eq!(chest_sound_position(single, pos), Some(center));
+                assert_eq!(chest_sound_position(left, pos), None);
+                assert_eq!(chest_sound_position(right, pos), Some(midpoint));
+            }
+        }
+
+        let south_right = vanilla_blocks::COPPER_CHEST
+            .default_state()
+            .set_value(&BlockStateProperties::FACING, Direction::South)
+            .set_value(&BlockStateProperties::CHEST_TYPE, ChestType::Right);
+        assert_eq!(
+            chest_sound_position(south_right, BlockPos::new(-36, -61, -14)),
+            Some(DVec3::new(-35.0, -60.5, -13.5))
         );
     }
 

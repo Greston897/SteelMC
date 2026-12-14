@@ -10,6 +10,8 @@ use crate::world::game_event::GameEventContext;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 
+use glam::DVec3;
+use steel_protocol::packets::game::SoundSource;
 use steel_registry::blocks::properties::BlockStateProperties;
 use steel_registry::blocks::{BlockRef, block_state_ext::BlockStateExt};
 use steel_registry::sound_event::SoundEventRef;
@@ -48,6 +50,8 @@ pub struct ContainerOpenersCounter {
     /// Chest sounds are looked up from the current block so retained copper
     /// chest entities follow oxidation and wax transformations.
     sound_for_block: Option<fn(BlockRef, bool) -> SoundEventRef>,
+    /// Exact sound position; chest LEFT halves return `None` to stay silent.
+    sound_position: Option<fn(BlockStateId, BlockPos) -> Option<DVec3>>,
 }
 
 impl ContainerOpenersCounter {
@@ -59,6 +63,7 @@ impl ContainerOpenersCounter {
             max_interaction_range: AtomicU64::new(0),
             hooks,
             sound_for_block: None,
+            sound_position: None,
         }
     }
 
@@ -80,6 +85,16 @@ impl ContainerOpenersCounter {
         sound_for_block: fn(BlockRef, bool) -> SoundEventRef,
     ) -> Self {
         self.sound_for_block = Some(sound_for_block);
+        self
+    }
+
+    /// Resolves Vanilla's exact sound position, suppressing a silent chest half.
+    #[must_use]
+    pub const fn with_sound_position_resolver(
+        mut self,
+        sound_position: fn(BlockStateId, BlockPos) -> Option<DVec3>,
+    ) -> Self {
+        self.sound_position = Some(sound_position);
         self
     }
 
@@ -292,7 +307,7 @@ impl ContainerOpenersCounter {
         let sound = self
             .sound_for_block
             .map_or(self.hooks.open_sound, |resolve| resolve(block, true));
-        world.play_block_sound(sound, pos, 0.5, 0.5, None);
+        self.play_sound(world, pos, state, sound);
     }
 
     fn on_close(&self, world: &Arc<World>, pos: BlockPos, state: BlockStateId, block: BlockRef) {
@@ -302,7 +317,25 @@ impl ContainerOpenersCounter {
         let sound = self
             .sound_for_block
             .map_or(self.hooks.close_sound, |resolve| resolve(block, false));
-        world.play_block_sound(sound, pos, 0.5, 0.5, None);
+        self.play_sound(world, pos, state, sound);
+    }
+
+    fn play_sound(
+        &self,
+        world: &Arc<World>,
+        pos: BlockPos,
+        state: BlockStateId,
+        sound: SoundEventRef,
+    ) {
+        let Some(resolve_position) = self.sound_position else {
+            world.play_block_sound(sound, pos, 0.5, 0.5, None);
+            return;
+        };
+        let Some(position) = resolve_position(state, pos) else {
+            return;
+        };
+        let pitch = rand::random::<f32>() * 0.1 + 0.9;
+        world.play_sound_at(sound, SoundSource::Blocks, position, 0.5, pitch, None);
     }
 
     #[expect(
