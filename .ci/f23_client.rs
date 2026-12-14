@@ -364,6 +364,15 @@ fn wait_updates(rt: &Runtime, bot: &TestBot, count: usize) -> Result<()> {
     Ok(())
 }
 
+fn set_crouching_synced(rt: &Runtime, bot: &TestBot, crouching: bool) -> Result<()> {
+    let client = bot.client()?;
+    client.set_crouching(crouching)?;
+    // Allow the next game tick to emit the movement/input packet before the
+    // same-connection command marker proves the server has applied it.
+    rt.block_on(client.wait_ticks(4));
+    bot.sync_client_world()
+}
+
 fn aim(rt: &Runtime, bot: &TestBot, target: Vec3, expected: [i32; 3], rec: &mut Recorder, label: &str) -> Result<()> {
     let client = bot.client()?;
     client.look_at(target);
@@ -496,15 +505,12 @@ fn use_block(
     phase: &str,
     secondary_use: bool,
 ) -> Result<()> {
-    let client = bot.client()?;
     bot.select_hotbar((hotbar_index + 1) as u8)?;
     if secondary_use {
         // Vanilla 26.3 ChestBlock inherits BlockBehaviour.useItemOn's
         // TRY_WITH_EMPTY_HAND. Without secondary use that opens the chest before
         // HoneycombItem/AxeItem.useOn can run. Sneaking suppresses block use.
-        client.set_crouching(true)?;
-        rt.block_on(client.wait_ticks(4));
-        bot.sync_client_world()?;
+        set_crouching_synced(rt, bot, true)?;
     }
     aim(rt, bot, bp(pos).center(), pos, rec, &format!("{phase}_aim"))?;
     Recorder::clear_packets(bot);
@@ -516,9 +522,7 @@ fn use_block(
         }
     });
     if secondary_use {
-        client.set_crouching(false)?;
-        rt.block_on(client.wait_ticks(4));
-        bot.sync_client_world()?;
+        set_crouching_synced(rt, bot, false)?;
     }
     interaction
 }
@@ -706,13 +710,9 @@ fn sneak_pair(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) -> R
     let short = variant.trim_start_matches("minecraft:");
     setup_player(bot, &[(0, short, 1), (1, short, 1)], [west[0] as f64 + 1.0, f64::from(west[1]) - 1.0, west[2] as f64 + 2.8])?;
     place_pair_half(rt, bot, east, 0, rec, "place_first")?;
-    let client = bot.client()?;
-    client.set_crouching(true)?;
-    rt.block_on(client.wait_ticks(4));
+    set_crouching_synced(rt, bot, true)?;
     place_pair_half(rt, bot, west, 1, rec, "place_sneaking")?;
-    client.set_crouching(false)?;
-    rt.block_on(client.wait_ticks(4));
-    bot.sync_client_world()?;
+    set_crouching_synced(rt, bot, false)?;
     for (label, pos) in [("east", east), ("west", west)] {
         let state = rec.block(bot, label, pos)?;
         require_state(state.as_deref(), &variant)?;
