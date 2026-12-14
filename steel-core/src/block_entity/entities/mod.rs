@@ -74,7 +74,7 @@ pub use conduit::ConduitBlockEntity;
 pub(crate) use crafter::CrafterContainer;
 pub use crafter::{CRAFTER_SLOTS, CrafterBlockEntity};
 pub use daylight_detector::DaylightDetectorBlockEntity;
-pub use decorated_pot::DecoratedPotBlockEntity;
+pub use decorated_pot::{DecoratedPotBlockEntity, WobbleStyle};
 pub use dispenser::DispenserBlockEntity;
 pub use enchanting_table::EnchantingTableBlockEntity;
 pub use end_gateway::EndGatewayBlockEntity;

@@ -19,7 +19,10 @@ use steel_registry::blocks::block_state_ext::BlockStateExt;
 use steel_registry::blocks::properties::{
     BlockStateProperties, Direction, EnumProperty, FrontAndTop,
 };
-use steel_registry::data_components::{PotionContents, vanilla_components::COMPOSTABLE};
+use steel_registry::data_components::{
+    PotionContents,
+    vanilla_components::{COMPOSTABLE, POT_DECORATIONS},
+};
 use steel_registry::item_stack::ItemStack;
 use steel_registry::items::ItemRef;
 use steel_registry::level_events::PARTICLES_AND_SOUND_PLANT_GROWTH;
@@ -28,22 +31,30 @@ use steel_registry::level_events::SOUND_BLAZE_FIREBALL;
 use steel_registry::level_events::SOUND_DISPENSER_PROJECTILE_LAUNCH;
 use steel_registry::level_events::SOUND_FIREWORK_SHOOT;
 use steel_registry::level_events::SOUND_WIND_CHARGE_SHOOT;
+use steel_registry::particle_type::ParticleData;
+use steel_registry::stat::vanilla_stat_types;
 use steel_registry::vanilla_block_tags::BlockTag;
+use steel_registry::vanilla_enchantment_tags::EnchantmentTag;
 use steel_registry::vanilla_game_events::BLOCK_CHANGE;
 use steel_registry::vanilla_game_events::BLOCK_PLACE;
 use steel_registry::vanilla_game_events::ENTITY_INTERACT;
 use steel_registry::vanilla_game_events::FLUID_PICKUP;
+use steel_registry::vanilla_item_tags::ItemTag;
 use steel_registry::vanilla_items;
+use steel_registry::vanilla_particle_types;
 use steel_registry::vanilla_potions::WATER;
+use steel_registry::{REGISTRY, RegistryExt, TaggedRegistryExt};
 use steel_registry::{sound_events, vanilla_entities};
 use steel_registry::{vanilla_block_entity_types, vanilla_blocks};
 use steel_utils::axis::Axis::Y;
 use steel_utils::random::Random;
-use steel_utils::types::UpdateFlags;
+use steel_utils::types::{InteractionHand, UpdateFlags};
 use steel_utils::{BlockPos, BlockStateId, Downcast as _};
 use text_components::TextComponent;
 
-use crate::behavior::block::{BlockBehavior, BlockEntityCreation};
+use crate::behavior::block::{
+    BlockBehavior, BlockEntityCreation, schedule_water_tick_if_waterlogged,
+};
 use crate::behavior::blocks::TntBlock;
 use crate::behavior::blocks::{ComposterBlock, FireBlock};
 use crate::behavior::context::{BlockHitResult, BlockPlaceContext, InteractionResult};
@@ -54,7 +65,10 @@ use crate::behavior::{BlockItem, InventoryAccess, PlacementSource};
 use crate::block_entity::BLOCK_ENTITIES;
 use crate::block_entity::BlockEntityTicker;
 use crate::block_entity::SharedBlockEntity;
-use crate::block_entity::entities::{CrafterBlockEntity, HopperBlockEntity};
+use crate::block_entity::entities::{
+    CrafterBlockEntity, DecoratedPotBlockEntity, HopperBlockEntity, WobbleStyle,
+};
+use crate::entity::ai::path::PathComputationType;
 use crate::entity::entities::objects::projectiles::AbstractArrow as _;
 use crate::entity::entities::{
     ArrowEntity, ChestBoatEntity, ChestMinecartEntity, ChestRaftEntity, ExperienceBottleEntity,
@@ -62,14 +76,14 @@ use crate::entity::entities::{
     SmallFireballEntity, SnowballEntity, SpectralArrowEntity, SplashPotionEntity, ThrownEggEntity,
     WindChargeEntity,
 };
-use crate::entity::projectile::triangle_random;
+use crate::entity::projectile::{Projectile, triangle_random};
 use crate::entity::{Entity, SharedEntity, ThrowableItemProjectile as _, next_entity_id};
 use crate::inventory::container::calculate_redstone_signal_from_container;
 use crate::inventory::lock::{ContainerLockGuard, ContainerRef};
 use crate::inventory::menu::kinds::{brewing_stand, chest, crafter, dispenser, hopper, lectern};
 use crate::player::Player;
 use crate::world::LevelReader;
-use crate::world::{SignalGetter, World};
+use crate::world::{ClipHitResult, ScheduledTickAccess, SignalGetter, World};
 
 const HOPPER_FACING: &EnumProperty<Direction> = &BlockStateProperties::FACING_HOPPER;
 
@@ -1701,8 +1715,8 @@ impl BlockBehavior for CrafterBlock {
     }
 }
 
-/// Vanilla `DecoratedPotBlock`: no menu, but the block entity holds sherds and a
-/// loot table, and it can be shattered by projectiles.
+/// Vanilla `DecoratedPotBlock`: direct one-item insertion, no GUI, wobble
+/// events, comparator output, and tool/projectile shattering.
 #[block_behavior]
 pub struct DecoratedPotBlock {
     block: BlockRef,
@@ -1717,11 +1731,216 @@ impl DecoratedPotBlock {
 }
 
 impl BlockBehavior for DecoratedPotBlock {
+    fn update_shape(
+        &self,
+        state: BlockStateId,
+        world: &dyn ScheduledTickAccess,
+        pos: BlockPos,
+        _direction: Direction,
+        _neighbor_pos: BlockPos,
+        _neighbor_state: BlockStateId,
+    ) -> BlockStateId {
+        schedule_water_tick_if_waterlogged(state, world, pos);
+        state
+    }
+
     fn get_state_for_placement(&self, context: &BlockPlaceContext<'_>) -> Option<BlockStateId> {
-        Some(self.block.default_state().set_value(
-            &BlockStateProperties::HORIZONTAL_FACING,
-            context.horizontal_direction().opposite(),
-        ))
+        Some(
+            self.block
+                .default_state()
+                .set_value(
+                    &BlockStateProperties::HORIZONTAL_FACING,
+                    context.horizontal_direction(),
+                )
+                .set_value(
+                    &BlockStateProperties::WATERLOGGED,
+                    context.is_water_source(),
+                )
+                .set_value(&BlockStateProperties::CRACKED, false),
+        )
+    }
+
+    fn use_item_on(
+        &self,
+        _state: BlockStateId,
+        world: &Arc<World>,
+        pos: BlockPos,
+        player: &Player,
+        _hand: InteractionHand,
+        _hit_result: &BlockHitResult,
+        inv: &mut InventoryAccess,
+    ) -> InteractionResult {
+        let Some(block_entity) = world.get_block_entity(pos) else {
+            return InteractionResult::Pass;
+        };
+        let Some(pot) = block_entity.downcast_ref::<DecoratedPotBlockEntity>() else {
+            return InteractionResult::Pass;
+        };
+        let Some((used_item, count, max_stack_size)) =
+            inv.with_item(|held| pot.insert_one(held, player.has_infinite_materials()))
+        else {
+            return InteractionResult::TryEmptyHandInteraction;
+        };
+
+        pot.wobble(WobbleStyle::Positive);
+        player.award_stat(&vanilla_stat_types::ITEM_USED, used_item);
+        let pitch_bend = count as f32 / max_stack_size as f32;
+        world.play_block_sound(
+            &sound_events::BLOCK_DECORATED_POT_INSERT,
+            pos,
+            1.0,
+            0.7 + 0.5 * pitch_bend,
+            None,
+        );
+        world.send_particles(
+            ParticleData::simple(&vanilla_particle_types::DUST_PLUME),
+            DVec3::new(
+                f64::from(pos.x()) + 0.5,
+                f64::from(pos.y()) + 1.2,
+                f64::from(pos.z()) + 0.5,
+            ),
+            7,
+            DVec3::ZERO,
+            0.0,
+        );
+        world.game_event(
+            &BLOCK_CHANGE,
+            pos,
+            &GameEventContext::new(Some(player), None),
+        );
+        InteractionResult::Success
+    }
+
+    fn use_without_item(
+        &self,
+        _state: BlockStateId,
+        world: &Arc<World>,
+        pos: BlockPos,
+        player: &Player,
+        _hit_result: &BlockHitResult,
+        _inv: &mut InventoryAccess,
+    ) -> InteractionResult {
+        let Some(block_entity) = world.get_block_entity(pos) else {
+            return InteractionResult::Pass;
+        };
+        let Some(pot) = block_entity.downcast_ref::<DecoratedPotBlockEntity>() else {
+            return InteractionResult::Pass;
+        };
+        world.play_block_sound(
+            &sound_events::BLOCK_DECORATED_POT_INSERT_FAIL,
+            pos,
+            1.0,
+            1.0,
+            None,
+        );
+        pot.wobble(WobbleStyle::Negative);
+        world.game_event(
+            &BLOCK_CHANGE,
+            pos,
+            &GameEventContext::new(Some(player), None),
+        );
+        InteractionResult::Success
+    }
+
+    fn is_pathfindable(
+        &self,
+        _state: BlockStateId,
+        _computation_type: PathComputationType,
+    ) -> bool {
+        false
+    }
+
+    fn player_will_destroy(
+        &self,
+        state: BlockStateId,
+        world: &Arc<World>,
+        pos: BlockPos,
+        player: &Player,
+    ) -> BlockStateId {
+        let destroyed_with = player
+            .inventory
+            .lock()
+            .get_item_in_hand(InteractionHand::MainHand)
+            .clone();
+        if shatters_decorated_pot(&destroyed_with) {
+            let cracked = state.set_value(&BlockStateProperties::CRACKED, true);
+            // Vanilla flag 260: invisible update and no BE removal side effects.
+            world.set_block(pos, cracked, UpdateFlags::UPDATE_NONE);
+            return cracked;
+        }
+        state
+    }
+
+    fn on_projectile_hit(
+        &self,
+        state: BlockStateId,
+        world: &Arc<World>,
+        hit: &ClipHitResult,
+        projectile: &dyn Projectile,
+    ) {
+        let pos = hit.block_pos;
+        if projectile.projectile_may_interact(world, pos) && projectile.may_break(world) {
+            world.set_block(
+                pos,
+                state.set_value(&BlockStateProperties::CRACKED, true),
+                UpdateFlags::UPDATE_NONE,
+            );
+            world.destroy_block_by_entity(pos, true, projectile.as_entity_event_source());
+        }
+    }
+
+    fn get_clone_item_stack(
+        &self,
+        block: BlockRef,
+        _state: BlockStateId,
+        block_entity: Option<SharedBlockEntity>,
+        _include_data: bool,
+    ) -> Option<ItemStack> {
+        let mut stack = ItemStack::new(REGISTRY.items.by_block(block));
+        if let Some(pot) = block_entity
+            .as_ref()
+            .and_then(|entity| entity.downcast_ref::<DecoratedPotBlockEntity>())
+        {
+            stack.set(POT_DECORATIONS, pot.decorations());
+        }
+        Some(stack)
+    }
+
+    fn has_analog_output_signal(&self, _state: BlockStateId) -> bool {
+        true
+    }
+
+    fn get_analog_output_signal(
+        &self,
+        _state: BlockStateId,
+        world: &World,
+        pos: BlockPos,
+        _direction: Direction,
+    ) -> i32 {
+        container_signal(world, pos)
+    }
+
+    fn affect_neighbors_after_removal(
+        &self,
+        state: BlockStateId,
+        world: &Arc<World>,
+        pos: BlockPos,
+        _moved_by_piston: bool,
+    ) {
+        world.update_neighbor_for_output_signal(pos, state.get_block());
+    }
+
+    fn trigger_event(
+        &self,
+        _state: BlockStateId,
+        world: &Arc<World>,
+        pos: BlockPos,
+        event: i32,
+        data: i32,
+    ) -> bool {
+        world
+            .get_block_entity(pos)
+            .is_some_and(|block_entity| block_entity.trigger_event(event, data))
     }
 
     fn new_block_entity(
@@ -1737,6 +1956,25 @@ impl BlockBehavior for DecoratedPotBlock {
             state,
         ))
     }
+}
+
+fn shatters_decorated_pot(tool: &ItemStack) -> bool {
+    if !tool.item().has_tag(&ItemTag::BREAKS_DECORATED_POTS) {
+        return false;
+    }
+    !tool.get_enchantments().is_some_and(|enchantments| {
+        enchantments.iter().any(|(key, _)| {
+            REGISTRY
+                .enchantments
+                .by_key(key)
+                .is_some_and(|enchantment| {
+                    REGISTRY.enchantments.is_in_tag(
+                        enchantment,
+                        &EnchantmentTag::PREVENTS_DECORATED_POT_SHATTERING,
+                    )
+                })
+        })
+    })
 }
 
 /// Vanilla `ShelfBlock`: three display slots and a redstone `powered` output.

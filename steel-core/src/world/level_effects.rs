@@ -11,6 +11,7 @@ use super::{
     SoundEventRef, SoundSource, UpdateFlags, World, WorldEntityManager, entity_loot_ref,
     fluid_state_to_block, level_events, vanilla_blocks, vanilla_game_events,
 };
+use crate::behavior::block::BlockEntityLootSnapshot;
 use crate::block_entity::BlockEntity;
 use crate::entity::loot_equipment;
 use crate::inventory::lock::{ContainerLockGuard, ContainerRef};
@@ -485,6 +486,14 @@ impl World {
             );
         if let Some(tool) = context.tool() {
             ctx = ctx.with_tool(tool);
+        }
+        // Vanilla `Block.getDrops` binds `LootContextParams.BLOCK_ENTITY` and
+        // DecoratedPotBlock additionally registers its dynamic `sherds` drop.
+        let block_entity_snapshot = context
+            .block_entity()
+            .map(|block_entity| BlockEntityLootSnapshot::new(block_entity, false));
+        if let Some(snapshot) = block_entity_snapshot.as_ref() {
+            ctx = ctx.with_block_entity(snapshot.as_loot_ref());
         }
         let entity_equipment = context.entity().and_then(loot_equipment);
         if let Some(entity) = context.entity() {

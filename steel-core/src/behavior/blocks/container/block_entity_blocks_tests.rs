@@ -1047,3 +1047,239 @@ fn double_chest_target_is_right_then_left_from_either_half_and_notifies_both() {
             .is_some_and(Chunk::is_dirty)
     );
 }
+
+fn decorated_pot_fixture(name: &str) -> (TestWorld, SharedBlockEntity) {
+    init_globals();
+    let fixture = fresh_test_world(name);
+    insert_ready_full_chunk(&fixture.world, ChunkPos::from_block_pos(SOURCE));
+    fixture.world.set_block(
+        SOURCE,
+        vanilla_blocks::DECORATED_POT.default_state(),
+        UpdateFlags::UPDATE_ALL,
+    );
+    let block_entity = fixture
+        .world
+        .get_block_entity(SOURCE)
+        .expect("decorated pot block entity");
+    (fixture, block_entity)
+}
+
+fn distinct_pot_decorations() -> steel_registry::data_components::components::PotDecorations {
+    use steel_registry::ItemStackTemplate;
+    use steel_registry::data_components::components::PotDecorations;
+
+    PotDecorations::new(
+        Some(ItemStackTemplate::new(&vanilla_items::BRICK)),
+        Some(ItemStackTemplate::new(&vanilla_items::ANGLER_POTTERY_SHERD)),
+        Some(ItemStackTemplate::new(&vanilla_items::ARCHER_POTTERY_SHERD)),
+        Some(ItemStackTemplate::new(
+            &vanilla_items::ARMS_UP_POTTERY_SHERD,
+        )),
+    )
+}
+
+#[test]
+fn decorated_pot_block_loot_selects_intact_components_or_ordered_dynamic_sherds() {
+    let (fixture, block_entity) = decorated_pot_fixture("decorated_pot_block_loot");
+    let pot = block_entity
+        .downcast_ref::<DecoratedPotBlockEntity>()
+        .unwrap();
+    pot.set_decorations(distinct_pot_decorations());
+    pot.set_the_item(ItemStack::with_count(&vanilla_items::DIAMOND, 3));
+
+    let context = crate::behavior::block::BlockLootContext::new(&fixture.world, SOURCE)
+        .with_block_entity(Some(block_entity.as_ref()));
+    let intact = context.get_drops(fixture.world.get_block_state(SOURCE));
+    assert_eq!(intact.len(), 1, "contents spill separately on BE removal");
+    assert!(intact[0].is(&vanilla_items::DECORATED_POT));
+    assert_eq!(
+        intact[0].get(POT_DECORATIONS),
+        Some(distinct_pot_decorations())
+    );
+
+    let cracked_state = fixture
+        .world
+        .get_block_state(SOURCE)
+        .set_value(&BlockStateProperties::CRACKED, true);
+    let cracked = context.get_drops(cracked_state);
+    let expected = [
+        &vanilla_items::ANGLER_POTTERY_SHERD,
+        &vanilla_items::BRICK,
+        &vanilla_items::ARMS_UP_POTTERY_SHERD,
+        &vanilla_items::ARCHER_POTTERY_SHERD,
+    ];
+    assert_eq!(cracked.len(), expected.len());
+    for (drop, expected) in cracked.iter().zip(expected) {
+        assert!(drop.is(expected));
+        assert_eq!(drop.count(), 1);
+    }
+
+    pot.set_decorations(steel_registry::data_components::components::PotDecorations::EMPTY);
+    assert!(
+        context.get_drops(cracked_state).is_empty(),
+        "an empty dynamic sherd drop still wins over the intact-pot alternative"
+    );
+}
+
+#[test]
+fn decorated_pot_comparator_and_hopper_share_the_single_content_slot() {
+    let (fixture, block_entity) = decorated_pot_fixture("decorated_pot_comparator_hopper");
+    let world = &fixture.world;
+    let pot = block_entity
+        .downcast_ref::<DecoratedPotBlockEntity>()
+        .unwrap();
+    pot.set_the_item(ItemStack::with_count(&vanilla_items::DIAMOND, 5));
+    assert_eq!(container_signal(world, SOURCE), 2);
+
+    let below = SOURCE.below();
+    world.set_block(
+        below,
+        vanilla_blocks::HOPPER.default_state(),
+        UpdateFlags::UPDATE_ALL,
+    );
+    let output_entity = world.get_block_entity(below).unwrap();
+    let output = output_entity.downcast_ref::<HopperBlockEntity>().unwrap();
+    assert!(output.suck_in_items(world, below));
+    assert_eq!(pot.the_item().count(), 4);
+    assert_eq!(
+        output.container_ref().unwrap().lock().get_item(0).count(),
+        1
+    );
+    assert_eq!(container_signal(world, SOURCE), 1);
+
+    let above = SOURCE.above();
+    world.set_block(
+        above,
+        vanilla_blocks::HOPPER
+            .default_state()
+            .set_value(&BlockStateProperties::FACING_HOPPER, Direction::Down),
+        UpdateFlags::UPDATE_ALL,
+    );
+    let input_entity = world.get_block_entity(above).unwrap();
+    let input = input_entity.downcast_ref::<HopperBlockEntity>().unwrap();
+    input
+        .container_ref()
+        .unwrap()
+        .lock()
+        .set_item(0, ItemStack::with_count(&vanilla_items::DIAMOND, 2));
+    assert!(input.try_move_items(world, above));
+    assert_eq!(pot.the_item().count(), 5);
+    assert_eq!(input.container_ref().unwrap().lock().get_item(0).count(), 1);
+
+    pot.set_the_item(ItemStack::with_count(&vanilla_items::DIAMOND, 64));
+    assert_eq!(container_signal(world, SOURCE), 15);
+    assert!(output.suck_in_items(world, below));
+    assert_eq!(pot.the_item().count(), 63);
+    assert_eq!(
+        output.container_ref().unwrap().lock().get_item(0).count(),
+        2
+    );
+}
+
+#[test]
+fn decorated_pot_wobble_block_events_record_positive_and_negative_styles() {
+    let (fixture, block_entity) = decorated_pot_fixture("decorated_pot_wobble_events");
+    let world = &fixture.world;
+    let pot = block_entity
+        .downcast_ref::<DecoratedPotBlockEntity>()
+        .unwrap();
+
+    let positive_tick = world.game_time() + 1;
+    pot.wobble(WobbleStyle::Positive);
+    tick_test_world(world, 0, true);
+    assert_eq!(
+        pot.wobble_state(),
+        Some((positive_tick, WobbleStyle::Positive))
+    );
+
+    let negative_tick = world.game_time() + 1;
+    pot.wobble(WobbleStyle::Negative);
+    tick_test_world(world, 1, true);
+    assert_eq!(
+        pot.wobble_state(),
+        Some((negative_tick, WobbleStyle::Negative))
+    );
+}
+
+#[test]
+fn decorated_pot_projectile_shatters_into_sherds_and_spills_contents() {
+    let (fixture, block_entity) = decorated_pot_fixture("decorated_pot_projectile_shatter");
+    let world = &fixture.world;
+    let pot = block_entity
+        .downcast_ref::<DecoratedPotBlockEntity>()
+        .unwrap();
+    pot.set_decorations(distinct_pot_decorations());
+    pot.set_the_item(ItemStack::with_count(&vanilla_items::DIAMOND, 3));
+
+    let arrow = ArrowEntity::new(
+        &vanilla_entities::ARROW,
+        next_entity_id(),
+        DVec3::new(8.5, 65.0, 8.5),
+        Arc::downgrade(world),
+    );
+    let hit = ClipHitResult {
+        location: DVec3::new(8.5, 65.0, 8.5),
+        direction: Direction::Up,
+        block_pos: SOURCE,
+        miss: false,
+        inside: false,
+        world_border_hit: false,
+    };
+    DecoratedPotBlock::new(&vanilla_blocks::DECORATED_POT).on_projectile_hit(
+        world.get_block_state(SOURCE),
+        world,
+        &hit,
+        &arrow,
+    );
+
+    assert!(world.get_block_state(SOURCE).is_air());
+    let items: Vec<ItemStack> = world
+        .get_entities_in_aabb(&steel_utils::WorldAabb::new(
+            7.0, 63.0, 7.0, 10.0, 66.0, 10.0,
+        ))
+        .iter()
+        .filter_map(|entity| entity.downcast_ref::<ItemEntity>())
+        .map(|item| item.get_item())
+        .collect();
+    assert_eq!(items.len(), 5, "four sherds plus the contained stack");
+    for expected in [
+        &vanilla_items::ANGLER_POTTERY_SHERD,
+        &vanilla_items::BRICK,
+        &vanilla_items::ARMS_UP_POTTERY_SHERD,
+        &vanilla_items::ARCHER_POTTERY_SHERD,
+    ] {
+        assert!(items.iter().any(|stack| stack.is(expected)));
+    }
+    assert!(
+        items
+            .iter()
+            .any(|stack| stack.is(&vanilla_items::DIAMOND) && stack.count() == 3)
+    );
+    assert!(
+        !items
+            .iter()
+            .any(|stack| stack.is(&vanilla_items::DECORATED_POT))
+    );
+}
+
+#[test]
+fn decorated_pot_tool_gate_requires_break_tag_and_respects_silk_touch() {
+    init_globals();
+    assert!(!shatters_decorated_pot(&ItemStack::empty()));
+    assert!(!shatters_decorated_pot(&ItemStack::new(
+        &vanilla_items::DIAMOND
+    )));
+    let mut sword = ItemStack::new(&vanilla_items::DIAMOND_SWORD);
+    assert!(shatters_decorated_pot(&sword));
+    sword.upgrade_enchantment(
+        steel_registry::vanilla_enchantments::SILK_TOUCH.key.clone(),
+        1,
+    );
+    assert!(!shatters_decorated_pot(&sword));
+    assert!(shatters_decorated_pot(&ItemStack::new(
+        &vanilla_items::TRIDENT
+    )));
+    assert!(shatters_decorated_pot(&ItemStack::new(
+        &vanilla_items::MACE
+    )));
+}

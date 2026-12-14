@@ -20,6 +20,7 @@ use steel_registry::blocks::shapes::{
     BooleanOp, ShapeChannel, SupportType, VoxelShape, is_block_local_face_sturdy,
     is_shape_full_block, join_unoptimized_boxes,
 };
+use steel_registry::data_components::DataComponentMap;
 use steel_registry::enchantment_effect::EnchantmentEffectComponent;
 use steel_registry::entity_type::EntityTypeRef;
 use steel_registry::fluid::{FluidRef, FluidState};
@@ -33,13 +34,16 @@ use steel_registry::{vanilla_damage_types, vanilla_items};
 use steel_utils::random::legacy_random::LegacyRandom;
 use steel_utils::types::{GameType, InteractionHand, UpdateFlags};
 use steel_utils::value_providers::IntProvider;
-use steel_utils::{BlockLocalAabb, BlockPos, BlockStateId, Identifier, WorldAabb, axis::Axis};
+use steel_utils::{
+    BlockLocalAabb, BlockPos, BlockStateId, Downcast as _, Identifier, WorldAabb, axis::Axis,
+};
 
 use crate::behavior::BLOCK_BEHAVIORS;
 use crate::behavior::blocks::vegetation::GrowingPlantHeadBehavior;
 use crate::behavior::blocks::vegetation::bonemealable::Bonemealable;
 use crate::behavior::context::{BlockHitResult, BlockPlaceContext, InteractionResult};
 use crate::behavior::{InventoryAccess, PlacementSource};
+use crate::block_entity::entities::DecoratedPotBlockEntity;
 use crate::block_entity::{BlockEntity, BlockEntityTicker, SharedBlockEntity};
 use crate::entity::ai::path::PathComputationType;
 use crate::entity::projectile::Projectile;
@@ -71,6 +75,62 @@ pub(crate) fn default_can_be_replaced(
         })
 }
 
+/// Owned block-entity facts borrowed by a registry [`LootContext`].
+///
+/// Vanilla passes the live block entity in `LootParams`. Steel snapshots the
+/// values so no block-entity or container lock is held while loot entries run.
+pub(crate) struct BlockEntityLootSnapshot {
+    block_entity_type: Identifier,
+    custom_name: Option<String>,
+    inventory: Option<Vec<ItemStack>>,
+    sherds: Option<[ItemStack; 4]>,
+    components: DataComponentMap,
+    data: simdnbt::owned::NbtCompound,
+}
+
+impl BlockEntityLootSnapshot {
+    pub(crate) fn new(block_entity: &dyn BlockEntity, include_inventory: bool) -> Self {
+        let data = block_entity.save_custom_only();
+        let custom_name = data
+            .get("CustomName")
+            .and_then(|tag| tag.string().map(|value| value.to_str().into_owned()));
+        let inventory = if include_inventory {
+            block_entity.container_ref().and_then(|container_ref| {
+                block_entity.unpack_loot_table();
+                let guard = ContainerLockGuard::lock_all(&[&container_ref]);
+                // Preserve empty slots because `slots` entries index them directly.
+                guard
+                    .get(container_ref.container_id())
+                    .map(|container| container.items().to_vec())
+            })
+        } else {
+            None
+        };
+        let sherds = block_entity
+            .downcast_ref::<DecoratedPotBlockEntity>()
+            .map(DecoratedPotBlockEntity::dynamic_sherds);
+        Self {
+            block_entity_type: block_entity.get_type().key.clone(),
+            custom_name,
+            inventory,
+            sherds,
+            components: block_entity.collect_components(),
+            data,
+        }
+    }
+
+    pub(crate) fn as_loot_ref(&self) -> BlockEntityRef<'_> {
+        BlockEntityRef {
+            block_entity_type: Some(&self.block_entity_type),
+            custom_name: self.custom_name.as_deref(),
+            inventory: self.inventory.as_deref(),
+            sherds: self.sherds.as_ref(),
+            components: Some(&self.components),
+            data: Some(&self.data),
+        }
+    }
+}
+
 /// Gets random loot from a given loot table reference and other factors, and returns
 /// each item from it in a [`Vec`].
 #[must_use]
@@ -82,43 +142,14 @@ pub(crate) fn drop_from_block_interact_loot_table(
     interacting_entity: Option<&dyn Entity>,
     rng: &mut ThreadRng,
 ) -> Vec<ItemStack> {
-    // Vanilla `LootParams` carries the block entity so `copy_name` and
-    // `copy_components` can read its saved state.
-    let block_entity_data = interacted_block_entity
-        .as_ref()
-        .map(|block_entity| block_entity.save_custom_only());
-    // Vanilla `LootParams` exposes the live container inventory so `dynamic`
-    // (`contents`) and `slots` entries can read it. Steel snapshots it because
-    // the guard cannot outlive this function.
-    let block_entity_inventory = interacted_block_entity.as_ref().and_then(|block_entity| {
-        let container_ref =
-            ContainerRef::from_block_entity(SharedBlockEntity::clone(block_entity))?;
-        let guard = ContainerLockGuard::lock_all(&[&container_ref]);
-        // Keep the slot layout intact: `slots` entries index into it directly.
-        guard
-            .get(container_ref.container_id())
-            .map(|container| container.items().to_vec())
-    });
-    // Vanilla `BlockEntity` exposes its display name for `copy_name`. When the
-    // name is a plain NBT string the text is taken verbatim; JSON text
-    // components need a resolver the loot registry does not have.
-    let block_entity_custom_name = block_entity_data.as_ref().and_then(|data| {
-        data.get("CustomName")
-            .and_then(|tag| tag.string())
-            .map(|value| value.to_str().into_owned())
-    });
-    let block_entity_ref = interacted_block_entity
-        .as_ref()
-        .map(|block_entity| BlockEntityRef {
-            block_entity_type: Some(&block_entity.get_type().key),
-            custom_name: block_entity_custom_name.as_deref(),
-            inventory: block_entity_inventory.as_deref(),
-            data: block_entity_data.as_ref(),
-        });
-
+    // Vanilla `LootParams` exposes the block entity's collected components,
+    // custom-only NBT and live container inventory to interaction loot.
+    let snapshot = interacted_block_entity
+        .as_deref()
+        .map(|block_entity| BlockEntityLootSnapshot::new(block_entity, true));
     let mut ctx = LootContext::new(rng).with_block_state(interacted_block_state);
-    if let Some(block_entity_ref) = block_entity_ref {
-        ctx = ctx.with_block_entity(block_entity_ref);
+    if let Some(snapshot) = snapshot.as_ref() {
+        ctx = ctx.with_block_entity(snapshot.as_loot_ref());
     }
 
     let interacting_equipment = interacting_entity.and_then(loot_equipment);

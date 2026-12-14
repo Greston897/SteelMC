@@ -434,18 +434,14 @@ impl LootEntry {
                 }
             }
             LootEntry::Alternatives { children, .. } => {
-                // Try children in order, use first that passes conditions and produces items
+                // Vanilla `ComposableEntryContainer.expand` succeeds when the
+                // child's conditions pass, even if its dynamic drop or item
+                // function emits no stack. In particular, a cracked pot with no
+                // side decorations must not fall through to the intact pot item.
                 for child in *children {
-                    // Check child's conditions first
-                    let passes_conditions = child.conditions().iter().all(|c| c.test(ctx));
-                    if !passes_conditions {
-                        continue; // Try next alternative
-                    }
-
-                    let before_len = result.len();
-                    child.create_items(ctx, result);
-                    if result.len() > before_len {
-                        break; // First successful child that produced items, stop
+                    if child.conditions().iter().all(|c| c.test(ctx)) {
+                        child.create_items(ctx, result);
+                        break;
                     }
                 }
             }
@@ -474,19 +470,21 @@ impl LootEntry {
                 // Empty entry produces nothing
             }
             LootEntry::Dynamic { name, .. } => {
-                // Vanilla `DynamicLootEntry`: only `minecraft:contents` is
-                // defined, and it yields the block entity's whole inventory.
-                if name.path.as_ref() != "contents" {
-                    return;
-                }
-                let Some(inventory) = ctx
-                    .block_entity
-                    .as_ref()
-                    .and_then(|block_entity| block_entity.inventory)
-                else {
+                // Vanilla registers `contents` globally and `sherds` through
+                // `DecoratedPotBlock.getDrops` for that block's loot params.
+                let Some(block_entity) = ctx.block_entity.as_ref() else {
                     return;
                 };
-                result.extend(inventory.iter().filter(|item| !item.is_empty()).cloned());
+                if name.namespace.as_ref() == "minecraft" && name.path.as_ref() == "contents" {
+                    if let Some(inventory) = block_entity.inventory {
+                        result.extend(inventory.iter().filter(|item| !item.is_empty()).cloned());
+                    }
+                } else if name.namespace.as_ref() == "minecraft"
+                    && name.path.as_ref() == "sherds"
+                    && let Some(sherds) = block_entity.sherds
+                {
+                    result.extend(sherds.iter().filter(|item| !item.is_empty()).cloned());
+                }
             }
             LootEntry::Slots {
                 slots, functions, ..

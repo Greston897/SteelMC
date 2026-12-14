@@ -858,10 +858,9 @@ impl ItemStack {
 
     /// Copies components from a source (block entity, attacker, etc.) to this item.
     ///
-    /// Vanilla `CopyComponentsFunction` reads the source's component map and
-    /// merges the requested component ids into this stack. Steel's loot context
-    /// exposes the block entity's saved NBT, which carries the same map under
-    /// `components`, so the requested ids are decoded from there.
+    /// Vanilla `CopyComponentsFunction` reads `BlockEntity.collectComponents()`
+    /// and merges the requested component ids into this stack. Both stored and
+    /// implicit components are therefore available, including pot decorations.
     pub fn copy_components<R: rand::Rng>(
         &mut self,
         source: crate::loot_table::CopySource,
@@ -870,16 +869,24 @@ impl ItemStack {
     ) {
         use crate::loot_table::CopySource;
 
-        let data = match source {
-            CopySource::BlockEntity => match ctx.block_entity.and_then(|entity| entity.data) {
-                Some(data) => data,
-                None => return,
-            },
+        if !matches!(source, CopySource::BlockEntity) {
             // Entity sources have no component map in the loot context yet.
-            CopySource::This | CopySource::Attacker | CopySource::DirectAttacker => return,
+            return;
+        }
+        let Some(block_entity) = ctx.block_entity else {
+            return;
         };
+        if let Some(components) = block_entity.components {
+            for key in include {
+                if let Some(data) = components.get_raw(key) {
+                    self.patch.set_raw(key.clone(), data.clone());
+                }
+            }
+            return;
+        }
 
-        let Some(raw) = data.get("components") else {
+        // Retain compatibility with snapshots that predate the typed map.
+        let Some(raw) = block_entity.data.and_then(|data| data.get("components")) else {
             return;
         };
         let mut encoded = Vec::new();

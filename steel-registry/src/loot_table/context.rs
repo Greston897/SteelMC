@@ -1,4 +1,5 @@
 use super::{BlockStateId, DyeColor, Identifier, ItemStack, REGISTRY, RegistryExt, RngExt};
+use crate::data_components::DataComponentMap;
 use crate::equipment::EquipmentSlot;
 
 /// Entity target for loot context lookups.
@@ -444,9 +445,13 @@ pub struct BlockEntityRef<'a> {
     pub block_entity_type: Option<&'a Identifier>,
     /// Custom name of the block entity (for `copy_name`).
     pub custom_name: Option<&'a str>,
-    /// Inventory contents (for dynamic/slots entries).
+    /// Inventory contents (for dynamic `contents`/slots entries).
     pub inventory: Option<&'a [ItemStack]>,
-    /// Saved block entity NBT, used by `copy_components` and `copy_custom_data`.
+    /// Decorated pot sides in Vanilla dynamic-drop order: left, back, front, right.
+    pub sherds: Option<&'a [ItemStack; 4]>,
+    /// Stored and implicit components, matching `BlockEntity.collectComponents()`.
+    pub components: Option<&'a DataComponentMap>,
+    /// Custom-only block entity NBT, used by `copy_custom_data`.
     pub data: Option<&'a simdnbt::owned::NbtCompound>,
 }
 
