@@ -57,6 +57,13 @@ jobs:
           set -euo pipefail
           cp -a FlintCLI "$RUNNER_TEMP/flint-cli"
           cd "$RUNNER_TEMP/flint-cli"
+          # FlintCLI's August nightly predates the core::gca API used by the
+          # November Azalea 26.3 codec fix; pin the toolchain from that commit date.
+          cat > rust-toolchain.toml <<'EOF'
+          [toolchain]
+          channel = "nightly-2026-11-24"
+          components = ["rustfmt", "clippy"]
+          EOF
           sed -i 's/rev = "a8959f62"/rev = "b18059bd055ede990472e45ac86fc24cb37a346b"/' Cargo.toml
           cat >> Cargo.toml <<'EOF'
           azalea-inventory = { git = "https://github.com/azalea-rs/azalea", rev = "b18059bd055ede990472e45ac86fc24cb37a346b" }

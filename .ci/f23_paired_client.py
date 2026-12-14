@@ -319,6 +319,7 @@ class EngineServer:
             ).strip(),
             'client_sha256': hashlib.sha256(client_binary.resolve().read_bytes()).hexdigest(),
             'azalea_rev': 'b18059bd055ede990472e45ac86fc24cb37a346b',
+            'client_rust_toolchain': 'nightly-2026-11-24',
         }
         if self.engine == 'vanilla':
             data['vanilla_jar_sha1'] = hashlib.sha1(self.vanilla_jar.resolve().read_bytes()).hexdigest()
