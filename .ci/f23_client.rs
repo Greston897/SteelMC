@@ -20,9 +20,8 @@ use azalea::{
     container::{ContainerHandle, ContainerHandleRef},
     entity::inventory::Inventory,
     protocol::packets::game::ClientboundGamePacket,
-    registry::{Holder, builtin::SoundEvent},
+    registry::{Holder, builtin::SoundEvent, item::ItemStack},
 };
-use azalea_inventory::ItemStack;
 use bot::TestBot;
 use flint_core::test_spec::{GameMode, Item, PlayerSlot};
 use serde_json::{Value, json};

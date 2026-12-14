@@ -18,6 +18,13 @@ def replace_once(text: str, old: str, new: str) -> str:
 
 def instrument(path: Path) -> None:
     text = path.read_text()
+    # Azalea b18059 returns a borrowed trait object from BlockState rather than
+    # implementing From<BlockState> for Box<dyn BlockTrait>.
+    text = replace_once(
+        text,
+        "            let block = Box::<dyn azalea::block::BlockTrait>::from(state);\n",
+        "            let block = state.to_trait();\n",
+    )
     text = replace_once(
         text,
         "    simulation_distance: Arc<AtomicU32>,\n}\n\nimpl Default for State",

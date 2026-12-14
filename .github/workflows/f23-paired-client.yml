@@ -65,9 +65,6 @@ jobs:
           components = ["rustfmt", "clippy"]
           EOF
           sed -i 's/rev = "a8959f62"/rev = "b18059bd055ede990472e45ac86fc24cb37a346b"/' Cargo.toml
-          cat >> Cargo.toml <<'EOF'
-          azalea-inventory = { git = "https://github.com/azalea-rs/azalea", rev = "b18059bd055ede990472e45ac86fc24cb37a346b" }
-          EOF
           mkdir -p src/bin
           cp "$GITHUB_WORKSPACE/.ci/f23_client.rs" src/bin/f23.rs
           python3 "$GITHUB_WORKSPACE/.ci/f23_instrument_flint.py" src/bot.rs
