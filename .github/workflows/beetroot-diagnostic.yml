@@ -1,5 +1,7 @@
 name: Beetroot shaft diagnostic
 on:
+  push:
+    branches: [arena/1e95d33e-steelmc]
   workflow_dispatch:
 permissions:
   contents: write
