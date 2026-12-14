@@ -350,8 +350,8 @@ impl BlockBehavior for BeehiveBlock {
 mod tests {
     use super::*;
     use crate::bootstrap::init_globals;
-    use crate::entity::SharedEntity;
     use crate::entity::entities::ItemEntity;
+    use crate::entity::{SharedEntity, next_entity_id};
     use crate::player::ResetReason;
     use crate::test_support::{
         TestPlayerBuilder, dropped_items, fresh_test_world, insert_ready_full_chunk,
@@ -389,7 +389,8 @@ mod tests {
             vanilla_blocks::BEE_NEST.default_state(),
         );
         hive.store_worldgen_bee(0);
-        let player = TestPlayerBuilder::new(Arc::clone(world), "Harvester", 1).build();
+        let player =
+            TestPlayerBuilder::new(Arc::clone(world), "Harvester", next_entity_id()).build();
         let player: SharedEntity = player;
         hive.anger_bees(world, &player);
         assert_eq!(hive.occupant_count(), 1);
@@ -434,7 +435,8 @@ mod tests {
         let world = &fixture.world;
         let pos = BlockPos::new(8, 64, 8);
         let _holder = insert_ready_full_chunk(world, ChunkPos::from_block_pos(pos));
-        let player = TestPlayerBuilder::new(Arc::clone(world), "HiveBreaker", 1).build();
+        let player =
+            TestPlayerBuilder::new(Arc::clone(world), "HiveBreaker", next_entity_id()).build();
         let behavior = BeehiveBlock::new(&vanilla_blocks::BEE_NEST);
         let state = vanilla_blocks::BEE_NEST.default_state();
 
@@ -469,7 +471,8 @@ mod tests {
         let world = &fixture.world;
         let pos = BlockPos::new(8, 64, 8);
         let _holder = insert_ready_full_chunk(world, ChunkPos::from_block_pos(pos));
-        let player = TestPlayerBuilder::new(Arc::clone(world), "HiveBreaker", 1).build();
+        let player =
+            TestPlayerBuilder::new(Arc::clone(world), "HiveBreaker", next_entity_id()).build();
         // Vanilla only turns bees within four blocks of the breaker on them.
         player.base().set_position_local(DVec3::new(8.5, 65.0, 8.5));
         assert!(world.add_player(Arc::clone(&player), ResetReason::InitialJoin));
@@ -522,7 +525,8 @@ mod tests {
             lit,
             UpdateFlags::UPDATE_CLIENTS,
         );
-        let player = TestPlayerBuilder::new(Arc::clone(world), "HiveBreaker", 1).build();
+        let player =
+            TestPlayerBuilder::new(Arc::clone(world), "HiveBreaker", next_entity_id()).build();
         assert!(world.add_player(Arc::clone(&player), ResetReason::InitialJoin));
         let behavior = BeehiveBlock::new(&vanilla_blocks::BEE_NEST);
         let state = vanilla_blocks::BEE_NEST.default_state();
@@ -580,7 +584,8 @@ mod tests {
             .downcast_ref::<BeehiveBlockEntity>()
             .expect("typed hive");
         hive.store_worldgen_bee(0);
-        let player = TestPlayerBuilder::new(Arc::clone(world), "HiveBottler", 1).build();
+        let player =
+            TestPlayerBuilder::new(Arc::clone(world), "HiveBottler", next_entity_id()).build();
         player
             .inventory
             .lock()
@@ -606,7 +611,8 @@ mod tests {
             .default_state()
             .set_value(LEVEL_HONEY, 5);
         assert!(world.set_block(pos, state, UpdateFlags::UPDATE_ALL));
-        let player = TestPlayerBuilder::new(Arc::clone(world), "CreativeBottler", 1).build();
+        let player =
+            TestPlayerBuilder::new(Arc::clone(world), "CreativeBottler", next_entity_id()).build();
         player.set_game_mode(GameType::Creative);
         player
             .inventory
@@ -634,7 +640,8 @@ mod tests {
             .default_state()
             .set_value(LEVEL_HONEY, 5);
         assert!(world.set_block(pos, state, UpdateFlags::UPDATE_ALL));
-        let player = TestPlayerBuilder::new(Arc::clone(world), "HiveShearer", 1).build();
+        let player =
+            TestPlayerBuilder::new(Arc::clone(world), "HiveShearer", next_entity_id()).build();
         player
             .inventory
             .lock()
@@ -666,7 +673,8 @@ mod tests {
             .default_state()
             .set_value(LEVEL_HONEY, 5);
         world.set_block(pos, state, UpdateFlags::UPDATE_ALL);
-        let player = TestPlayerBuilder::new(Arc::clone(world), "HiveShearer", 1).build();
+        let player =
+            TestPlayerBuilder::new(Arc::clone(world), "HiveShearer", next_entity_id()).build();
         let entity = world.get_block_entity(pos).expect("hive block entity");
         let hive = entity
             .downcast_ref::<BeehiveBlockEntity>()
