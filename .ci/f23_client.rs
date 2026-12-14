@@ -12,6 +12,7 @@ use std::{
     fs,
     io::{self, Write},
     path::PathBuf,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
@@ -27,6 +28,33 @@ use flint_core::test_spec::{GameMode, Item, PlayerSlot};
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 
+#[derive(Clone, Copy)]
+enum ExpectedPackets {
+    Open,
+    Close,
+    InventoryUpdate,
+}
+
+impl ExpectedPackets {
+    fn satisfied(self, packets: &[Value]) -> bool {
+        let has = |kind: &str| packets.iter().any(|p| p["packet"] == kind);
+        let lid = |parameter: i64| packets.iter().any(|p| {
+            p["packet"] == "block_event" && p["action_id"] == 1 && p["action_parameter"] == parameter
+        });
+        let hinge = |suffix: &str| packets.iter().any(|p| {
+            p["packet"] == "sound"
+                && p["sound"].as_str().is_some_and(|id| {
+                    id.starts_with("minecraft:block.copper_chest") && id.ends_with(suffix)
+                })
+        });
+        match self {
+            Self::Open => has("open_screen") && has("container_set_content") && lid(1) && hinge(".open"),
+            Self::Close => lid(0) && hinge(".close"),
+            Self::InventoryUpdate => has("container_set_slot") || has("container_set_content"),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Recorder {
     packets: HashMap<String, Vec<Value>>,
@@ -41,10 +69,47 @@ impl Recorder {
         let _ = bot.take_packet_lines();
     }
 
-    fn capture(&mut self, bot: &TestBot, phase: &str) -> Result<()> {
-        let mut parsed = Vec::new();
+    fn drain(bot: &TestBot, parsed: &mut Vec<Value>) -> Result<()> {
         for line in bot.take_packet_lines() {
             parsed.push(serde_json::from_str(&line).context("invalid packet observation")?);
+        }
+        Ok(())
+    }
+
+    fn capture(&mut self, bot: &TestBot, phase: &str) -> Result<()> {
+        let mut parsed = Vec::new();
+        Self::drain(bot, &mut parsed)?;
+        self.packets.insert(phase.to_owned(), parsed);
+        Ok(())
+    }
+
+    /// Event::Chat and Event::Packet are independent Bevy listener outputs, so
+    /// a command acknowledgement alone does not order the public packet event
+    /// stream. Fence the server first, then wait for the actual required packet
+    /// observation. A missing packet is retained as an empty/partial phase and
+    /// rejected by the Python fail-closed semantic validator.
+    fn capture_expected(
+        &mut self,
+        rt: &Runtime,
+        bot: &TestBot,
+        phase: &str,
+        expected: ExpectedPackets,
+    ) -> Result<()> {
+        let client = bot.client()?;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut parsed = Vec::new();
+        loop {
+            Self::drain(bot, &mut parsed)?;
+            if expected.satisfied(&parsed) {
+                // Drain the remainder of the same packet burst as well.
+                rt.block_on(client.wait_updates(2));
+                Self::drain(bot, &mut parsed)?;
+                break;
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            rt.block_on(client.wait_updates(1));
         }
         self.packets.insert(phase.to_owned(), parsed);
         Ok(())
@@ -327,7 +392,7 @@ fn open_container(rt: &Runtime, bot: &TestBot, pos: [i32; 3], rec: &mut Recorder
     let handle = rt.block_on(client.open_container_at(bp(pos)))?
         .with_context(|| format!("server did not open container at {pos:?}"))?;
     bot.sync_client_world()?;
-    rec.capture(bot, phase)?;
+    rec.capture_expected(rt, bot, phase, ExpectedPackets::Open)?;
     Ok(handle)
 }
 
@@ -338,7 +403,7 @@ fn close_container(rt: &Runtime, bot: &TestBot, handle: ContainerHandle, rec: &m
     bot.sync_client_world()?;
     let id = bot.client()?.component::<Inventory>()?.id;
     if id != 0 { bail!("container still open after close: id={id}"); }
-    rec.capture(bot, phase)
+    rec.capture_expected(rt, bot, phase, ExpectedPackets::Close)
 }
 
 fn shift_hotbar(rt: &Runtime, bot: &TestBot, handle: &ContainerHandle, hotbar_index: usize, rec: &mut Recorder, phase: &str) -> Result<()> {
@@ -346,9 +411,10 @@ fn shift_hotbar(rt: &Runtime, bot: &TestBot, handle: &ContainerHandle, hotbar_in
     let slot = *menu.hotbar_slots_range().start() + hotbar_index;
     Recorder::clear_packets(bot);
     handle.shift_click(slot);
-    wait_updates(rt, bot, 3)?;
+    // The command fence is ordered after ServerboundContainerClick on the same
+    // connection; then require the corresponding clientbound inventory packet.
     bot.sync_client_world()?;
-    rec.capture(bot, phase)
+    rec.capture_expected(rt, bot, phase, ExpectedPackets::InventoryUpdate)
 }
 
 fn place_on(rt: &Runtime, bot: &TestBot, support: [i32; 3], hotbar_index: usize, rec: &mut Recorder, phase: &str) -> Result<()> {
@@ -366,7 +432,11 @@ fn use_block(rt: &Runtime, bot: &TestBot, pos: [i32; 3], hotbar_index: usize, re
     aim(rt, bot, bp(pos).center(), pos, rec, &format!("{phase}_aim"))?;
     Recorder::clear_packets(bot);
     bot.interact()?;
-    rec.capture(bot, phase)
+    if phase == "honeycomb_on_waxed" {
+        rec.capture_expected(rt, bot, phase, ExpectedPackets::Open)
+    } else {
+        rec.capture(bot, phase)
+    }
 }
 
 fn read_stdin_command(expected: &str) -> Result<String> {
@@ -577,7 +647,7 @@ fn transform(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) -> Re
         inventory.close();
         wait_updates(rt, bot, 3)?;
         bot.sync_client_world()?;
-        rec.capture(bot, "honeycomb_on_waxed_close")?;
+        rec.capture_expected(rt, bot, "honeycomb_on_waxed_close", ExpectedPackets::Close)?;
         if record_held(rec, bot, "honeycomb_after_negative", 2)?["count"].as_i64() != Some(2) {
             bail!("already-waxed chest consumed honeycomb");
         }

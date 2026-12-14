@@ -401,8 +401,8 @@ class ClientRunner:
             raise AssertionError(f'{case}: invalid client evidence: {data}')
         if data.get('human_live') != 'NOT RUN':
             raise AssertionError(f'{case}: protocol client mislabeled human-live evidence')
-        self.engine.cases[case] = str(output.relative_to(self.engine.output))
         validate_packet_semantics(case, data)
+        self.engine.cases[case] = str(output.relative_to(self.engine.output))
         print(f'[{self.engine.engine}] PASS {case}', flush=True)
         return data
 
@@ -513,7 +513,10 @@ def validate_packet_semantics(case, data):
         if 'shift' in phase:
             updates = [p for p in packets if p['packet'] in ('container_set_slot', 'container_set_content')]
             if not updates:
-                raise AssertionError(f'{case}/{phase}: shift-click has no server inventory update')
+                raise AssertionError(
+                    f'{case}/{phase}: shift-click has no server inventory update; '
+                    f'observed_packets={json.dumps(packets, sort_keys=True)}'
+                )
         if 'close' in phase:
             lid = [p for p in packets if p['packet'] == 'block_event' and packet_near_targets(p, targets)
                    and p['action_id'] == 1 and p['action_parameter'] == 0]
