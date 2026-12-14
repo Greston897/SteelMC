@@ -6,6 +6,7 @@ use crate::bootstrap::init_globals;
 use crate::chunk::chunk_holder::TickingReadiness::EntityTicking;
 use crate::chunk::chunk_ticket_manager::ChunkTicketLevel;
 use crate::inventory::container::{Container as _, SimpleContainer};
+use crate::player::game_mode::use_item_on as player_use_item_on;
 use crate::test_support::{
     TestPlayerBuilder, TestWorld, fresh_test_world, insert_ready_full_chunk, tick_test_world,
 };
@@ -1177,17 +1178,15 @@ fn op_only_block_entity_payload_is_ignored_without_a_game_master_player() {
 }
 
 #[test]
-fn decorated_pot_empty_hand_wobbles_without_unpacking_deferred_loot() {
+fn decorated_pot_empty_hand_unpacks_loot_before_negative_wobble() {
     let (fixture, block_entity) = decorated_pot_fixture("decorated_pot_empty_hand_loot");
     let world = &fixture.world;
     let mut payload = NbtCompound::new();
-    payload.insert("LootTable", "minecraft:chests/simple_dungeon");
+    payload.insert("LootTable", "minecraft:blocks/diamond_block");
     payload.insert("LootTableSeed", 23_i64);
     block_entity.load_with_owned_components(&payload).unwrap();
 
     let player = TestPlayerBuilder::new(Arc::clone(world), "PotUser", 901).build();
-    let mut inventory =
-        InventoryAccess::new(Arc::clone(&player.inventory), InteractionHand::MainHand);
     let hit = BlockHitResult {
         block_pos: SOURCE,
         direction: Direction::Up,
@@ -1197,32 +1196,22 @@ fn decorated_pot_empty_hand_wobbles_without_unpacking_deferred_loot() {
         world_border_hit: false,
     };
     assert_eq!(
-        DecoratedPotBlock::new(&vanilla_blocks::DECORATED_POT).use_without_item(
-            world.get_block_state(SOURCE),
-            world,
-            SOURCE,
-            &player,
-            &hit,
-            &mut inventory,
-        ),
+        player_use_item_on(&player, world, InteractionHand::MainHand, &hit),
         InteractionResult::Success
     );
 
     let pot = block_entity
         .downcast_ref::<DecoratedPotBlockEntity>()
         .unwrap();
-    assert_eq!(
-        pot.loot_table().as_deref(),
-        Some("minecraft:chests/simple_dungeon")
-    );
-    assert!(
-        block_entity
-            .container_ref()
-            .unwrap()
-            .lock()
-            .get_item(0)
-            .is_empty()
-    );
+    assert_eq!(pot.loot_table(), None);
+    let generated = block_entity
+        .container_ref()
+        .unwrap()
+        .lock()
+        .get_item(0)
+        .clone();
+    assert!(generated.is(&vanilla_items::DIAMOND_BLOCK));
+    assert_eq!(generated.count(), 1);
     assert_eq!(
         pot.wobble_state().map(|(_, style)| style),
         Some(WobbleStyle::Negative)

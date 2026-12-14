@@ -1781,6 +1781,9 @@ impl BlockBehavior for DecoratedPotBlock {
         let Some(pot) = block_entity.downcast_ref::<DecoratedPotBlockEntity>() else {
             return InteractionResult::Pass;
         };
+        // Vanilla calls getTheItem() before checking whether the held stack is
+        // empty, so even a rejected/empty-hand interaction unpacks deferred loot.
+        pot.unpack_loot();
         let Some((used_item, count, max_stack_size)) =
             inv.with_item(|held| pot.insert_one(held, player.has_infinite_materials()))
         else {
