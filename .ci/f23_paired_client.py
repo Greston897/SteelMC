@@ -646,7 +646,9 @@ def run_engine(engine, client_binary):
                 engine.cmd(f'setblock {xyz(lock)} minecraft:redstone_block')
                 engine.cmd(f'setblock {comparator[0]} {comparator[1] - 1} {comparator[2]} minecraft:stone')
                 engine.cmd(f'setblock {wire[0]} {wire[1] - 1} {wire[2]} minecraft:stone')
-                engine.cmd(f'setblock {xyz(comparator)} minecraft:comparator[facing=north]')
+                # Diode FACING points toward its input: read the chest to the
+                # south and emit the analog signal north into the wire.
+                engine.cmd(f'setblock {xyz(comparator)} minecraft:comparator[facing=south]')
                 engine.cmd(f'setblock {xyz(wire)} minecraft:redstone_wire')
                 engine.record_check(case, 'locked_hopper_disabled',
                                     f'block {xyz(hopper)} minecraft:hopper[facing=east,enabled=false]')
