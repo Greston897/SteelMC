@@ -524,10 +524,10 @@ def validate_packet_semantics(case, data):
                         else data['scenario']['waxed'])
             updates = [p for p in packets if p['packet'] == 'block_update'
                        and p['pos'] in targets]
-            if (len(updates) != 1
-                    or updates[0].get('block', '').split('[', 1)[0] != expected):
+            if (not updates or any(p.get('block', '').split('[', 1)[0] != expected
+                                   for p in updates)):
                 raise AssertionError(
-                    f'{case}/{phase}: expected one authoritative {expected} block update; '
+                    f'{case}/{phase}: expected authoritative {expected} block update(s); '
                     f'observed_packets={json.dumps(packets, sort_keys=True)}'
                 )
         if 'shift' in phase:
@@ -562,7 +562,13 @@ def canonical_case(data):
         # compare the complete semantic multiset for each packet kind instead.
         by_kind = {}
         for packet in strict:
-            by_kind.setdefault(packet['packet'], []).append(canonical_packet(packet))
+            canonical = canonical_packet(packet)
+            values = by_kind.setdefault(packet['packet'], [])
+            # setBlock during chest replacement may repeat an identical block
+            # notification in Vanilla. Collapse only byte-identical semantic
+            # updates; differing states/properties remain strictly compared.
+            if packet['packet'] != 'block_update' or canonical not in values:
+                values.append(canonical)
         packets[phase] = {
             kind: sorted(values, key=lambda value: json.dumps(value, sort_keys=True))
             for kind, values in sorted(by_kind.items())

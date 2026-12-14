@@ -110,7 +110,10 @@ class F23ComparatorTests(unittest.TestCase):
             'packet': 'block_update', 'pos': [4, 65, 0],
             'block': 'minecraft:waxed_copper_chest[facing=south,type=single,waterlogged=false]',
         }
-        left['packets']['wax'] = [update]
+        left['packets']['wax'] = [update, copy.deepcopy(update)]
+        right['packets']['wax'] = [update]
+        f23.validate_packet_semantics('transform/copper_chest', left)
+        self.assertEqual(f23.canonical_case(left), f23.canonical_case(right))
         right['packets']['wax'] = [{**update, 'block': update['block'].replace('south', 'north')}]
         self.assertNotEqual(f23.canonical_case(left), f23.canonical_case(right))
 

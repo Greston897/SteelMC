@@ -516,12 +516,17 @@ fn require_block_update(
     let updates = packets.iter().filter(|p| {
         p["packet"] == "block_update" && p["pos"] == json!(pos)
     }).collect::<Vec<_>>();
-    if updates.len() != 1 {
-        bail!("{phase}: expected one server block update at {pos:?}, observed {packets:?}");
+    if updates.is_empty() {
+        bail!("{phase}: missing server block update at {pos:?}, observed {packets:?}");
     }
-    let observed = updates[0]["block"].as_str().context("block update has no state")?;
-    if state_id(observed) != expected_id {
-        bail!("{phase}: expected server block update {expected_id}, observed {packets:?}");
+    // Vanilla 26.3 can repeat the identical chest state notification while
+    // replacing its block entity. Require every target update to agree; exact
+    // duplicate notifications are normalized by the differential comparator.
+    for update in updates {
+        let observed = update["block"].as_str().context("block update has no state")?;
+        if state_id(observed) != expected_id {
+            bail!("{phase}: expected server block update {expected_id}, observed {packets:?}");
+        }
     }
     Ok(())
 }
