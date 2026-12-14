@@ -114,13 +114,14 @@ def storage_case():
     for count in range(1, 17):
         phase = f'insert_{count:02}'
         data['packets'][phase] = [wobble(0), sound(f24.INSERT_SOUND, 0.7 + 0.5 * count / 16), dust()]
-        data['inventories'][f'held_after_{count:02}'] = limited_diamond(17 - count)
+        data['inventories'][f'held_after_{count:02}'] = (
+            limited_diamond(16 - count) if count < 16 else None)
     for phase in ('reject_full', 'reject_other', 'reject_empty'):
         data['packets'][phase] = [wobble(1), sound(f24.FAIL_SOUND, 1.0)]
     data['inventories']['held_after_full'] = limited_diamond(1)
     data['inventories']['held_after_other'] = stack('emerald')
     hotbar = [None] * 9
-    hotbar[1], hotbar[2] = limited_diamond(1), stack('emerald')
+    hotbar[2], hotbar[3] = limited_diamond(1), stack('emerald')
     data['inventories']['final_inventory'] = {'hotbar': hotbar, 'main': [None] * 27, 'selected': 8}
     data['blocks']['final'] = 'minecraft:decorated_pot[cracked=false,facing=south,waterlogged=false]'
     return data
@@ -283,6 +284,18 @@ class F24ValidatorTests(unittest.TestCase):
         assertions = f24.validate_packet_semantics('storage', data)
         self.assertEqual(len(assertions), 20)
         f24.canonical_case(data)
+
+    def test_storage_uses_legal_split_stack_for_seventeenth_insertion(self):
+        data = storage_case()
+        self.assertIsNone(data['inventories']['held_after_16'])
+        nonempty = copy.deepcopy(data)
+        nonempty['inventories']['held_after_16'] = limited_diamond(1)
+        with self.assertRaisesRegex(AssertionError, 'left slot 1 non-empty'):
+            f24.validate_packet_semantics('storage', nonempty)
+        incompatible = copy.deepcopy(data)
+        incompatible['inventories']['held_after_full'] = stack('diamond')
+        with self.assertRaisesRegex(AssertionError, 'rejected insertion changed'):
+            f24.validate_packet_semantics('storage', incompatible)
 
     def test_storage_normalizes_only_random_seed_and_transport_windows(self):
         left, right = storage_case(), storage_case()

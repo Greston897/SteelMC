@@ -626,7 +626,12 @@ fn hotbar_slot(index: usize) -> PlayerSlot {
 fn component_item(id: &str, count: u8, components: &[(&str, &str)]) -> Item {
     let mut item = Item::with_count(id, count);
     for &(key, value) in components {
-        item.data.insert(key.to_owned(), value.to_owned());
+        let key = if key.contains(':') {
+            key.to_owned()
+        } else {
+            format!("minecraft:{key}")
+        };
+        item.data.insert(key, value.to_owned());
     }
     item
 }
@@ -904,11 +909,17 @@ fn storage(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) -> Resu
         bot,
         &[
             (0, Item::new(POT)),
+            // Vanilla 26.3 ItemInput rejects an overstacked command stack. Keep
+            // the matching seventeenth item in a separate legal stack instead.
             (
                 1,
-                component_item("minecraft:diamond", 17, &[("max_stack_size", "16")]),
+                component_item("minecraft:diamond", 16, &[("max_stack_size", "16")]),
             ),
-            (2, Item::new("minecraft:emerald")),
+            (
+                2,
+                component_item("minecraft:diamond", 1, &[("max_stack_size", "16")]),
+            ),
+            (3, Item::new("minecraft:emerald")),
         ],
         0,
         player,
@@ -925,19 +936,22 @@ fn storage(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) -> Resu
         let phase = format!("insert_{count:02}");
         use_pot(rt, bot, pos, 1, &phase, 0, INSERT_SOUND, rec)?;
         let held = record_held(rec, bot, &format!("held_after_{count:02}"), 1)?;
-        if held["count"] != json!(17 - count) {
-            bail!("{phase}: expected {} held diamonds, got {held}", 17 - count);
+        let remaining = 16 - count;
+        if (remaining == 0 && !held.is_null())
+            || (remaining > 0 && held["count"] != json!(remaining))
+        {
+            bail!("{phase}: expected {remaining} held diamonds in slot 1, got {held}");
         }
         if matches!(count, 1 | 8 | 16) {
             checkpoint(&format!("F24_COUNT_{count}"))?;
         }
     }
-    use_pot(rt, bot, pos, 1, "reject_full", 1, FAIL_SOUND, rec)?;
-    if record_held(rec, bot, "held_after_full", 1)?["count"] != 1 {
-        bail!("17th insertion consumed an item above max_stack_size=16");
+    use_pot(rt, bot, pos, 2, "reject_full", 1, FAIL_SOUND, rec)?;
+    if record_held(rec, bot, "held_after_full", 2)?["count"] != 1 {
+        bail!("17th insertion consumed the separate matching item at max_stack_size=16");
     }
-    use_pot(rt, bot, pos, 2, "reject_other", 1, FAIL_SOUND, rec)?;
-    if record_held(rec, bot, "held_after_other", 2)?["count"] != 1 {
+    use_pot(rt, bot, pos, 3, "reject_other", 1, FAIL_SOUND, rec)?;
+    if record_held(rec, bot, "held_after_other", 3)?["count"] != 1 {
         bail!("different-item rejection consumed the emerald");
     }
     use_pot(rt, bot, pos, 8, "reject_empty", 1, FAIL_SOUND, rec)?;

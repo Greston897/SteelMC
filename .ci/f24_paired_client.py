@@ -390,16 +390,24 @@ def validate_packet_semantics(case, data):
             raise AssertionError(f'{case}: incomplete insertion/rejection phase coverage')
         for count in range(1, 17):
             held = data['inventories'][f'held_after_{count:02}']
-            if held['id'] != 'minecraft:diamond' or held['count'] != 17 - count \
+            if count == 16:
+                if held is not None:
+                    raise AssertionError(f'{case}: sixteenth insertion left slot 1 non-empty: {held!r}')
+                continue
+            if held is None or held['id'] != 'minecraft:diamond' or held['count'] != 16 - count \
                     or held['effective'].get('minecraft:max_stack_size', {}).get('count') != 16:
                 raise AssertionError(f'{case}: bad held stack after insert {count}: {held!r}')
         final_hotbar = data['inventories']['final_inventory']['hotbar']
-        if (data['inventories']['held_after_full']['count'] != 1
-                or data['inventories']['held_after_other']['count'] != 1
-                or final_hotbar[8] is not None
-                or final_hotbar[1]['count'] != 1
-                or final_hotbar[2]['id'] != 'minecraft:emerald'
-                or final_hotbar[2]['count'] != 1):
+        extra = data['inventories']['held_after_full']
+        other = data['inventories']['held_after_other']
+        if (not is_stack(extra) or extra['id'] != 'minecraft:diamond' or extra['count'] != 1
+                or extra['effective'].get('minecraft:max_stack_size', {}).get('count') != 16
+                or not is_stack(other) or other['id'] != 'minecraft:emerald' or other['count'] != 1
+                or final_hotbar[1] is not None
+                or canonical_stack(final_hotbar[2]) != canonical_stack(extra)
+                or canonical_stack(final_hotbar[3]) != canonical_stack(other)
+                or any(stack is not None for index, stack in enumerate(final_hotbar)
+                       if index not in (2, 3))):
             raise AssertionError(f'{case}: rejected insertion changed a held stack')
         if block_id(data['blocks'].get('final')) != POT:
             raise AssertionError(f'{case}: final client block is not a pot')
