@@ -207,14 +207,13 @@ impl BiomeJson {
         let probability = self
             .attributes
             .get(CREATURE_WORLD_GEN_SPAWN_PROBABILITY_ATTRIBUTE)
-            .map(|value| {
+            .map_or(DEFAULT_CREATURE_WORLD_GEN_SPAWN_PROBABILITY, |value| {
                 serde_json::from_value::<f32>(value.clone()).unwrap_or_else(|error| {
                     panic!(
                         "Failed to parse {biome_name} {CREATURE_WORLD_GEN_SPAWN_PROBABILITY_ATTRIBUTE}: {error}"
                     )
                 })
-            })
-            .unwrap_or(DEFAULT_CREATURE_WORLD_GEN_SPAWN_PROBABILITY);
+            });
         assert!(
             probability.is_finite() && (0.0..=1.0).contains(&probability),
             "{biome_name} {CREATURE_WORLD_GEN_SPAWN_PROBABILITY_ATTRIBUTE} is outside [0, 1]: {probability}"
@@ -231,7 +230,7 @@ pub struct SpawnerData {
     count: SpawnerCount,
 }
 
-/// The constant and uniform forms of vanilla's `SpawnerData.count` IntProvider.
+/// The constant and uniform forms of vanilla's `SpawnerData.count` `IntProvider`.
 /// All 811 built-in 26.3 entries use one of these two forms.
 #[derive(Deserialize, Debug)]
 #[serde(untagged)]

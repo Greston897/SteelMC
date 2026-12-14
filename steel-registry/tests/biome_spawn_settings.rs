@@ -120,13 +120,10 @@ fn all_vanilla_26_3_biome_spawn_settings_match_the_extracted_datapack() {
             &context,
         );
 
-        let expected_probability = attributes
-            .get(CREATURE_PROBABILITY)
-            .map(|value| {
-                explicit_probabilities += 1;
-                value.as_f64().expect("probability must be numeric") as f32
-            })
-            .unwrap_or(0.1);
+        let expected_probability = attributes.get(CREATURE_PROBABILITY).map_or(0.1, |value| {
+            explicit_probabilities += 1;
+            value.as_f64().expect("probability must be numeric") as f32
+        });
         assert_eq!(
             biome.creature_spawn_probability.to_bits(),
             expected_probability.to_bits(),
