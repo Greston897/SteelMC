@@ -633,7 +633,10 @@ mod tests {
             secondary_use,
         );
         let context = BlockPlaceContext::new(world, source, &hit);
-        assert_eq!(BlockItem::new(block).place(context), InteractionResult::Success);
+        assert_eq!(
+            BlockItem::new(block).place(context),
+            InteractionResult::Success
+        );
         assert!(stack.is_empty());
         world.get_block_state(target)
     }
