@@ -35,6 +35,7 @@ CHESTS = [
     'waxed_weathered_copper_chest',
     'waxed_oxidized_copper_chest',
 ]
+OBSERVER_NAME = 'f23_sound_obs'
 PLATFORM_Y = -63
 GROUND_Y = PLATFORM_Y + 1
 CHEST_Y = PLATFORM_Y + 2
@@ -50,6 +51,17 @@ SOUND_PREFIXES = (
     'minecraft:item.honeycomb.',
     'minecraft:item.axe.',
 )
+TRANSFORM_SOUND_IDS = {
+    'wax': 'minecraft:item.honeycomb.wax_on',
+    'scrape': 'minecraft:item.axe.wax_off',
+    'rewax': 'minecraft:item.honeycomb.wax_on',
+}
+CHEST_HINGE_STEMS = {
+    'copper_chest': 'block.copper_chest',
+    'exposed_copper_chest': 'block.copper_chest',
+    'weathered_copper_chest': 'block.copper_chest_weathered',
+    'oxidized_copper_chest': 'block.copper_chest_oxidized',
+}
 
 
 def namespaced(short):
@@ -70,6 +82,16 @@ def stack_nbt(slot, item, count):
 
 def block_id(state):
     return state.split('[', 1)[0] if state else None
+
+
+def expected_hinge_sound(block, opening):
+    chest_id = block_id(block) or ''
+    namespace, separator, short = chest_id.partition(':')
+    unwaxed = short.removeprefix('waxed_')
+    if namespace != 'minecraft' or not separator or short not in CHESTS:
+        raise AssertionError(f'unknown copper chest block event variant: {block!r}')
+    action = 'open' if opening else 'close'
+    return f'minecraft:{CHEST_HINGE_STEMS[unwaxed]}.{action}'
 
 
 def prop(state, name):
@@ -102,9 +124,12 @@ class EngineServer:
         self._configure()
 
     def _configure(self):
-        identity = uuid.UUID(bytes=hashlib.md5(b'OfflinePlayer:flintmc_testbot').digest(), version=3)
-        ops = json.dumps([{'uuid': str(identity), 'name': 'flintmc_testbot',
-                           'level': 4, 'bypassesPlayerLimit': False}], indent=2)
+        def offline_op(name):
+            identity = uuid.UUID(bytes=hashlib.md5(f'OfflinePlayer:{name}'.encode()).digest(), version=3)
+            return {'uuid': str(identity), 'name': name,
+                    'level': 4, 'bypassesPlayerLimit': False}
+
+        ops = json.dumps([offline_op('flintmc_testbot'), offline_op(OBSERVER_NAME)], indent=2)
         if self.engine == 'vanilla':
             (self.root / 'eula.txt').write_text('eula=true\n')
             (self.root / 'ops.json').write_text(ops)
@@ -408,7 +433,8 @@ class ClientRunner:
             raise AssertionError(f'{case}: invalid client evidence: {data}')
         if data.get('human_live') != 'NOT RUN':
             raise AssertionError(f'{case}: protocol client mislabeled human-live evidence')
-        validate_packet_semantics(case, data)
+        for assertion in validate_packet_semantics(case, data):
+            self.engine.assertions.append({'case': case, **assertion})
         self.engine.cases[case] = str(output.relative_to(self.engine.output))
         print(f'[{self.engine.engine}] PASS {case}', flush=True)
         return data
@@ -491,6 +517,7 @@ def canonical_packet(packet):
             'packet': kind,
             'sound': packet['sound'],
             'source': packet['source'],
+            'observer': packet.get('observer'),
             'raw_pos': packet['raw_pos'],
             'volume': round(packet['volume'], 5),
             # Pitch and seed are intentionally random in Vanilla; raw values stay in the artifact.
@@ -504,6 +531,38 @@ def expected_open_phase(phase):
 
 def validate_packet_semantics(case, data):
     targets = data['scenario']['targets']
+    assertions = []
+    hinge_evidence = {}
+
+    def check_lid(phase, packets, parameter, opening):
+        action = 'open' if opening else 'close'
+        lid = [p for p in packets if p['packet'] == 'block_event' and packet_near_targets(p, targets)
+               and p['action_id'] == 1 and p['action_parameter'] == parameter]
+        sounds = [p for p in packets if p['packet'] == 'sound' and packet_near_targets(p, targets)
+                  and p['sound'].startswith('minecraft:block.copper_chest')
+                  and p['sound'].endswith(f'.{action}')]
+        if not lid or not sounds:
+            raise AssertionError(f'{case}/{phase}: missing protocol lid-{action} event or hinge sound')
+        expected = sorted({expected_hinge_sound(p.get('block'), opening) for p in lid})
+        observed = sorted({p['sound'] for p in sounds})
+        if observed != expected:
+            raise AssertionError(
+                f'{case}/{phase}: expected variant-specific hinge IDs {expected}, observed {observed}'
+            )
+        hinge_evidence[f'{phase}:{action}'] = {'expected': expected, 'observed': observed}
+
+    if data['mode'] == 'transform':
+        original = data['scenario'].get('original')
+        if original not in {namespaced(variant) for variant in CHESTS}:
+            raise AssertionError(f'{case}: unknown original transform variant {original!r}')
+        if data['scenario'].get('sound_observer') != OBSERVER_NAME:
+            raise AssertionError(f'{case}: transform evidence lacks the independent sound observer')
+        waxed_original = original.startswith('minecraft:waxed_')
+        required = ('scrape', 'rewax') if waxed_original else ('wax', 'scrape')
+        missing = [phase for phase in required if phase not in data['packets']]
+        if missing:
+            raise AssertionError(f'{case}: missing required transform phases {missing}')
+
     for phase, packets in data['packets'].items():
         opens = [p for p in packets if p['packet'] == 'open_screen']
         if expected_open_phase(phase) and len(opens) != 1:
@@ -512,14 +571,8 @@ def validate_packet_semantics(case, data):
             contents = [p for p in packets if p['packet'] == 'container_set_content']
             if not contents:
                 raise AssertionError(f'{case}/{phase}: OpenScreen without ContainerSetContent')
-            lid = [p for p in packets if p['packet'] == 'block_event' and packet_near_targets(p, targets)
-                   and p['action_id'] == 1 and p['action_parameter'] == 1]
-            sounds = [p for p in packets if p['packet'] == 'sound' and packet_near_targets(p, targets)
-                      and p['sound'].startswith('minecraft:block.copper_chest')
-                      and p['sound'].endswith('.open')]
-            if not lid or not sounds:
-                raise AssertionError(f'{case}/{phase}: missing protocol lid-open event or hinge sound')
-        if phase in ('wax', 'scrape', 'rewax'):
+            check_lid(phase, packets, 1, True)
+        if phase in TRANSFORM_SOUND_IDS:
             expected = (data['scenario']['unwaxed'] if phase == 'scrape'
                         else data['scenario']['waxed'])
             updates = [p for p in packets if p['packet'] == 'block_update'
@@ -530,6 +583,23 @@ def validate_packet_semantics(case, data):
                     f'{case}/{phase}: expected authoritative {expected} block update(s); '
                     f'observed_packets={json.dumps(packets, sort_keys=True)}'
                 )
+            expected_sound = TRANSFORM_SOUND_IDS[phase]
+            action_sounds = [
+                p for p in packets if p['packet'] == 'sound' and packet_near_targets(p, targets)
+                and p['sound'].startswith(('minecraft:item.honeycomb.', 'minecraft:item.axe.'))
+            ]
+            if (len(action_sounds) != 1
+                    or action_sounds[0]['sound'] != expected_sound
+                    or action_sounds[0]['source'] != 'Blocks'
+                    or action_sounds[0].get('observer') != OBSERVER_NAME):
+                raise AssertionError(
+                    f'{case}/{phase}: expected one {expected_sound} observer Sound packet; '
+                    f'observed_packets={json.dumps(packets, sort_keys=True)}'
+                )
+            assertions.append({
+                'name': f'{phase}_sound_id', 'passed': True,
+                'expected': expected_sound, 'observer': OBSERVER_NAME,
+            })
         if 'shift' in phase:
             updates = [p for p in packets if p['packet'] in ('container_set_slot', 'container_set_content')]
             if not updates:
@@ -538,13 +608,15 @@ def validate_packet_semantics(case, data):
                     f'observed_packets={json.dumps(packets, sort_keys=True)}'
                 )
         if 'close' in phase:
-            lid = [p for p in packets if p['packet'] == 'block_event' and packet_near_targets(p, targets)
-                   and p['action_id'] == 1 and p['action_parameter'] == 0]
-            sounds = [p for p in packets if p['packet'] == 'sound' and packet_near_targets(p, targets)
-                      and p['sound'].startswith('minecraft:block.copper_chest')
-                      and p['sound'].endswith('.close')]
-            if not lid or not sounds:
-                raise AssertionError(f'{case}/{phase}: missing protocol lid-close event or hinge sound')
+            check_lid(phase, packets, 0, False)
+
+    if hinge_evidence:
+        assertions.append({
+            'name': 'variant_specific_hinge_sound_ids',
+            'passed': True,
+            'phases': hinge_evidence,
+        })
+    return assertions
 
 
 def canonical_case(data):
@@ -603,9 +675,18 @@ def compare_results(vanilla, steel, output):
         raise AssertionError('a PASS manifest contains a failed assertion')
     failures = []
     compared = []
+    protocol_assertions = set()
     for case in sorted(vanilla['cases']):
         v = json.loads((vanilla['_root'] / vanilla['cases'][case]).read_text())
         s = json.loads((steel['_root'] / steel['cases'][case]).read_text())
+        try:
+            v_protocol = validate_packet_semantics(case, v)
+            s_protocol = validate_packet_semantics(case, s)
+        except AssertionError as error:
+            failures.append({'case': case, 'protocol_validation': str(error)})
+            continue
+        protocol_assertions.update((case, a['name']) for a in v_protocol)
+        protocol_assertions.update((case, a['name']) for a in s_protocol)
         vc, sc = canonical_case(v), canonical_case(s)
         if vc != sc:
             failures.append({'case': case, 'vanilla': vc, 'steel': sc})
@@ -613,6 +694,12 @@ def compare_results(vanilla, steel, output):
             compared.append(case)
     va = {(a['case'], a['name']) for a in vanilla['assertions'] if a['passed']}
     sa = {(a['case'], a['name']) for a in steel['assertions'] if a['passed']}
+    if not protocol_assertions <= va or not protocol_assertions <= sa:
+        failures.append({
+            'case': '_protocol_assertion_coverage',
+            'vanilla_missing': sorted(protocol_assertions - va),
+            'steel_missing': sorted(protocol_assertions - sa),
+        })
     asserted_cases = {case for case, _ in va}
     if not va or asserted_cases != set(vanilla['cases']):
         failures.append({
@@ -628,6 +715,7 @@ def compare_results(vanilla, steel, output):
         'paired_cases': len(vanilla['cases']),
         'matched_cases': len(compared),
         'server_assertions_per_engine': len(va),
+        'protocol_assertions_per_engine': len(protocol_assertions),
         'vanilla_reference': 'official Mojang 26.3 server, Java 25',
         'protocol_client': 'pinned Azalea 26.3; not the official graphical client',
         'human_live': 'NOT RUN',

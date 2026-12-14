@@ -28,6 +28,8 @@ use flint_core::test_spec::{GameMode, Item, PlayerSlot};
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 
+const OBSERVER_NAME: &str = "f23_sound_obs";
+
 #[derive(Clone, Copy)]
 enum ExpectedPackets {
     Open,
@@ -116,6 +118,41 @@ impl Recorder {
             rt.block_on(client.wait_updates(1));
         }
         self.packets.insert(phase.to_owned(), parsed);
+        Ok(())
+    }
+
+    /// Vanilla excludes the initiating player from transform Sound packets because
+    /// the official client predicts that audio locally. A second nearby protocol
+    /// client observes the actual server sound event instead of mistaking the
+    /// wax/scrape particle LevelEvent for an audio packet.
+    fn capture_observer_sound(
+        &mut self,
+        rt: &Runtime,
+        observer: &TestBot,
+        phase: &str,
+        expected_sound: &str,
+    ) -> Result<()> {
+        let client = observer.client()?;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut parsed = Vec::new();
+        loop {
+            Self::drain(observer, &mut parsed)?;
+            if parsed.iter().any(|p| {
+                p["packet"] == "sound" && p["sound"].as_str() == Some(expected_sound)
+            }) {
+                rt.block_on(client.wait_updates(2));
+                Self::drain(observer, &mut parsed)?;
+                break;
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            rt.block_on(client.wait_updates(1));
+        }
+        for packet in &mut parsed {
+            packet["observer"] = json!(OBSERVER_NAME);
+        }
+        self.packets.entry(phase.to_owned()).or_default().extend(parsed);
         Ok(())
     }
 
@@ -496,9 +533,53 @@ fn place_on(rt: &Runtime, bot: &TestBot, support: [i32; 3], hotbar_index: usize,
     rec.capture(bot, phase)
 }
 
+fn connect_sound_observer(
+    rt: &Runtime,
+    server: &str,
+    pos: [i32; 3],
+    expected_block: &str,
+) -> Result<TestBot> {
+    let mut observer = TestBot::new();
+    observer.connect_as(server, OBSERVER_NAME)?;
+    let client = observer.client()?;
+    let destination = [
+        pos[0] as f64 + 2.5,
+        f64::from(pos[1] - 1),
+        pos[2] as f64 + 0.5,
+    ];
+    client.chat(&format!(
+        "/execute in minecraft:overworld run tp {OBSERVER_NAME} {} {} {} 180 0",
+        destination[0], destination[1], destination[2],
+    ));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let in_overworld = client.world_name()
+            .is_ok_and(|world| world.to_string() == "minecraft:overworld");
+        let at_destination = client.position().is_ok_and(|actual| {
+            (actual.x - destination[0]).abs() < 0.01
+                && (actual.y - destination[1]).abs() < 0.75
+                && (actual.z - destination[2]).abs() < 0.01
+        });
+        if in_overworld && at_destination {
+            break;
+        }
+        if Instant::now() >= deadline {
+            bail!("sound observer did not reach {destination:?}");
+        }
+        rt.block_on(client.wait_updates(1));
+    }
+    rt.block_on(client.wait_ticks(2));
+    observer.wait_for_block_chunk(pos)?;
+    let observed = observer.get_block(pos)?;
+    require_state(observed.as_deref(), expected_block)?;
+    Recorder::clear_packets(&observer);
+    Ok(observer)
+}
+
 fn use_block(
     rt: &Runtime,
     bot: &TestBot,
+    observer: &TestBot,
     pos: [i32; 3],
     hotbar_index: usize,
     rec: &mut Recorder,
@@ -514,17 +595,38 @@ fn use_block(
     }
     aim(rt, bot, bp(pos).center(), pos, rec, &format!("{phase}_aim"))?;
     Recorder::clear_packets(bot);
+    Recorder::clear_packets(observer);
+    let (expected, observer_sound) = match phase {
+        "honeycomb_on_waxed" => (ExpectedPackets::Open, None),
+        "wax" | "rewax" => (
+            ExpectedPackets::BlockUpdate(pos),
+            Some("minecraft:item.honeycomb.wax_on"),
+        ),
+        // Every scrape in this suite removes wax from the same-age chest;
+        // direct oxidation scraping is a distinct Vanilla sound/mechanic.
+        "scrape" => (
+            ExpectedPackets::BlockUpdate(pos),
+            Some("minecraft:item.axe.wax_off"),
+        ),
+        other => bail!("unknown block-use phase {other}"),
+    };
     let interaction = bot.interact().and_then(|()| {
-        if phase == "honeycomb_on_waxed" {
-            rec.capture_expected(rt, bot, phase, ExpectedPackets::Open)
-        } else {
-            rec.capture_expected(rt, bot, phase, ExpectedPackets::BlockUpdate(pos))
-        }
+        rec.capture_expected(rt, bot, phase, expected)
     });
     if secondary_use {
         set_crouching_synced(rt, bot, false)?;
     }
-    interaction
+    interaction?;
+    if let Some(sound) = observer_sound {
+        rec.capture_observer_sound(rt, observer, phase, sound)?;
+        // Retain any late acting-client packets as well. Vanilla excludes the
+        // actor from this broadcast; an erroneous extra Steel Sound must not be
+        // silently discarded by the next phase's clear_packets call.
+        let mut actor_tail = Vec::new();
+        Recorder::drain(bot, &mut actor_tail)?;
+        rec.packets.entry(phase.to_owned()).or_default().extend(actor_tail);
+    }
+    Ok(())
 }
 
 fn require_block_update(
@@ -743,10 +845,16 @@ fn transform(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) -> Re
     let chest = open_container(rt, bot, pos, rec, "initial_open")?;
     shift_hotbar(rt, bot, &chest, 1, rec, "initial_shift")?;
     close_container(rt, bot, chest, rec, "initial_close")?;
+    let observer = connect_sound_observer(
+        rt,
+        &args.server,
+        pos,
+        &format!("minecraft:{original}"),
+    )?;
 
     if original.starts_with("waxed_") {
         // Honeycomb cannot re-wax this chest, so normal block-use priority falls through to its GUI.
-        use_block(rt, bot, pos, 2, rec, "honeycomb_on_waxed", false)?;
+        use_block(rt, bot, &observer, pos, 2, rec, "honeycomb_on_waxed", false)?;
         let inventory = bot.client()?.get_inventory()?;
         if inventory.id() == 0 { bail!("honeycomb on waxed chest did not fall through to chest GUI"); }
         let snapshot = snapshot_container(&inventory, "waxed_honeycomb_control")?;
@@ -761,7 +869,7 @@ fn transform(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) -> Re
             bail!("already-waxed chest consumed honeycomb");
         }
     } else {
-        use_block(rt, bot, pos, 2, rec, "wax", true)?;
+        use_block(rt, bot, &observer, pos, 2, rec, "wax", true)?;
         require_block_update(rec, "wax", pos, &waxed)?;
         let after_wax = poll_block_id(rt, bot, rec, "after_wax", pos, &waxed)?;
         let remaining = record_held(rec, bot, "honeycomb_after_wax", 2)?;
@@ -788,7 +896,7 @@ fn transform(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) -> Re
         }
     }
 
-    use_block(rt, bot, pos, 3, rec, "scrape", true)?;
+    use_block(rt, bot, &observer, pos, 3, rec, "scrape", true)?;
     require_block_update(rec, "scrape", pos, &unwaxed)?;
     let after_scrape = poll_block_id(rt, bot, rec, "after_scrape", pos, &unwaxed)?;
     require_state(after_scrape.as_deref(), &unwaxed)?;
@@ -797,7 +905,7 @@ fn transform(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) -> Re
         bail!("scraping must retain one axe with exactly one damage, observed {axe}");
     }
     if original.starts_with("waxed_") {
-        use_block(rt, bot, pos, 2, rec, "rewax", true)?;
+        use_block(rt, bot, &observer, pos, 2, rec, "rewax", true)?;
         require_block_update(rec, "rewax", pos, &waxed)?;
         let after_rewax = poll_block_id(rt, bot, rec, "after_rewax", pos, &waxed)?;
         require_state(after_rewax.as_deref(), &waxed)?;
@@ -811,7 +919,13 @@ fn transform(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) -> Re
     check_contents(&retained, 27, Some("minecraft:diamond"), 64, false)?;
     rec.containers.push(retained);
     close_container(rt, bot, chest, rec, "final_close")?;
-    Ok(json!({"original": format!("minecraft:{original}"), "unwaxed": unwaxed, "waxed": waxed, "targets": [pos]}))
+    Ok(json!({
+        "original": format!("minecraft:{original}"),
+        "unwaxed": unwaxed,
+        "waxed": waxed,
+        "targets": [pos],
+        "sound_observer": OBSERVER_NAME,
+    }))
 }
 
 fn golem(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) -> Result<Value> {

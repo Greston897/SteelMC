@@ -27,6 +27,30 @@ def instrument(path: Path) -> None:
     )
     text = replace_once(
         text,
+        "    pub fn connect(&mut self, server: &str) -> Result<()> {\n"
+        "        let account = Account::offline(\"flintmc_testbot\");\n",
+        "    pub fn connect(&mut self, server: &str) -> Result<()> {\n"
+        "        self.connect_inner(server, \"flintmc_testbot\", true)\n"
+        "    }\n\n"
+        "    /// Connect an observer without running the primary identity's origin-reset commands.\n"
+        "    pub fn connect_as(&mut self, server: &str, player_name: &str) -> Result<()> {\n"
+        "        self.connect_inner(server, player_name, false)\n"
+        "    }\n\n"
+        "    fn connect_inner(\n"
+        "        &mut self,\n"
+        "        server: &str,\n"
+        "        player_name: &str,\n"
+        "        reset_origin: bool,\n"
+        "    ) -> Result<()> {\n"
+        "        let account = Account::offline(player_name);\n",
+    )
+    text = replace_once(
+        text,
+        "        self.reset_to_test_origin()?;\n\n        Ok(())\n    }\n\n    pub fn reset_to_test_origin",
+        "        if reset_origin {\n            self.reset_to_test_origin()?;\n        }\n\n        Ok(())\n    }\n\n    pub fn reset_to_test_origin",
+    )
+    text = replace_once(
+        text,
         "    simulation_distance: Arc<AtomicU32>,\n}\n\nimpl Default for State",
         "    simulation_distance: Arc<AtomicU32>,\n"
         "    packet_tx: Option<std::sync::mpsc::Sender<String>>,\n}\n\nimpl Default for State",

@@ -17,7 +17,6 @@ use steel_registry::blocks::block_state_ext::BlockStateExt as _;
 use steel_registry::blocks::properties::{BlockStateProperties, ChestType};
 use steel_registry::sound_event::SoundEventRef;
 use steel_registry::{REGISTRY, vanilla_block_tags::BlockTag};
-use steel_utils::types::UpdateFlags;
 use steel_utils::{BlockPos, BlockStateId, Direction, Downcast as _};
 
 use crate::behavior::block::{
@@ -26,9 +25,7 @@ use crate::behavior::block::{
 use crate::behavior::blocks::{WeatherState, WeatheringCopper};
 use crate::behavior::waxables::get_normal_from_waxed_variant;
 use crate::behavior::weathering::get_weather_state;
-use crate::behavior::{
-    BlockHitResult, BlockPlaceContext, InteractionResult, InventoryAccess, PlacementSource,
-};
+use crate::behavior::{BlockHitResult, BlockPlaceContext, InteractionResult, InventoryAccess};
 use crate::block_entity::{BlockEntityTicker, entities::ChestBlockEntity};
 use crate::entity::ai::path::PathComputationType;
 use crate::player::Player;
@@ -138,62 +135,9 @@ fn least_oxidized_chest_state(state: BlockStateId, world: &World, pos: BlockPos)
     )
 }
 
-/// Pairs this single half with a same-facing copper chest on a perpendicular
-/// side and applies `getLeastOxidizedChestOfConnectedBlocks` to both halves.
-fn connect_double_chest(state: BlockStateId, world: &Arc<World>, pos: BlockPos) {
-    if state.get_value(&BlockStateProperties::CHEST_TYPE) != ChestType::Single {
-        return;
-    }
-    let facing = state.get_value(&BlockStateProperties::HORIZONTAL_FACING);
-    let left = facing.rotate_y_clockwise();
-    let right = facing.rotate_y_counter_clockwise();
-    for side in [left, right] {
-        let other_pos = side.relative(pos);
-        let other = world.get_block_state(other_pos);
-        if !other.get_block().has_tag(&BlockTag::COPPER_CHESTS)
-            || other.get_value(&BlockStateProperties::HORIZONTAL_FACING) != facing
-            || other.get_value(&BlockStateProperties::CHEST_TYPE) != ChestType::Single
-        {
-            continue;
-        }
-        let this_type = if side == left {
-            ChestType::Left
-        } else {
-            ChestType::Right
-        };
-        let other_type = match this_type {
-            ChestType::Left => ChestType::Right,
-            ChestType::Right => ChestType::Left,
-            ChestType::Single => unreachable!("paired chest cannot stay single"),
-        };
-        let unified = unified_copper_chest_block(state.get_block(), other.get_block());
-        let placed = REGISTRY
-            .blocks
-            .copy_matching_properties(state, unified)
-            .set_value(&BlockStateProperties::CHEST_TYPE, this_type);
-        let connected = REGISTRY
-            .blocks
-            .copy_matching_properties(other, unified)
-            .set_value(&BlockStateProperties::CHEST_TYPE, other_type);
-        world.set_block(pos, placed, UpdateFlags::UPDATE_ALL);
-        world.set_block(other_pos, connected, UpdateFlags::UPDATE_ALL);
-        return;
-    }
-}
-
 impl BlockBehavior for CopperChestBlock {
     fn get_state_for_placement(&self, context: &BlockPlaceContext<'_>) -> Option<BlockStateId> {
         Some(chest_state_for_placement(self.block, context))
-    }
-
-    fn set_placed_by(
-        &self,
-        state: BlockStateId,
-        world: &Arc<World>,
-        pos: BlockPos,
-        _source: &PlacementSource<'_>,
-    ) {
-        connect_double_chest(state, world, pos);
     }
 
     fn update_shape(
@@ -337,16 +281,6 @@ impl BlockBehavior for WeatheringCopperChestBlock {
 
     fn get_state_for_placement(&self, context: &BlockPlaceContext<'_>) -> Option<BlockStateId> {
         Some(chest_state_for_placement(self.block, context))
-    }
-
-    fn set_placed_by(
-        &self,
-        state: BlockStateId,
-        world: &Arc<World>,
-        pos: BlockPos,
-        _source: &PlacementSource<'_>,
-    ) {
-        connect_double_chest(state, world, pos);
     }
 
     fn update_shape(
@@ -575,9 +509,10 @@ mod tests {
     use steel_registry::vanilla_blocks;
     use steel_registry::vanilla_items;
     use steel_utils::ChunkPos;
+    use steel_utils::types::{InteractionHand, UpdateFlags};
 
     use super::*;
-    use crate::behavior::BLOCK_BEHAVIORS;
+    use crate::behavior::{BLOCK_BEHAVIORS, BlockItem, PlacementOrientation, PlacementSource};
     use crate::bootstrap::init_globals;
     use crate::inventory::lock::ContainerRef;
     use crate::test_support::{fresh_test_world, insert_ready_full_chunk};
@@ -631,18 +566,11 @@ mod tests {
         }
     }
 
-    fn placed_state(
+    fn placement_hit(
         world: &Arc<World>,
-        block: BlockRef,
         target: BlockPos,
         clicked_face: Direction,
-        secondary_use: bool,
-    ) -> BlockStateId {
-        use glam::DVec3;
-        use steel_utils::types::InteractionHand;
-
-        use crate::behavior::PlacementOrientation;
-
+    ) -> BlockHitResult {
         let hit_pos = clicked_face.opposite().relative(target);
         if world.get_block_state(hit_pos).is_air() {
             world.set_block(
@@ -651,8 +579,8 @@ mod tests {
                 UpdateFlags::UPDATE_ALL,
             );
         }
-        let hit = BlockHitResult {
-            location: DVec3::new(
+        BlockHitResult {
+            location: glam::DVec3::new(
                 f64::from(target.x()) + 0.5,
                 f64::from(target.y()),
                 f64::from(target.z()) + 0.5,
@@ -662,7 +590,17 @@ mod tests {
             miss: false,
             inside: false,
             world_border_hit: false,
-        };
+        }
+    }
+
+    fn placed_state(
+        world: &Arc<World>,
+        block: BlockRef,
+        target: BlockPos,
+        clicked_face: Direction,
+        secondary_use: bool,
+    ) -> BlockStateId {
+        let hit = placement_hit(world, target, clicked_face);
         let mut stack = ItemStack::empty();
         let source = PlacementSource::direct(
             None,
@@ -675,6 +613,29 @@ mod tests {
         );
         let context = BlockPlaceContext::new(world, source, &hit);
         chest_state_for_placement(block, &context)
+    }
+
+    fn place_chest(
+        world: &Arc<World>,
+        block: BlockRef,
+        target: BlockPos,
+        secondary_use: bool,
+    ) -> BlockStateId {
+        let hit = placement_hit(world, target, Direction::Up);
+        let mut stack = ItemStack::with_count(REGISTRY.items.by_block(block), 1);
+        let source = PlacementSource::direct(
+            None,
+            InteractionHand::MainHand,
+            &mut stack,
+            PlacementOrientation::Directional {
+                direction: Direction::South,
+            },
+            secondary_use,
+        );
+        let context = BlockPlaceContext::new(world, source, &hit);
+        assert_eq!(BlockItem::new(block).place(context), InteractionResult::Success);
+        assert!(stack.is_empty());
+        world.get_block_state(target)
     }
 
     #[test]
@@ -733,6 +694,57 @@ mod tests {
             side_clicked.get_value(&BlockStateProperties::CHEST_TYPE),
             ChestType::Left,
         );
+    }
+
+    #[test]
+    fn full_sneaking_placement_keeps_adjacent_copper_chests_single() {
+        init_globals();
+        let fixture = fresh_test_world("copper_chest_full_sneaking_placement");
+        let world = &fixture.world;
+        insert_ready_full_chunk(world, ChunkPos::new(0, 0));
+
+        for (index, block) in [
+            &vanilla_blocks::COPPER_CHEST,
+            &vanilla_blocks::WAXED_COPPER_CHEST,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let x = 2 + index as i32 * 6;
+            let sneak_east = BlockPos::new(x + 1, 64, 4);
+            let sneak_west = BlockPos::new(x, 64, 4);
+            place_chest(world, block, sneak_east, false);
+            place_chest(world, block, sneak_west, true);
+            for pos in [sneak_west, sneak_east] {
+                let state = world.get_block_state(pos);
+                assert_eq!(
+                    state.get_value(&BlockStateProperties::CHEST_TYPE),
+                    ChestType::Single,
+                    "secondary use must survive the complete BlockItem::place path",
+                );
+                assert_eq!(
+                    state.get_value(&BlockStateProperties::HORIZONTAL_FACING),
+                    Direction::North,
+                );
+            }
+
+            let pair_east = BlockPos::new(x + 1, 64, 8);
+            let pair_west = BlockPos::new(x, 64, 8);
+            place_chest(world, block, pair_east, false);
+            place_chest(world, block, pair_west, false);
+            assert_eq!(
+                world
+                    .get_block_state(pair_west)
+                    .get_value(&BlockStateProperties::CHEST_TYPE),
+                ChestType::Left,
+            );
+            assert_eq!(
+                world
+                    .get_block_state(pair_east)
+                    .get_value(&BlockStateProperties::CHEST_TYPE),
+                ChestType::Right,
+            );
+        }
     }
 
     #[test]
@@ -807,7 +819,6 @@ mod tests {
                 .default_state()
                 .set_value(&BlockStateProperties::HORIZONTAL_FACING, Direction::North)
         };
-        let placed_state = facing(&vanilla_blocks::WAXED_OXIDIZED_COPPER_CHEST);
         let connected_state = facing(&vanilla_blocks::WEATHERED_COPPER_CHEST);
         world.set_block(connected_pos, connected_state, UpdateFlags::UPDATE_ALL);
         let original_entity = world
@@ -818,9 +829,12 @@ mod tests {
         original_container
             .lock()
             .set_item(7, ItemStack::with_count(&vanilla_items::DIAMOND, 3));
-        world.set_block(placed_pos, placed_state, UpdateFlags::UPDATE_ALL);
-
-        connect_double_chest(placed_state, world, placed_pos);
+        place_chest(
+            world,
+            &vanilla_blocks::WAXED_OXIDIZED_COPPER_CHEST,
+            placed_pos,
+            false,
+        );
 
         for (pos, expected_type) in [
             (placed_pos, ChestType::Left),

@@ -3,8 +3,14 @@ use steel_protocol::packets::game::SoundSource;
 use steel_registry::item_stack::ItemStack;
 use steel_registry::vanilla_criteria_triggers;
 use steel_registry::{
-    REGISTRY, blocks::block_state_ext::BlockStateExt, level_events,
-    sound_events::ITEM_HONEYCOMB_WAX_ON, vanilla_game_events,
+    REGISTRY,
+    blocks::{
+        block_state_ext::BlockStateExt,
+        properties::{BlockStateProperties, ChestType},
+    },
+    level_events,
+    sound_events::ITEM_HONEYCOMB_WAX_ON,
+    vanilla_game_events,
 };
 use steel_utils::types::{SignTextSlot, UpdateFlags};
 
@@ -34,6 +40,9 @@ impl ItemBehavior for HoneycombItem {
 
         // Try block waxing first
         let old_block_state = context.world.get_block_state(pos);
+        let double_chest = old_block_state
+            .try_get_value(&BlockStateProperties::CHEST_TYPE)
+            .is_some_and(|chest_type| chest_type != ChestType::Single);
         if let Some(waxed_block) = get_waxed_from_normal_variant(old_block_state.get_block()) {
             // Vanilla fires before consuming the honeycomb or changing the block.
             let stack = context.inv.with_item(|item| item.clone());
@@ -62,6 +71,14 @@ impl ItemBehavior for HoneycombItem {
                 0,
                 Some(context.player.id()),
             );
+            context.world.play_sound(
+                &ITEM_HONEYCOMB_WAX_ON,
+                SoundSource::Blocks,
+                pos,
+                1.0,
+                1.0,
+                Some(context.player.id()),
+            );
             emit_connected_chest_block_change(
                 context.world,
                 pos,
@@ -69,6 +86,18 @@ impl ItemBehavior for HoneycombItem {
                 context.player,
                 Some(level_events::PARTICLES_WAX_ON),
             );
+            if double_chest {
+                // Vanilla repeats the sound at the clicked half (not at the
+                // neighbor) after emitting the connected half's event.
+                context.world.play_sound(
+                    &ITEM_HONEYCOMB_WAX_ON,
+                    SoundSource::Blocks,
+                    pos,
+                    1.0,
+                    1.0,
+                    Some(context.player.id()),
+                );
+            }
             return InteractionResult::Success;
         }
 

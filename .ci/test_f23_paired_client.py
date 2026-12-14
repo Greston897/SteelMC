@@ -52,6 +52,48 @@ def sample_case():
     }
 
 
+def transform_sound(sound):
+    return {
+        'packet': 'sound', 'sound': sound, 'source': 'Blocks',
+        'observer': f23.OBSERVER_NAME,
+        'raw_pos': [36, 524, 4], 'pos': [4.5, 65.5, 0.5],
+        'volume': 1.0, 'pitch': 1.0, 'seed': 13,
+    }
+
+
+def transform_phase(block, sound):
+    return [
+        {'packet': 'block_update', 'pos': [4, 65, 0],
+         'block': f'{block}[facing=south,type=single,waterlogged=false]'},
+        transform_sound(sound),
+    ]
+
+
+def transform_case(variant='copper_chest'):
+    data = sample_case()
+    original = f'minecraft:{variant}'
+    unwaxed = f"minecraft:{variant.removeprefix('waxed_')}"
+    waxed = f"minecraft:waxed_{variant.removeprefix('waxed_')}"
+    data['mode'] = 'transform'
+    data['scenario'].update({
+        'original': original, 'unwaxed': unwaxed, 'waxed': waxed,
+        'sound_observer': f23.OBSERVER_NAME,
+    })
+    for phase, opening in (('open_empty', True), ('close', False)):
+        for packet in data['packets'][phase]:
+            if packet['packet'] == 'block_event':
+                packet['block'] = original
+            elif packet['packet'] == 'sound':
+                packet['sound'] = f23.expected_hinge_sound(original, opening)
+    if variant.startswith('waxed_'):
+        data['packets']['scrape'] = transform_phase(unwaxed, f23.TRANSFORM_SOUND_IDS['scrape'])
+        data['packets']['rewax'] = transform_phase(waxed, f23.TRANSFORM_SOUND_IDS['rewax'])
+    else:
+        data['packets']['wax'] = transform_phase(waxed, f23.TRANSFORM_SOUND_IDS['wax'])
+        data['packets']['scrape'] = transform_phase(unwaxed, f23.TRANSFORM_SOUND_IDS['scrape'])
+    return data
+
+
 class F23ComparatorTests(unittest.TestCase):
     def test_protocol_evidence_accepts_lid_and_shift_round_trip(self):
         f23.validate_packet_semantics('sample', sample_case())
@@ -74,6 +116,67 @@ class F23ComparatorTests(unittest.TestCase):
         right['packets']['open_empty'][-1]['sound'] = 'minecraft:block.copper_chest_weathered.open'
         self.assertNotEqual(f23.canonical_case(left), f23.canonical_case(right))
 
+    def test_all_variant_specific_transform_and_hinge_sound_ids(self):
+        for variant in f23.CHESTS:
+            with self.subTest(variant=variant):
+                data = transform_case(variant)
+                assertions = f23.validate_packet_semantics(f'transform/{variant}', data)
+                by_name = {assertion['name']: assertion for assertion in assertions}
+                phases = ('scrape', 'rewax') if variant.startswith('waxed_') else ('wax', 'scrape')
+                for phase in phases:
+                    self.assertEqual(by_name[f'{phase}_sound_id']['expected'],
+                                     f23.TRANSFORM_SOUND_IDS[phase])
+                    self.assertEqual(by_name[f'{phase}_sound_id']['observer'], f23.OBSERVER_NAME)
+                hinge = by_name['variant_specific_hinge_sound_ids']['phases']
+                self.assertEqual(
+                    hinge['open_empty:open']['expected'],
+                    [f23.expected_hinge_sound(f'minecraft:{variant}', True)],
+                )
+                self.assertEqual(
+                    hinge['close:close']['expected'],
+                    [f23.expected_hinge_sound(f'minecraft:{variant}', False)],
+                )
+
+    def test_wrong_transform_sound_and_provenance_are_blocking_per_engine(self):
+        wrong = transform_case()
+        wrong['packets']['wax'][1]['sound'] = 'minecraft:item.axe.scrape'
+        with self.assertRaisesRegex(AssertionError, 'expected one.*wax_on'):
+            f23.validate_packet_semantics('transform/copper_chest', wrong)
+
+        acting_client = transform_case()
+        del acting_client['packets']['wax'][1]['observer']
+        with self.assertRaisesRegex(AssertionError, 'observer Sound packet'):
+            f23.validate_packet_semantics('transform/copper_chest', acting_client)
+
+        duplicate = transform_case()
+        extra_actor_sound = transform_sound(f23.TRANSFORM_SOUND_IDS['wax'])
+        del extra_actor_sound['observer']
+        duplicate['packets']['wax'].append(extra_actor_sound)
+        with self.assertRaisesRegex(AssertionError, 'expected one.*wax_on'):
+            f23.validate_packet_semantics('transform/copper_chest', duplicate)
+
+    def test_variant_hinge_mismatch_is_blocking_per_engine(self):
+        for variant in (
+            'weathered_copper_chest', 'waxed_weathered_copper_chest',
+            'oxidized_copper_chest', 'waxed_oxidized_copper_chest',
+        ):
+            with self.subTest(variant=variant):
+                data = transform_case(variant)
+                data['packets']['open_empty'][-1]['sound'] = 'minecraft:block.copper_chest.open'
+                with self.assertRaisesRegex(AssertionError, 'variant-specific hinge IDs'):
+                    f23.validate_packet_semantics(f'transform/{variant}', data)
+
+    def test_transform_requires_observer_and_all_applicable_sound_phases(self):
+        missing_observer = transform_case()
+        del missing_observer['scenario']['sound_observer']
+        with self.assertRaisesRegex(AssertionError, 'independent sound observer'):
+            f23.validate_packet_semantics('transform/copper_chest', missing_observer)
+
+        missing_rewax = transform_case('waxed_weathered_copper_chest')
+        del missing_rewax['packets']['rewax']
+        with self.assertRaisesRegex(AssertionError, "missing required transform phases.*rewax"):
+            f23.validate_packet_semantics('transform/waxed_weathered_copper_chest', missing_rewax)
+
     def test_missing_close_lid_event_is_blocking_even_with_sound(self):
         data = sample_case()
         data['packets']['close'] = data['packets']['close'][1:]
@@ -87,34 +190,20 @@ class F23ComparatorTests(unittest.TestCase):
             f23.validate_packet_semantics('sample', data)
 
     def test_transform_requires_authoritative_block_update(self):
-        data = sample_case()
-        data['mode'] = 'transform'
-        data['scenario'].update({
-            'unwaxed': 'minecraft:copper_chest',
-            'waxed': 'minecraft:waxed_copper_chest',
-        })
-        data['blocks']['after_wax'] = 'minecraft:waxed_copper_chest[facing=south,type=single]'
+        data = transform_case()
         data['packets']['wax'] = []
         with self.assertRaisesRegex(AssertionError, 'authoritative.*block update'):
             f23.validate_packet_semantics('transform/copper_chest', data)
 
     def test_transform_block_update_properties_are_strictly_compared(self):
-        left, right = sample_case(), sample_case()
-        for data in (left, right):
-            data['mode'] = 'transform'
-            data['scenario'].update({
-                'unwaxed': 'minecraft:copper_chest',
-                'waxed': 'minecraft:waxed_copper_chest',
-            })
-        update = {
-            'packet': 'block_update', 'pos': [4, 65, 0],
-            'block': 'minecraft:waxed_copper_chest[facing=south,type=single,waterlogged=false]',
-        }
-        left['packets']['wax'] = [update, copy.deepcopy(update)]
-        right['packets']['wax'] = [update]
+        left, right = transform_case(), transform_case()
+        update, sound = left['packets']['wax']
+        left['packets']['wax'] = [update, copy.deepcopy(update), sound]
         f23.validate_packet_semantics('transform/copper_chest', left)
         self.assertEqual(f23.canonical_case(left), f23.canonical_case(right))
-        right['packets']['wax'] = [{**update, 'block': update['block'].replace('south', 'north')}]
+        right['packets']['wax'][0] = {
+            **update, 'block': update['block'].replace('south', 'north'),
+        }
         self.assertNotEqual(f23.canonical_case(left), f23.canonical_case(right))
 
     def test_unknown_vanilla_block_id_is_blocking(self):
@@ -135,14 +224,48 @@ class F23ComparatorTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'scope'):
             f23.canonical_case(data)
 
+    def test_compare_revalidates_transform_sound_evidence_even_for_pass_manifests(self):
+        case = 'transform/waxed_weathered_copper_chest'
+        vanilla_data = transform_case('waxed_weathered_copper_chest')
+        steel_data = copy.deepcopy(vanilla_data)
+        steel_data['packets']['rewax'][1]['sound'] = 'minecraft:item.axe.wax_off'
+        protocol = f23.validate_packet_semantics(case, vanilla_data)
+        assertions = [
+            {'case': case, 'name': assertion['name'], 'passed': True}
+            for assertion in protocol
+        ] + [{'case': case, 'name': 'nbt', 'passed': True}]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for engine, data in (('vanilla', vanilla_data), ('steel', steel_data)):
+                path = root / engine / 'cases/sample.json'
+                path.parent.mkdir(parents=True)
+                path.write_text(json.dumps(data))
+            vanilla_pins = {'git_head': 'abc123', 'client_sha256': 'client-hash',
+                            'vanilla_jar_sha1': 'vanilla-hash', 'steel_sha256': None}
+            steel_pins = {'git_head': 'abc123', 'client_sha256': 'client-hash',
+                          'vanilla_jar_sha1': None, 'steel_sha256': 'steel-hash'}
+            base = {'status': 'pass', 'cases': {case: 'cases/sample.json'},
+                    'assertions': assertions}
+            vanilla = {**base, 'pins': vanilla_pins, '_root': root / 'vanilla'}
+            steel = {**copy.deepcopy(base), 'pins': steel_pins, '_root': root / 'steel'}
+            result = f23.compare_results(vanilla, steel, root)
+            self.assertFalse(result['passed'])
+            self.assertTrue(any('protocol_validation' in failure
+                                for failure in result['failures']))
+
     def test_compare_results_requires_complete_case_and_assertion_inventories(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for engine in ('vanilla', 'steel'):
                 (root / engine / 'cases').mkdir(parents=True)
                 (root / engine / 'cases/sample.json').write_text(json.dumps(sample_case()))
-            base = {'status': 'pass', 'cases': {'sample': 'cases/sample.json'},
-                    'assertions': [{'case': 'sample', 'name': 'nbt', 'passed': True}]}
+            base = {
+                'status': 'pass', 'cases': {'sample': 'cases/sample.json'},
+                'assertions': [
+                    {'case': 'sample', 'name': 'nbt', 'passed': True},
+                    {'case': 'sample', 'name': 'variant_specific_hinge_sound_ids', 'passed': True},
+                ],
+            }
             vanilla_pins = {'git_head': 'abc123', 'client_sha256': 'client-hash',
                             'vanilla_jar_sha1': 'vanilla-hash', 'steel_sha256': None}
             steel_pins = {'git_head': 'abc123', 'client_sha256': 'client-hash',
@@ -152,7 +275,13 @@ class F23ComparatorTests(unittest.TestCase):
             result = f23.compare_results(vanilla, steel, root)
             self.assertTrue(result['passed'])
             self.assertEqual(result['paired_cases'], 1)
+            self.assertEqual(result['protocol_assertions_per_engine'], 1)
             self.assertEqual(result['human_live'], 'NOT RUN')
+            steel['assertions'] = steel['assertions'][:1]
+            result = f23.compare_results(vanilla, steel, root)
+            self.assertFalse(result['passed'])
+            self.assertTrue(any(f['case'] == '_protocol_assertion_coverage'
+                                for f in result['failures']))
             steel['assertions'] = []
             result = f23.compare_results(vanilla, steel, root)
             self.assertFalse(result['passed'])
