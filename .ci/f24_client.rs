@@ -1441,14 +1441,37 @@ fn break_bow(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) -> Re
     // right-clicking directly at a pot would run its rejection interaction.
     client.look_at(Vec3::new(player[0], player[1] + 30.0, player[2]));
     rt.block_on(client.wait_ticks(3));
-    client.start_use_item();
+    let (y_rot, x_rot) = {
+        let direction = client.component::<azalea::entity::LookDirection>()?;
+        (direction.y_rot(), direction.x_rot())
+    };
+    let seq = client.query_self::<&mut azalea::interact::BlockStatePredictionHandler, _>(
+        |mut prediction| prediction.start_predicting(),
+    )?;
+    client.write_packet(
+        azalea::protocol::packets::game::s_use_item::ServerboundUseItem {
+            hand: azalea::protocol::packets::game::s_interact::InteractionHand::MainHand,
+            seq,
+            y_rot,
+            x_rot,
+        },
+    );
     rt.block_on(client.wait_ticks(22));
+    if !client
+        .component::<azalea::entity::metadata::AbstractLivingUsingItem>()?
+        .0
+    {
+        let arrow = record_held(rec, bot, "arrow_before_failed_release", 1)?;
+        bail!("server did not enter bow drawing state; held arrow={arrow}");
+    }
     aim(
         rt,
         bot,
+        // Arrows spawn 0.1 below the eye; aim slightly above center so the
+        // short gravitational drop still lands inside the pot's voxel shape.
         Vec3::new(
             f64::from(pos[0]) + 0.5,
-            f64::from(pos[1]) + 0.58,
+            f64::from(pos[1]) + 0.65,
             f64::from(pos[2]) + 0.5,
         ),
         pos,
@@ -1473,7 +1496,15 @@ fn break_bow(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) -> Re
             break;
         }
         if Instant::now() >= deadline {
-            bail!("charged arrow did not destroy the decorated pot");
+            let arrow = record_held(rec, bot, "arrow_after_failed_shot", 1)?;
+            let drawing = client
+                .component::<azalea::entity::metadata::AbstractLivingUsingItem>()?
+                .0;
+            let hit = client.hit_result()?;
+            bail!(
+                "charged arrow did not destroy the decorated pot; block={:?}, arrow={arrow}, drawing={drawing}, hit={hit:?}",
+                rec.blocks.get("after")
+            );
         }
         rt.block_on(client.wait_updates(1));
     }

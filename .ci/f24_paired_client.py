@@ -1113,7 +1113,17 @@ def run_engine(engine, client_binary):
             engine.cmd(f'kill @e[type=minecraft:item,x={pos[0]},y={pos[1]},z={pos[2]},distance=..7]')
             engine.cmd(f'kill @e[type=minecraft:arrow,x={pos[0]},y={pos[1]},z={pos[2]},distance=..7]')
             if tool == 'bow':
-                client.run(case, 'break_bow', pos=pos_text(pos))
+                try:
+                    client.run(case, 'break_bow', pos=pos_text(pos))
+                except BaseException:
+                    arrow = (f'@e[type=minecraft:arrow,x={pos[0]},y={pos[1]},z={pos[2]},'
+                             'distance=..12,sort=nearest,limit=1]')
+                    engine.record_observation(case, 'failed_arrow_state', f'data get entity {arrow}')
+                    engine.record_observation(case, 'failed_bow_hand',
+                                              'data get entity flintmc_testbot SelectedItem')
+                    engine.record_observation(case, 'projectile_rule',
+                                              'gamerule projectiles_can_break_blocks')
+                    raise
             else:
                 client.run(case, 'break', pos=pos_text(pos), tool=tool)
             engine.record_check(case, 'pot_removed', f'block {xyz(pos)} minecraft:air')
