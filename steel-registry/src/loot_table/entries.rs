@@ -661,7 +661,7 @@ mod composite_tests {
             ),
             conditions: NO_CONDITIONS,
         });
-        assert!(drops.is_empty());
+        assert_eq!(drops, Vec::new());
     }
 
     #[test]
@@ -696,7 +696,7 @@ mod composite_tests {
             children: Box::leak(vec![group, item("emerald", NO_CONDITIONS)].into_boxed_slice()),
             conditions: NO_CONDITIONS,
         });
-        assert!(drops.is_empty());
+        assert_eq!(drops, Vec::new());
     }
 }
 
