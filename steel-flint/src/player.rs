@@ -257,12 +257,43 @@ impl FlintPlayer for SteelTestPlayer {
         let clip = world.clip(start, end, ClipBlockShape::Outline, ClipFluid::None);
 
         let hand = InteractionHand::MainHand;
+        let beetroot_diagnostic = std::env::var_os("STEEL_FLINT_BEETROOT_DIAG").is_some()
+            && self
+                .player
+                .inventory
+                .lock()
+                .get_item_in_hand(hand)
+                .item
+                .key
+                .path
+                == "beetroot_seeds";
+        if beetroot_diagnostic {
+            use steel_core::chunk::light::LightLayer;
+            use steel_core::world::LevelReader;
+            for y in 0..=6 {
+                let pos = steel_utils::BlockPos::new(0, y, 0);
+                eprintln!(
+                    "SHARD_BEETROOT y={y} state={:?} sky={} raw={}",
+                    world.get_block_state(pos),
+                    world.light_value_at(LightLayer::Sky, pos),
+                    world.raw_brightness(pos, 0),
+                );
+            }
+            eprintln!(
+                "SHARD_BEETROOT pos={:?} pose={:?} ray={start:?}->{end:?} clip={clip:?}",
+                self.player.position(),
+                self.player.pose(),
+            );
+        }
         let animation = self.player.interact_animation(hand);
         let result = if clip.is_miss() {
             game_mode::use_item(&self.player, &world, hand)
         } else {
             game_mode::use_item_on(&self.player, &world, hand, &clip_to_block_hit(clip))
         };
+        if beetroot_diagnostic {
+            eprintln!("SHARD_BEETROOT result={result:?}");
+        }
 
         if result.should_swing() {
             self.player.swing(hand, animation, true);
