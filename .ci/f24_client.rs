@@ -162,6 +162,7 @@ impl Recorder {
             "schema": 1,
             "client_evidence": "azalea-26.3-protocol",
             "client_codec_compat": "26.3-item-stack-template:79090af4+39822ca0",
+            "client_protocol_compat": "26.3-player-action:300dfaf4",
             "human_live": "NOT RUN",
             "mode": mode,
             "packets": self.packets,
@@ -1526,6 +1527,50 @@ fn break_bow(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) -> Re
     )
 }
 
+fn verify_vanilla_player_action_codec() -> Result<()> {
+    let actions = [
+        (Action::StartDestroyBlock, 0_u8),
+        (Action::ChangeDestroyDirection, 1),
+        (Action::AbortDestroyBlock, 2),
+        (Action::StopDestroyBlock, 3),
+        (Action::DropAllItems, 4),
+        (Action::DropItem, 5),
+        (Action::ReleaseUseItem, 6),
+        (Action::SwapItemWithOffhand, 7),
+        (Action::Stab, 8),
+    ];
+    for (action, ordinal) in actions {
+        let mut wire = Vec::new();
+        action.azalea_write(&mut wire)?;
+        if wire != [ordinal] {
+            bail!("{action:?} encoded as {wire:?}, expected Vanilla 26.3 ordinal {ordinal}");
+        }
+        let mut cursor = Cursor::new(wire.as_slice());
+        if Action::azalea_read(&mut cursor)? != action || cursor.position() != 1 {
+            bail!("{action:?} did not round-trip its Vanilla 26.3 ordinal");
+        }
+    }
+
+    let release = ServerboundPlayerAction {
+        action: Action::ReleaseUseItem,
+        pos: BlockPos::new(0, 0, 0),
+        direction: Direction::Down,
+        seq: 0,
+    };
+    let mut wire = Vec::new();
+    release.azalea_write(&mut wire)?;
+    let mut expected = vec![6];
+    expected.resize(11, 0); // BlockPos(0), Direction::Down, sequence 0.
+    if wire != expected {
+        bail!(
+            "ReleaseUseItem wire mismatch: got {}, expected {}",
+            hex(&wire),
+            hex(&expected)
+        );
+    }
+    Ok(())
+}
+
 fn verify_vanilla_template_codecs() -> Result<()> {
     let template = ItemStackTemplate {
         kind: ItemKind::Diamond,
@@ -1576,6 +1621,7 @@ fn verify_vanilla_template_codecs() -> Result<()> {
 }
 
 fn run(args: &Args) -> Result<Value> {
+    verify_vanilla_player_action_codec()?;
     verify_vanilla_template_codecs()?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()

@@ -81,7 +81,7 @@ jobs:
           cp "$GITHUB_WORKSPACE/.ci/f24_client.rs" src/bin/f24.rs
           python3 "$GITHUB_WORKSPACE/.ci/f24_instrument_azalea.py" "$GITHUB_WORKSPACE/azalea-f24"
           python3 "$GITHUB_WORKSPACE/.ci/f24_instrument_flint.py" src/bot.rs Cargo.toml "$GITHUB_WORKSPACE/azalea-f24"
-          git -C "$GITHUB_WORKSPACE/azalea-f24" diff > /tmp/f24-azalea-codec-backport.diff
+          git -C "$GITHUB_WORKSPACE/azalea-f24" diff > /tmp/f24-azalea-backports.diff
           git diff -- src/bot.rs Cargo.toml > /tmp/f24-flint-instrumentation.diff
           { cargo update && cargo build --bin f24; } \
             2>&1 | tee /tmp/f24-client-build.log
@@ -133,7 +133,7 @@ jobs:
         run: |
           if [ -f source.json ]; then cp source.json /tmp/f24-vanilla-source.json; fi
           args=()
-          for path in /tmp/f24-client-build.log /tmp/f24-azalea-codec-backport.diff \
+          for path in /tmp/f24-client-build.log /tmp/f24-azalea-backports.diff \
                       /tmp/f24-flint-instrumentation.diff \
                       /tmp/f24-vanilla-run.log /tmp/f24-steel-run.log /tmp/f24-compare.log \
                       "$RUNNER_TEMP/f24-evidence/comparison.json" \
@@ -171,7 +171,7 @@ jobs:
             /tmp/f24-compare.log
             /tmp/f24-steel-build.log
             /tmp/f24-client-build.log
-            /tmp/f24-azalea-codec-backport.diff
+            /tmp/f24-azalea-backports.diff
             /tmp/f24-flint-instrumentation.diff
             /tmp/f24-vanilla-source.json
           if-no-files-found: warn

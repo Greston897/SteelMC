@@ -36,6 +36,11 @@ AZALEA_CODEC_BACKPORTS = [
     '79090af45805281b3912e06fa02a3d287098172b',
     '39822ca0128adee772ea3309147190781807a0aa',
 ]
+AZALEA_PROTOCOL_BACKPORTS = [
+    '300dfaf4ac66855008adc87a0d66d60cae3eb6c4',
+]
+CLIENT_CODEC_COMPAT = '26.3-item-stack-template:79090af4+39822ca0'
+CLIENT_PROTOCOL_COMPAT = '26.3-player-action:300dfaf4'
 SHERDS = {
     'back': 'minecraft:angler_pottery_sherd',
     'left': 'minecraft:archer_pottery_sherd',
@@ -362,7 +367,8 @@ def crafting_result(data):
 
 def validate_packet_semantics(case, data):
     if (data.get('schema') != 1 or data.get('client_evidence') != 'azalea-26.3-protocol'
-            or data.get('client_codec_compat') != '26.3-item-stack-template:79090af4+39822ca0'
+            or data.get('client_codec_compat') != CLIENT_CODEC_COMPAT
+            or data.get('client_protocol_compat') != CLIENT_PROTOCOL_COMPAT
             or data.get('human_live') != 'NOT RUN' or data.get('error')):
         raise AssertionError(f'{case}: invalid or mislabeled evidence')
     if not data.get('crosshair') or not data.get('scenario', {}).get('targets'):
@@ -839,6 +845,7 @@ class EngineServer:
             'client_sha256': hashlib.sha256(client_binary.resolve().read_bytes()).hexdigest(),
             'azalea_rev': AZALEA_REV,
             'azalea_codec_backports': AZALEA_CODEC_BACKPORTS,
+            'azalea_protocol_backports': AZALEA_PROTOCOL_BACKPORTS,
             'client_rust_toolchain': 'nightly-2026-11-24',
         }
         if self.engine == 'vanilla':
@@ -857,7 +864,7 @@ class EngineServer:
             (self.output / 'pins.json').write_text(json.dumps(pins, indent=2))
         payload = {
             'schema': 1, 'engine': self.engine, 'pins': pins, 'status': status,
-            'protocol_client': 'Azalea b18059bd + disclosed 26.3 ItemStackTemplate codec backports (#407/#410)',
+            'protocol_client': 'Azalea b18059bd + disclosed 26.3 codec/action backports (#407/#409/#410)',
             'human_live': 'NOT RUN', 'cases': self.cases,
             'assertions': [a for a in self.assertions if a['case'] != '_fixtures'],
             'fixture_assertions': [a for a in self.assertions if a['case'] == '_fixtures'],
@@ -1165,6 +1172,9 @@ def compare_results(vanilla, steel, output):
             or vp.get('azalea_codec_backports') != AZALEA_CODEC_BACKPORTS
             or sp.get('azalea_codec_backports') != AZALEA_CODEC_BACKPORTS):
         raise AssertionError('engine manifests lack the identical disclosed 26.3 client codec pins')
+    if (vp.get('azalea_protocol_backports') != AZALEA_PROTOCOL_BACKPORTS
+            or sp.get('azalea_protocol_backports') != AZALEA_PROTOCOL_BACKPORTS):
+        raise AssertionError('engine manifests lack the identical disclosed 26.3 client protocol pins')
     if vp.get('vanilla_jar_sha1') != VANILLA_JAR_SHA1 or not sp.get('steel_sha256'):
         raise AssertionError('engine binary pins are missing or Vanilla is not official 26.3')
     if set(vanilla['cases']) != EXPECTED_CASES or set(steel['cases']) != EXPECTED_CASES:
@@ -1212,8 +1222,9 @@ def compare_results(vanilla, steel, output):
         'protocol_assertions_per_engine': len(protocol_assertions),
         'vanilla_reference': 'official Mojang 26.3 server, Java 25',
         'vanilla_jar_sha1': VANILLA_JAR_SHA1,
-        'protocol_client': 'pinned Azalea b18059bd + 26.3 template codec backports; not the official graphical client',
+        'protocol_client': 'pinned Azalea b18059bd + disclosed 26.3 codec/action backports; not the official graphical client',
         'azalea_rev': AZALEA_REV, 'azalea_codec_backports': AZALEA_CODEC_BACKPORTS,
+        'azalea_protocol_backports': AZALEA_PROTOCOL_BACKPORTS,
         'human_live': 'NOT RUN',
         'human_live_required': [
             'rendered four-face sherd models and placement orientation',
@@ -1263,6 +1274,7 @@ def main():
         'mcmeta': '538b2b167248c648b2198f2c0d56eced10dfc0cf',
         'flint_cli': '8b5a3f30692472c23674e18d5ae1041299b939d7',
         'azalea': AZALEA_REV, 'azalea_codec_backports': AZALEA_CODEC_BACKPORTS,
+        'azalea_protocol_backports': AZALEA_PROTOCOL_BACKPORTS,
         'flint_core': 'a6f4d12c02cd37877d5b77e81b51477b16ab54c3',
         'platform_y': PLATFORM_Y, 'scope': 'paired protocol/server mechanics; human_live=NOT RUN',
     }, indent=2))

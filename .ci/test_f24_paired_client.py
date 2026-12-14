@@ -82,7 +82,8 @@ def be_root(decorations=None, item='diamond', count=5, max_stack=16):
 def base_case(mode, targets=None):
     return {
         'schema': 1, 'client_evidence': 'azalea-26.3-protocol',
-        'client_codec_compat': '26.3-item-stack-template:79090af4+39822ca0', 'human_live': 'NOT RUN',
+        'client_codec_compat': f24.CLIENT_CODEC_COMPAT,
+        'client_protocol_compat': f24.CLIENT_PROTOCOL_COMPAT, 'human_live': 'NOT RUN',
         'mode': mode, 'scenario': {'pos': POS, 'targets': targets or [POS]},
         'packets': {}, 'blocks': {}, 'inventories': {},
         'crosshair': {'aim': 'BlockHitResult(...)'},
@@ -276,6 +277,14 @@ class F24ValidatorTests(unittest.TestCase):
         self.assertNotIn('limit=', unbounded)
         self.assertIn('sort=nearest,limit=1', single)
         self.assertEqual(single.replace(',sort=nearest,limit=1', ''), unbounded)
+
+    def test_pre_action_backport_evidence_is_rejected(self):
+        self.assertEqual(f24.AZALEA_PROTOCOL_BACKPORTS,
+                         ['300dfaf4ac66855008adc87a0d66d60cae3eb6c4'])
+        data = storage_case()
+        del data['client_protocol_compat']
+        with self.assertRaisesRegex(AssertionError, 'invalid or mislabeled evidence'):
+            f24.validate_packet_semantics('storage', data)
 
     def test_disclosed_pick_codec_handles_negative_coordinates_and_bool(self):
         self.assertEqual(f24.pick_packet_hex(POS, False), '240000010000000fc300')
@@ -510,9 +519,11 @@ class F24ValidatorTests(unittest.TestCase):
                     path.write_text(json.dumps(data))
             pins_v = {'git_head': 'abc', 'client_sha256': '123',
                       'vanilla_jar_sha1': f24.VANILLA_JAR_SHA1,
-                      'azalea_rev': f24.AZALEA_REV, 'azalea_codec_backports': f24.AZALEA_CODEC_BACKPORTS}
+                      'azalea_rev': f24.AZALEA_REV, 'azalea_codec_backports': f24.AZALEA_CODEC_BACKPORTS,
+                      'azalea_protocol_backports': f24.AZALEA_PROTOCOL_BACKPORTS}
             pins_s = {'git_head': 'abc', 'client_sha256': '123', 'steel_sha256': '456',
-                      'azalea_rev': f24.AZALEA_REV, 'azalea_codec_backports': f24.AZALEA_CODEC_BACKPORTS}
+                      'azalea_rev': f24.AZALEA_REV, 'azalea_codec_backports': f24.AZALEA_CODEC_BACKPORTS,
+                      'azalea_protocol_backports': f24.AZALEA_PROTOCOL_BACKPORTS}
             v = {'status': 'pass', 'pins': pins_v, 'cases': case_paths,
                  'assertions': assertions, '_root': root / 'vanilla'}
             s = {'status': 'pass', 'pins': pins_s, 'cases': case_paths,
@@ -520,6 +531,10 @@ class F24ValidatorTests(unittest.TestCase):
             result = f24.compare_results(v, s, root)
             self.assertTrue(result['passed'])
             self.assertEqual(result['matched_cases'], 15)
+            s['pins']['azalea_protocol_backports'] = []
+            with self.assertRaisesRegex(AssertionError, 'client protocol pins'):
+                f24.compare_results(v, s, root)
+            s['pins']['azalea_protocol_backports'] = f24.AZALEA_PROTOCOL_BACKPORTS
             s['pins']['client_sha256'] = 'different'
             with self.assertRaisesRegex(AssertionError, 'identical client binary'):
                 f24.compare_results(v, s, root)
