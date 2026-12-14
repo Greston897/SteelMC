@@ -64,6 +64,7 @@ jobs:
           mkdir -p src/bin
           cp "$GITHUB_WORKSPACE/.ci/f23_client.rs" src/bin/f23.rs
           python3 "$GITHUB_WORKSPACE/.ci/f23_instrument_flint.py" src/bot.rs
+          cargo update -p serde --precise 1.0.230
           cargo build --bin f23 2>&1 | tee /tmp/f23-client-build.log
       - name: Fetch verified official Vanilla 26.3
         run: python3 .ci/download_vanilla_server.py
