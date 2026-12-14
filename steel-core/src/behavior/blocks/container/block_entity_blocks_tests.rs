@@ -1212,6 +1212,8 @@ fn decorated_pot_empty_hand_unpacks_loot_before_negative_wobble() {
         .clone();
     assert!(generated.is(&vanilla_items::DIAMOND_BLOCK));
     assert_eq!(generated.count(), 1);
+    // Block events are published from Vanilla's ordered queue on the world tick.
+    tick_test_world(world, 0, true);
     assert_eq!(
         pot.wobble_state().map(|(_, style)| style),
         Some(WobbleStyle::Negative)

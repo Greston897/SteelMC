@@ -18,17 +18,17 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use azalea::{
-    BlockPos, Vec3,
+    BlockPos, Client, Vec3,
     connection::RawConnection,
-    container::{ContainerHandle, ContainerHandleRef},
-    core::direction::Direction,
+    container::ContainerHandleRef,
+    core::{direction::Direction, identifier::Identifier},
     entity::inventory::Inventory,
     protocol::packets::game::{
         ClientboundGamePacket,
         s_player_action::{Action, ServerboundPlayerAction},
     },
     registry::{
-        Holder,
+        DataRegistry, Holder,
         builtin::{ItemKind, SoundEvent},
         item::{
             ItemStack, ItemStackData, ItemStackTemplate,
@@ -37,7 +37,7 @@ use azalea::{
                 EncodableDataComponent, MaxStackSize, PotDecorations, RepairCost,
             },
         },
-        registry_holder::particle::Particle,
+        registry_holder::{RegistryHolder, particle::Particle},
     },
 };
 use azalea_buf::AzBuf;
@@ -330,37 +330,69 @@ fn tag_json(tag: &NbtTag) -> Value {
 
 fn optional_nbt_json(tag: &Nbt) -> Value {
     match tag {
-        Nbt::Some(root) => json!({"name":root.name.to_string(),"tag":compound_json(&root.tag)}),
+        Nbt::Some(root) => json!({"name":root.name().to_string(),"tag":compound_json(root)}),
         Nbt::None => Value::Null,
     }
 }
 
-fn template_stack_json(template: &ItemStackTemplate) -> Value {
-    stack_json(&ItemStack::from(ItemStackData {
-        kind: template.kind,
-        count: template.count,
-        component_patch: template.component_patch.clone(),
-    }))
+fn template_stack_json(template: &ItemStackTemplate, registries: &RegistryHolder) -> Value {
+    stack_json(
+        &ItemStack::from(ItemStackData {
+            kind: template.kind,
+            count: template.count,
+            component_patch: template.component_patch.clone(),
+        }),
+        registries,
+    )
 }
 
-fn decorations_json(value: &PotDecorations) -> Value {
+fn decorations_json(value: &PotDecorations, registries: &RegistryHolder) -> Value {
+    let side = |template: &Option<ItemStackTemplate>| {
+        template
+            .as_ref()
+            .map_or(Value::Null, |stack| template_stack_json(stack, registries))
+    };
     json!({
-        "back": value.back.as_ref().map_or(Value::Null, template_stack_json),
-        "left": value.left.as_ref().map_or(Value::Null, template_stack_json),
-        "right": value.right.as_ref().map_or(Value::Null, template_stack_json),
-        "front": value.front.as_ref().map_or(Value::Null, template_stack_json),
+        "back": side(&value.back),
+        "left": side(&value.left),
+        "right": side(&value.right),
+        "front": side(&value.front),
     })
 }
 
-fn container_json(value: &Container) -> Value {
+fn container_json(value: &Container, registries: &RegistryHolder) -> Value {
     json!({
         "items": value.items.iter()
-            .map(|slot| slot.as_ref().map_or(Value::Null, template_stack_json))
+            .map(|slot| slot.as_ref().map_or(Value::Null, |stack| template_stack_json(stack, registries)))
             .collect::<Vec<_>>()
     })
 }
 
-fn typed_component_json(component: &dyn EncodableDataComponent) -> Option<Value> {
+fn enchantments_json(value: &Enchantments, registries: &RegistryHolder) -> Value {
+    Value::Object(
+        value
+            .levels
+            .iter()
+            .map(|(key, level)| {
+                let name = registries
+                    .protocol_id_to_identifier(
+                        Identifier::from("minecraft:enchantment"),
+                        key.protocol_id(),
+                    )
+                    .map_or_else(
+                        || format!("<unresolved-enchantment:{}>", key.protocol_id()),
+                        ToString::to_string,
+                    );
+                (name, json!(level))
+            })
+            .collect(),
+    )
+}
+
+fn typed_component_json(
+    component: &dyn EncodableDataComponent,
+    registries: &RegistryHolder,
+) -> Option<Value> {
     let any = component as &dyn Any;
     if let Some(value) = any.downcast_ref::<MaxStackSize>() {
         Some(json!({"count":value.count}))
@@ -369,27 +401,21 @@ fn typed_component_json(component: &dyn EncodableDataComponent) -> Option<Value>
     } else if let Some(value) = any.downcast_ref::<RepairCost>() {
         Some(json!({"cost":value.cost}))
     } else if let Some(value) = any.downcast_ref::<PotDecorations>() {
-        Some(decorations_json(value))
+        Some(decorations_json(value, registries))
     } else if let Some(value) = any.downcast_ref::<Container>() {
-        Some(container_json(value))
+        Some(container_json(value, registries))
     } else if let Some(value) = any.downcast_ref::<BlockEntityData>() {
         Some(json!({"kind":value.kind.to_str(),"data":compound_json(&value.data)}))
     } else if let Some(value) = any.downcast_ref::<CustomData>() {
         Some(compound_json(&value.nbt))
     } else if let Some(value) = any.downcast_ref::<Enchantments>() {
-        Some(Value::Object(
-            value
-                .levels
-                .iter()
-                .map(|(key, level)| (key.to_str().to_owned(), json!(level)))
-                .collect(),
-        ))
+        Some(enchantments_json(value, registries))
     } else {
         None
     }
 }
 
-fn component_patch_json(stack: &ItemStack) -> Value {
+fn component_patch_json(stack: &ItemStack, registries: &RegistryHolder) -> Value {
     Value::Object(
         stack
             .component_patch()
@@ -401,7 +427,7 @@ fn component_patch_json(stack: &ItemStack) -> Value {
                         .encode(&mut wire)
                         .expect("encoding a decoded component cannot fail");
                     let mut entry = json!({"wire_hex":hex(&wire)});
-                    if let Some(typed) = typed_component_json(component) {
+                    if let Some(typed) = typed_component_json(component, registries) {
                         entry["typed"] = typed;
                     }
                     entry
@@ -414,7 +440,7 @@ fn component_patch_json(stack: &ItemStack) -> Value {
     )
 }
 
-fn stack_json(stack: &ItemStack) -> Value {
+fn stack_json(stack: &ItemStack, registries: &RegistryHolder) -> Value {
     if stack.is_empty() {
         return Value::Null;
     }
@@ -426,10 +452,16 @@ fn stack_json(stack: &ItemStack) -> Value {
         );
     }
     if let Some(value) = stack.get_component::<PotDecorations>() {
-        effective.insert("minecraft:pot_decorations".into(), decorations_json(&value));
+        effective.insert(
+            "minecraft:pot_decorations".into(),
+            decorations_json(&value, registries),
+        );
     }
     if let Some(value) = stack.get_component::<Container>() {
-        effective.insert("minecraft:container".into(), container_json(&value));
+        effective.insert(
+            "minecraft:container".into(),
+            container_json(&value, registries),
+        );
     }
     if let Some(value) = stack.get_component::<Damage>()
         && value.amount != 0
@@ -441,19 +473,13 @@ fn stack_json(stack: &ItemStack) -> Value {
     {
         effective.insert(
             "minecraft:enchantments".into(),
-            Value::Object(
-                value
-                    .levels
-                    .iter()
-                    .map(|(key, level)| (key.to_str().to_owned(), json!(level)))
-                    .collect(),
-            ),
+            enchantments_json(&value, registries),
         );
     }
     json!({
         "id": stack.kind().to_str(),
         "count": stack.count(),
-        "components": component_patch_json(stack),
+        "components": component_patch_json(stack, registries),
         "effective": effective,
     })
 }
@@ -487,7 +513,7 @@ fn chunk_be_json(
 }
 
 /// Called by the anchored instrumentation in the ephemeral Flint bot module.
-pub fn f24_packet_line(packet: &ClientboundGamePacket) -> Option<String> {
+pub fn f24_packet_line(packet: &ClientboundGamePacket, client: &Client) -> Result<Option<String>> {
     let value = match packet {
         ClientboundGamePacket::OpenScreen(p) => json!({
             "packet":"open_screen", "container_id":p.container_id,
@@ -497,22 +523,38 @@ pub fn f24_packet_line(packet: &ClientboundGamePacket) -> Option<String> {
         ClientboundGamePacket::ContainerClose(p) => json!({
             "packet":"container_close", "container_id":p.container_id,
         }),
-        ClientboundGamePacket::ContainerSetContent(p) => json!({
-            "packet":"container_set_content", "container_id":p.container_id,
-            "state_id":p.state_id,
-            "items":p.items.iter().map(stack_json).collect::<Vec<_>>(),
-            "carried":stack_json(&p.carried_item),
-        }),
-        ClientboundGamePacket::ContainerSetSlot(p) => json!({
-            "packet":"container_set_slot", "container_id":p.container_id,
-            "state_id":p.state_id, "slot":p.slot, "item":stack_json(&p.item_stack),
-        }),
-        ClientboundGamePacket::SetCursorItem(p) => json!({
-            "packet":"set_cursor_item", "item":stack_json(&p.contents),
-        }),
-        ClientboundGamePacket::SetPlayerInventory(p) => json!({
-            "packet":"set_player_inventory", "slot":p.slot, "item":stack_json(&p.contents),
-        }),
+        ClientboundGamePacket::ContainerSetContent(p) => {
+            client.with_registry_holder(|registries| {
+                json!({
+                    "packet":"container_set_content", "container_id":p.container_id,
+                    "state_id":p.state_id,
+                    "items":p.items.iter().map(|stack| stack_json(stack, registries)).collect::<Vec<_>>(),
+                    "carried":stack_json(&p.carried_item, registries),
+                })
+            })?
+        }
+        ClientboundGamePacket::ContainerSetSlot(p) => {
+            client.with_registry_holder(|registries| {
+                json!({
+                    "packet":"container_set_slot", "container_id":p.container_id,
+                    "state_id":p.state_id, "slot":p.slot, "item":stack_json(&p.item_stack, registries),
+                })
+            })?
+        }
+        ClientboundGamePacket::SetCursorItem(p) => {
+            client.with_registry_holder(|registries| {
+                json!({
+                    "packet":"set_cursor_item", "item":stack_json(&p.contents, registries),
+                })
+            })?
+        }
+        ClientboundGamePacket::SetPlayerInventory(p) => {
+            client.with_registry_holder(|registries| {
+                json!({
+                    "packet":"set_player_inventory", "slot":p.slot, "item":stack_json(&p.contents, registries),
+                })
+            })?
+        }
         ClientboundGamePacket::SetHeldSlot(p) => json!({
             "packet":"set_held_slot", "slot":p.slot,
         }),
@@ -562,9 +604,9 @@ pub fn f24_packet_line(packet: &ClientboundGamePacket) -> Option<String> {
                 "global_event":p.global_event,
             })
         }
-        _ => return None,
+        _ => return Ok(None),
     };
-    Some(value.to_string())
+    Ok(Some(value.to_string()))
 }
 
 fn hotbar_slot(index: usize) -> PlayerSlot {
@@ -682,21 +724,28 @@ fn held_stack(bot: &TestBot, index: usize) -> Result<ItemStack> {
 }
 
 fn record_held(rec: &mut Recorder, bot: &TestBot, label: &str, index: usize) -> Result<Value> {
-    let value = stack_json(&held_stack(bot, index)?);
+    let stack = held_stack(bot, index)?;
+    let value = bot
+        .client()?
+        .with_registry_holder(|registries| stack_json(&stack, registries))?;
     rec.inventories.insert(label.to_owned(), value.clone());
     Ok(value)
 }
 
 fn record_hotbar(rec: &mut Recorder, bot: &TestBot, label: &str) -> Result<Value> {
-    let menu = bot.client()?.menu()?;
+    let client = bot.client()?;
+    let menu = client.menu()?;
     let player = menu
         .try_as_player()
         .context("a container is unexpectedly open")?;
-    let value = json!({
-        "hotbar":player.inventory[27..36].iter().map(stack_json).collect::<Vec<_>>(),
-        "main":player.inventory[0..27].iter().map(stack_json).collect::<Vec<_>>(),
-        "selected":bot.client()?.selected_hotbar_slot()?,
-    });
+    let selected = client.selected_hotbar_slot()?;
+    let value = client.with_registry_holder(|registries| {
+        json!({
+            "hotbar":player.inventory[27..36].iter().map(|stack| stack_json(stack, registries)).collect::<Vec<_>>(),
+            "main":player.inventory[0..27].iter().map(|stack| stack_json(stack, registries)).collect::<Vec<_>>(),
+            "selected":selected,
+        })
+    })?;
     rec.inventories.insert(label.to_owned(), value.clone());
     Ok(value)
 }
@@ -899,19 +948,23 @@ fn storage(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) -> Resu
 
 fn menu_snapshot(bot: &TestBot, handle: &ContainerHandleRef, label: &str) -> Result<Value> {
     let slots = handle.slots().context("menu slots unavailable")?;
-    let carried = stack_json(&bot.client()?.component::<Inventory>()?.carried);
-    Ok(json!({
-        "label":label,
-        "menu":handle.menu()?.map(|menu| format!("{menu:?}")),
-        "slots":slots.iter().map(stack_json).collect::<Vec<_>>(),
-        "carried":carried,
-    }))
+    let menu = handle.menu()?.map(|menu| format!("{menu:?}"));
+    let client = bot.client()?;
+    let carried_stack = client.component::<Inventory>()?.carried.clone();
+    let snapshot = client.with_registry_holder(|registries| {
+        json!({
+            "label":label,
+            "menu":menu,
+            "slots":slots.iter().map(|stack| stack_json(stack, registries)).collect::<Vec<_>>(),
+            "carried":stack_json(&carried_stack, registries),
+        })
+    })?;
+    Ok(snapshot)
 }
 
 fn click_menu(
     rt: &Runtime,
     bot: &TestBot,
-    handle: &ContainerHandle,
     phase: &str,
     click: impl FnOnce(),
     rec: &mut Recorder,
@@ -971,7 +1024,6 @@ fn crafting(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) -> Res
         click_menu(
             rt,
             bot,
-            &handle,
             &format!("pickup_{index}"),
             || handle.left_click(first_hotbar + index),
             rec,
@@ -979,7 +1031,6 @@ fn crafting(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) -> Res
         click_menu(
             rt,
             bot,
-            &handle,
             &format!("grid_{index}"),
             || handle.left_click(grid_slot),
             rec,
@@ -996,14 +1047,7 @@ fn crafting(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) -> Res
     require_decorations(result)?;
     rec.inventories
         .insert("recipe_result".into(), result.clone());
-    click_menu(
-        rt,
-        bot,
-        &handle,
-        "take_result",
-        || handle.shift_click(0),
-        rec,
-    )?;
+    click_menu(rt, bot, "take_result", || handle.shift_click(0_usize), rec)?;
     let after = menu_snapshot(bot, &handle, "after_take")?;
     if !after["slots"][0].is_null()
         || (1..=9).any(|slot| !after["slots"][slot].is_null())

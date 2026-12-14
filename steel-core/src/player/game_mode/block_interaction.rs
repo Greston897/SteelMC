@@ -520,7 +520,7 @@ mod tests {
             .get_clone_item_stack(
                 &vanilla_blocks::DECORATED_POT,
                 state,
-                Some(block_entity.clone()),
+                Some(Arc::clone(&block_entity)),
                 false,
             )
             .unwrap();
@@ -538,7 +538,7 @@ mod tests {
             .get_clone_item_stack(
                 &vanilla_blocks::DECORATED_POT,
                 state,
-                Some(block_entity.clone()),
+                Some(Arc::clone(&block_entity)),
                 true,
             )
             .unwrap();

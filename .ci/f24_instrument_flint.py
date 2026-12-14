@@ -90,7 +90,7 @@ def instrument_bot(path: Path) -> None:
         "                        Event::Packet(packet) => {\n"
         "                            use azalea::protocol::packets::game::ClientboundGamePacket;\n"
         "                            if let Some(tx) = &state.packet_tx\n"
-        "                                && let Some(line) = crate::f24_packet_line(packet.as_ref())\n"
+        "                                && let Some(line) = crate::f24_packet_line(packet.as_ref(), &bot)?\n"
         "                            {\n"
         "                                let _ = tx.send(line);\n"
         "                            }\n",
