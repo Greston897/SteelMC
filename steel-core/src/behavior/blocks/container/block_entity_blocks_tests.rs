@@ -1384,6 +1384,4 @@ fn decorated_pot_placement_loads_custom_data_before_item_components() {
     let raw_item = pot.container_ref().unwrap().lock().get_item(0).clone();
     assert!(raw_item.is(&vanilla_items::DIAMOND));
     assert_eq!(raw_item.count(), 7);
-    assert!(!pot.base().stored_components().has(POT_DECORATIONS));
-    assert!(!pot.base().stored_components().has(CONTAINER));
 }

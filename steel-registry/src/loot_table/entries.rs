@@ -335,12 +335,37 @@ impl LootPool {
 }
 
 impl LootEntry {
-    /// Create items from this entry and add them to the result.
+    /// Create items from this entry after the pool has accepted its conditions.
     pub(crate) fn create_items<R: rand::Rng>(
         &self,
         ctx: &mut LootContext<'_, R>,
         result: &mut Vec<ItemStack>,
     ) {
+        self.expand_raw(ctx, result);
+    }
+
+    /// Vanilla `LootPoolEntryContainer.expand`: test this entry's conditions,
+    /// then return the success value composed by nested entries.
+    fn expand<R: rand::Rng>(
+        &self,
+        ctx: &mut LootContext<'_, R>,
+        result: &mut Vec<ItemStack>,
+    ) -> bool {
+        if !self
+            .conditions()
+            .iter()
+            .all(|condition| condition.test(ctx))
+        {
+            return false;
+        }
+        self.expand_raw(ctx, result)
+    }
+
+    fn expand_raw<R: rand::Rng>(
+        &self,
+        ctx: &mut LootContext<'_, R>,
+        result: &mut Vec<ItemStack>,
+    ) -> bool {
         match self {
             LootEntry::Item {
                 name, functions, ..
@@ -359,6 +384,7 @@ impl LootEntry {
                         result.push(item);
                     }
                 }
+                true
             }
             LootEntry::LootTableRef {
                 name, functions, ..
@@ -376,6 +402,7 @@ impl LootEntry {
                     }
                     result.extend(items.into_iter().filter(|i| i.count > 0));
                 }
+                true
             }
             LootEntry::InlineLootTable {
                 pools, functions, ..
@@ -394,6 +421,7 @@ impl LootEntry {
                     }
                 }
                 result.extend(items.into_iter().filter(|i| i.count > 0));
+                true
             }
             LootEntry::Tag {
                 name,
@@ -432,48 +460,44 @@ impl LootEntry {
                         }
                     }
                 }
+                true
             }
             LootEntry::Alternatives { children, .. } => {
-                // Vanilla `ComposableEntryContainer.expand` succeeds when the
-                // child's conditions pass, even if its dynamic drop or item
-                // function emits no stack. In particular, a cracked pot with no
-                // side decorations must not fall through to the intact pot item.
+                // A leaf succeeds once its conditions pass, even when it emits
+                // no stack. Nested composites propagate their own composed
+                // success value instead of being mistaken for leaves.
                 for child in *children {
-                    if child.conditions().iter().all(|c| c.test(ctx)) {
-                        child.create_items(ctx, result);
-                        break;
+                    if child.expand(ctx, result) {
+                        return true;
                     }
                 }
+                false
             }
             LootEntry::Group { children, .. } => {
-                // Use all children that pass their conditions
-                for child in *children {
-                    let passes_conditions = child.conditions().iter().all(|c| c.test(ctx));
-                    if passes_conditions {
-                        child.create_items(ctx, result);
-                    }
+                // Vanilla's single-child optimization delegates directly to
+                // that child; zero or multiple children always succeed.
+                if let [child] = *children {
+                    return child.expand(ctx, result);
                 }
+                for child in *children {
+                    child.expand(ctx, result);
+                }
+                true
             }
             LootEntry::Sequence { children, .. } => {
-                // Use children in sequence until one fails its conditions
-                // Note: Unlike Alternatives, Sequence stops when conditions FAIL,
-                // not when items are produced. A child can produce nothing but still "succeed".
                 for child in *children {
-                    let passes_conditions = child.conditions().iter().all(|c| c.test(ctx));
-                    if !passes_conditions {
-                        break; // Condition failed, stop sequence
+                    if !child.expand(ctx, result) {
+                        return false;
                     }
-                    child.create_items(ctx, result);
                 }
+                true
             }
-            LootEntry::Empty { .. } => {
-                // Empty entry produces nothing
-            }
+            LootEntry::Empty { .. } => true,
             LootEntry::Dynamic { name, .. } => {
                 // Vanilla registers `contents` globally and `sherds` through
                 // `DecoratedPotBlock.getDrops` for that block's loot params.
                 let Some(block_entity) = ctx.block_entity.as_ref() else {
-                    return;
+                    return true;
                 };
                 if name.namespace.as_ref() == "minecraft" && name.path.as_ref() == "contents" {
                     if let Some(inventory) = block_entity.inventory {
@@ -485,6 +509,7 @@ impl LootEntry {
                 {
                     result.extend(sherds.iter().filter(|item| !item.is_empty()).cloned());
                 }
+                true
             }
             LootEntry::Slots {
                 slots, functions, ..
@@ -496,7 +521,7 @@ impl LootEntry {
                     .as_ref()
                     .and_then(|block_entity| block_entity.inventory)
                 else {
-                    return;
+                    return true;
                 };
                 // Vanilla `SlotRange` resolves to a slot interval; `Named` slots
                 // only exist for entity inventories, which Steel has no loot-context
@@ -505,7 +530,7 @@ impl LootEntry {
                     SlotRange::Single(slot) => (slot, slot),
                     SlotRange::Range { min, max } => (min, max),
                     SlotRange::Contents => (0, inventory.len() as i32 - 1),
-                    SlotRange::Named(_) => return,
+                    SlotRange::Named(_) => return true,
                 };
                 for slot in first..=last {
                     let Ok(index) = usize::try_from(slot) else {
@@ -527,6 +552,7 @@ impl LootEntry {
                         result.push(stack);
                     }
                 }
+                true
             }
         }
     }
@@ -567,6 +593,110 @@ impl LootRngSeed {
             Self::Legacy(seed) | Self::Sequence(seed) => seed,
         };
         rand::rngs::StdRng::seed_from_u64(seed)
+    }
+}
+
+#[cfg(test)]
+mod composite_tests {
+    use rand::SeedableRng as _;
+
+    use super::*;
+
+    const NO_CONDITIONS: &[LootCondition] = &[];
+    const NEVER: &[LootCondition] = &[LootCondition::AnyOf(&[])];
+
+    fn item(path: &'static str, conditions: &'static [LootCondition]) -> LootEntry {
+        LootEntry::Item {
+            name: Identifier::vanilla_static(path),
+            weight: 1,
+            quality: 0,
+            conditions,
+            functions: &[],
+        }
+    }
+
+    fn empty(conditions: &'static [LootCondition]) -> LootEntry {
+        LootEntry::Empty {
+            weight: 1,
+            conditions,
+        }
+    }
+
+    fn evaluate(entry: LootEntry) -> Vec<ItemStack> {
+        crate::init_vanilla_registry();
+        let entries = Box::leak(vec![entry].into_boxed_slice());
+        let pools = Box::leak(
+            vec![LootPool {
+                rolls: NumberProvider::Constant(1.0),
+                bonus_rolls: 0.0,
+                entries,
+                conditions: NO_CONDITIONS,
+                functions: &[],
+            }]
+            .into_boxed_slice(),
+        );
+        let table = LootTable {
+            key: Identifier::vanilla_static("test/composite"),
+            loot_type: LootType::Block,
+            pools,
+            functions: &[],
+            random_sequence: None,
+        };
+        let mut rng = rand::rngs::StdRng::seed_from_u64(7);
+        table.get_random_items(&mut LootContext::new(&mut rng))
+    }
+
+    #[test]
+    fn alternatives_leaf_succeeds_without_emitting_a_stack() {
+        let drops = evaluate(LootEntry::Alternatives {
+            children: Box::leak(
+                vec![
+                    LootEntry::Dynamic {
+                        name: Identifier::vanilla_static("sherds"),
+                        conditions: NO_CONDITIONS,
+                    },
+                    item("diamond", NO_CONDITIONS),
+                ]
+                .into_boxed_slice(),
+            ),
+            conditions: NO_CONDITIONS,
+        });
+        assert!(drops.is_empty());
+    }
+
+    #[test]
+    fn alternatives_propagates_single_group_and_sequence_failure() {
+        let failing_sequence = LootEntry::Sequence {
+            children: Box::leak(
+                vec![empty(NO_CONDITIONS), item("diamond", NEVER)].into_boxed_slice(),
+            ),
+            conditions: NO_CONDITIONS,
+        };
+        let single_group = LootEntry::Group {
+            children: Box::leak(vec![failing_sequence].into_boxed_slice()),
+            conditions: NO_CONDITIONS,
+        };
+        let drops = evaluate(LootEntry::Alternatives {
+            children: Box::leak(
+                vec![single_group, item("emerald", NO_CONDITIONS)].into_boxed_slice(),
+            ),
+            conditions: NO_CONDITIONS,
+        });
+        assert_eq!(drops.len(), 1);
+        assert!(drops[0].is(&crate::vanilla_items::EMERALD));
+    }
+
+    #[test]
+    fn alternatives_multi_child_group_succeeds_despite_failed_children() {
+        let group = LootEntry::Group {
+            children: Box::leak(vec![item("diamond", NEVER), empty(NEVER)].into_boxed_slice()),
+            conditions: NO_CONDITIONS,
+        };
+        let drops = evaluate(LootEntry::Alternatives {
+            children: Box::leak(vec![group, item("emerald", NO_CONDITIONS)].into_boxed_slice()),
+            conditions: NO_CONDITIONS,
+        });
+        assert!(drops.is_empty());
     }
 }
 
