@@ -16,6 +16,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use steel_utils::Identifier;
 
+const NATURAL_MOB_SPAWNS_ATTRIBUTE: &str = "minecraft:gameplay/natural_mob_spawns";
+const CREATURE_WORLD_GEN_SPAWN_PROBABILITY_ATTRIBUTE: &str =
+    "minecraft:gameplay/creature_world_gen_spawn_probability";
+/// Vanilla `EnvironmentAttributes.CREATURE_WORLD_GEN_SPAWN_PROBABILITY` default.
+const DEFAULT_CREATURE_WORLD_GEN_SPAWN_PROBABILITY: f32 = 0.1;
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(untagged)]
 enum VecOrSingle<T>
@@ -70,13 +76,6 @@ pub struct BiomeJson {
     temperature_modifier: TemperatureModifier,
 
     effects: BiomeEffects,
-
-    #[serde(default)]
-    creature_spawn_probability: f32,
-    #[serde(default)]
-    spawners: FxHashMap<String, Vec<SpawnerData>>,
-    #[serde(default)]
-    spawn_costs: FxHashMap<Identifier, SpawnCost>,
 
     carvers: VecOrSingle<Identifier>,
     features: Vec<Vec<Identifier>>,
@@ -151,15 +150,126 @@ impl From<BiomeEffectsJson> for BiomeEffects {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+/// 26.3 `EnvironmentAttributeMap.Entry` for `MobSpawnSettings`.
+///
+/// Vanilla accepts either an override (the value itself) or an `overlay`
+/// modifier. Both are applied to `MobSpawnSettings.EMPTY` for a built-in biome.
+#[derive(Deserialize, Debug)]
+#[serde(untagged)]
+enum NaturalMobSpawnsAttribute {
+    Modified {
+        modifier: MobSpawnSettingsModifier,
+        argument: MobSpawnSettings,
+    },
+    Override(MobSpawnSettings),
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "snake_case")]
+enum MobSpawnSettingsModifier {
+    Overlay,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+struct MobSpawnSettings {
+    spawns_by_category: FxHashMap<String, Vec<SpawnerData>>,
+    spawn_costs: FxHashMap<Identifier, SpawnCost>,
+}
+
+impl NaturalMobSpawnsAttribute {
+    fn into_settings(self) -> MobSpawnSettings {
+        match self {
+            Self::Modified {
+                modifier: MobSpawnSettingsModifier::Overlay,
+                argument,
+            }
+            | Self::Override(argument) => argument,
+        }
+    }
+}
+
+impl BiomeJson {
+    fn natural_mob_spawns(&self, biome_name: &str) -> MobSpawnSettings {
+        let value = self.attributes.get(NATURAL_MOB_SPAWNS_ATTRIBUTE).unwrap_or_else(|| {
+            panic!(
+                "{biome_name} is missing {NATURAL_MOB_SPAWNS_ATTRIBUTE}; expected the 26.3 biome schema"
+            )
+        });
+        serde_json::from_value::<NaturalMobSpawnsAttribute>(value.clone())
+            .unwrap_or_else(|error| {
+                panic!("Failed to parse {biome_name} {NATURAL_MOB_SPAWNS_ATTRIBUTE}: {error}")
+            })
+            .into_settings()
+    }
+
+    fn creature_world_gen_spawn_probability(&self, biome_name: &str) -> f32 {
+        let probability = self
+            .attributes
+            .get(CREATURE_WORLD_GEN_SPAWN_PROBABILITY_ATTRIBUTE)
+            .map(|value| {
+                serde_json::from_value::<f32>(value.clone()).unwrap_or_else(|error| {
+                    panic!(
+                        "Failed to parse {biome_name} {CREATURE_WORLD_GEN_SPAWN_PROBABILITY_ATTRIBUTE}: {error}"
+                    )
+                })
+            })
+            .unwrap_or(DEFAULT_CREATURE_WORLD_GEN_SPAWN_PROBABILITY);
+        assert!(
+            probability.is_finite() && (0.0..=1.0).contains(&probability),
+            "{biome_name} {CREATURE_WORLD_GEN_SPAWN_PROBABILITY_ATTRIBUTE} is outside [0, 1]: {probability}"
+        );
+        probability
+    }
+}
+
+#[derive(Deserialize, Debug)]
 pub struct SpawnerData {
     #[serde(rename = "type")]
     entity_type: Identifier,
     weight: i32,
-    #[serde(rename = "minCount")]
-    min_count: i32,
-    #[serde(rename = "maxCount")]
-    max_count: i32,
+    count: SpawnerCount,
+}
+
+/// The constant and uniform forms of vanilla's `SpawnerData.count` IntProvider.
+/// All 811 built-in 26.3 entries use one of these two forms.
+#[derive(Deserialize, Debug)]
+#[serde(untagged)]
+enum SpawnerCount {
+    Constant(i32),
+    Tagged(TaggedSpawnerCount),
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(tag = "type", deny_unknown_fields)]
+enum TaggedSpawnerCount {
+    #[serde(rename = "minecraft:constant")]
+    Constant { value: i32 },
+    #[serde(rename = "minecraft:uniform")]
+    Uniform {
+        min_inclusive: i32,
+        max_inclusive: i32,
+    },
+}
+
+impl SpawnerCount {
+    fn inclusive_range(&self) -> (i32, i32) {
+        let range = match self {
+            Self::Constant(value) => (*value, *value),
+            Self::Tagged(TaggedSpawnerCount::Constant { value }) => (*value, *value),
+            Self::Tagged(TaggedSpawnerCount::Uniform {
+                min_inclusive,
+                max_inclusive,
+            }) => (*min_inclusive, *max_inclusive),
+        };
+        assert!(
+            range.0 <= range.1,
+            "spawner count minimum {} exceeds maximum {}",
+            range.0,
+            range.1
+        );
+        range
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -374,8 +484,7 @@ where
 fn generate_spawner_data(data: &SpawnerData) -> TokenStream {
     let entity_type = generate_identifier(&data.entity_type);
     let weight = data.weight;
-    let min_count = data.min_count;
-    let max_count = data.max_count;
+    let (min_count, max_count) = data.count.inclusive_range();
 
     quote! {
         SpawnerData {
@@ -573,10 +682,13 @@ pub(crate) fn build() -> TokenStream {
             .collect();
         let network_attributes_json = serde_json::to_string(&network_attributes)
             .expect("syncable biome attributes must serialize");
-        let creature_spawn_probability = biome.creature_spawn_probability;
-        let spawners =
-            generate_hashmap_string(&biome.spawners, |v| generate_vec(v, generate_spawner_data));
-        let spawn_costs = generate_hashmap_resource(&biome.spawn_costs, generate_spawn_cost);
+        let creature_spawn_probability = biome.creature_world_gen_spawn_probability(biome_name);
+        let spawn_settings = biome.natural_mob_spawns(biome_name);
+        let spawners = generate_hashmap_string(&spawn_settings.spawns_by_category, |v| {
+            generate_vec(v, generate_spawner_data)
+        });
+        let spawn_costs =
+            generate_hashmap_resource(&spawn_settings.spawn_costs, generate_spawn_cost);
         let carvers = generate_vec(&biome.carvers.clone().into_vec(), generate_identifier);
         let features = generate_vec(&biome.features, |inner_vec| {
             generate_vec(inner_vec, generate_identifier)

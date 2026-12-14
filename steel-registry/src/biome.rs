@@ -177,10 +177,11 @@ impl Biome {
         NbtTag::Compound(compound)
     }
 
-    /// Full direct codec including all server-only fields (`temperature_modifier`
-    /// when `none`, full `effects`, `creature_spawn_probability`, `spawners`,
-    /// `spawn_costs`, `carvers`, `features`). Used for persistence and datapack
-    /// round-trips — never sent on the wire.
+    /// Full direct codec including server-only fields (`temperature_modifier`
+    /// when `none`, full `effects`, `carvers`, `features`) and the 26.3
+    /// `gameplay/natural_mob_spawns` / `gameplay/creature_world_gen_spawn_probability`
+    /// environment attributes. Used for persistence and datapack round-trips —
+    /// never sent on the wire.
     #[must_use]
     pub fn to_direct_nbt_tag(&self) -> NbtTag {
         use simdnbt::owned::{NbtCompound, NbtList};
@@ -194,10 +195,6 @@ impl Biome {
                 TemperatureModifier::None => "none",
                 TemperatureModifier::Frozen => "frozen",
             },
-        );
-        compound.insert(
-            "creature_spawn_probability",
-            self.creature_spawn_probability,
         );
 
         // Effects (full direct form)
@@ -273,38 +270,74 @@ impl Biome {
         }
         compound.insert("effects", NbtTag::Compound(effects));
 
-        // Spawners
-        let mut spawners_compound = NbtCompound::new();
+        // 26.3 moved natural spawns, their costs and initial-creature probability
+        // out of the top-level biome object into environment attributes.
+        let mut attributes = if !self.network_attributes_json.is_empty()
+            && self.network_attributes_json != "{}"
+            && let Ok(value) =
+                serde_json::from_str::<serde_json::Value>(self.network_attributes_json)
+            && let Ok(NbtTag::Compound(attributes)) = steel_utils::nbt::json_to_nbt(&value)
+        {
+            attributes
+        } else {
+            NbtCompound::new()
+        };
+
+        let mut spawns_by_category = NbtCompound::new();
         for (category, entries) in &self.spawners {
             let category_entries: Vec<NbtCompound> = entries
                 .iter()
                 .map(|sd| {
-                    let mut e = NbtCompound::new();
-                    let s = sd.entity_type.to_string();
-                    e.insert("type", s.as_str());
-                    e.insert("weight", sd.weight);
-                    e.insert("minCount", sd.min_count);
-                    e.insert("maxCount", sd.max_count);
-                    e
+                    let mut entry = NbtCompound::new();
+                    let entity_type = sd.entity_type.to_string();
+                    entry.insert("type", entity_type.as_str());
+                    entry.insert("weight", sd.weight);
+                    if sd.min_count == sd.max_count {
+                        entry.insert("count", sd.min_count);
+                    } else {
+                        let mut count = NbtCompound::new();
+                        count.insert("type", "minecraft:uniform");
+                        count.insert("min_inclusive", sd.min_count);
+                        count.insert("max_inclusive", sd.max_count);
+                        entry.insert("count", NbtTag::Compound(count));
+                    }
+                    entry
                 })
                 .collect();
-            spawners_compound.insert(
+            spawns_by_category.insert(
                 category.as_str(),
                 NbtTag::List(NbtList::Compound(category_entries)),
             );
         }
-        compound.insert("spawners", NbtTag::Compound(spawners_compound));
 
-        // Spawn costs
-        let mut spawn_costs_compound = NbtCompound::new();
+        let mut spawn_costs = NbtCompound::new();
         for (entity_type, cost) in &self.spawn_costs {
             let mut cost_compound = NbtCompound::new();
             cost_compound.insert("charge", cost.charge);
             cost_compound.insert("energy_budget", cost.energy_budget);
-            let s = entity_type.to_string();
-            spawn_costs_compound.insert(s.as_str(), NbtTag::Compound(cost_compound));
+            let entity_type = entity_type.to_string();
+            spawn_costs.insert(entity_type.as_str(), NbtTag::Compound(cost_compound));
         }
-        compound.insert("spawn_costs", NbtTag::Compound(spawn_costs_compound));
+
+        let mut spawn_settings = NbtCompound::new();
+        spawn_settings.insert("spawns_by_category", NbtTag::Compound(spawns_by_category));
+        spawn_settings.insert("spawn_costs", NbtTag::Compound(spawn_costs));
+        let mut natural_mob_spawns = NbtCompound::new();
+        natural_mob_spawns.insert("modifier", "overlay");
+        natural_mob_spawns.insert("argument", NbtTag::Compound(spawn_settings));
+        attributes.insert(
+            "minecraft:gameplay/natural_mob_spawns",
+            NbtTag::Compound(natural_mob_spawns),
+        );
+        // The vanilla attribute default is 0.1; the five biomes overriding it
+        // in 26.3 all have a lower explicit value.
+        if self.creature_spawn_probability.to_bits() != 0.1_f32.to_bits() {
+            attributes.insert(
+                "minecraft:gameplay/creature_world_gen_spawn_probability",
+                NbtTag::Float(self.creature_spawn_probability),
+            );
+        }
+        compound.insert("attributes", NbtTag::Compound(attributes));
 
         // Carvers (all treated as "air" step)
         let mut carvers_compound = NbtCompound::new();
