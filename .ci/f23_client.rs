@@ -197,7 +197,13 @@ fn stack_json(stack: &ItemStack) -> Value {
     if stack.is_empty() {
         Value::Null
     } else {
-        json!({"id": stack.kind().to_str(), "count": stack.count()})
+        let mut value = json!({"id": stack.kind().to_str(), "count": stack.count()});
+        if let Some(damage) = stack.get_component::<azalea::registry::item::components::Damage>()
+            && damage.amount != 0
+        {
+            value["damage"] = json!(damage.amount);
+        }
+        value
     }
 }
 
@@ -304,6 +310,25 @@ fn require_state(state: Option<&str>, expected_id: &str) -> Result<()> {
     Ok(())
 }
 
+fn poll_block_state(
+    rt: &Runtime,
+    bot: &TestBot,
+    rec: &mut Recorder,
+    label: &str,
+    pos: [i32; 3],
+    predicate: impl Fn(&str) -> bool,
+) -> Result<Option<String>> {
+    let client = bot.client()?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let state = rec.block(bot, label, pos)?;
+        if state.as_deref().is_some_and(|state| predicate(state)) || Instant::now() >= deadline {
+            return Ok(state);
+        }
+        rt.block_on(client.wait_updates(1));
+    }
+}
+
 fn poll_block_id(
     rt: &Runtime,
     bot: &TestBot,
@@ -312,17 +337,7 @@ fn poll_block_id(
     pos: [i32; 3],
     expected_id: &str,
 ) -> Result<Option<String>> {
-    let client = bot.client()?;
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        let state = rec.block(bot, label, pos)?;
-        if state.as_deref().is_some_and(|state| state_id(state) == expected_id)
-            || Instant::now() >= deadline
-        {
-            return Ok(state);
-        }
-        rt.block_on(client.wait_updates(1));
-    }
+    poll_block_state(rt, bot, rec, label, pos, |state| state_id(state) == expected_id)
 }
 
 fn setup_player(
@@ -369,7 +384,9 @@ fn aim(rt: &Runtime, bot: &TestBot, target: Vec3, expected: [i32; 3], rec: &mut 
 fn aim_top(rt: &Runtime, bot: &TestBot, support: [i32; 3], rec: &mut Recorder, label: &str) -> Result<()> {
     aim(
         rt, bot,
-        Vec3::new(support[0] as f64 + 0.5, support[1] as f64 + 1.0, support[2] as f64 + 0.5),
+        // Aim just inside the top face rather than exactly on its plane. At
+        // shallow angles f32 direction rounding can otherwise miss the block.
+        Vec3::new(support[0] as f64 + 0.5, support[1] as f64 + 0.95, support[2] as f64 + 0.5),
         support, rec, label,
     )
 }
@@ -775,8 +792,9 @@ fn transform(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) -> Re
     require_block_update(rec, "scrape", pos, &unwaxed)?;
     let after_scrape = poll_block_id(rt, bot, rec, "after_scrape", pos, &unwaxed)?;
     require_state(after_scrape.as_deref(), &unwaxed)?;
-    if record_held(rec, bot, "axe_after_scrape", 3)?["count"].as_i64() != Some(1) {
-        bail!("scraping consumed the axe stack");
+    let axe = record_held(rec, bot, "axe_after_scrape", 3)?;
+    if axe["count"].as_i64() != Some(1) || axe["damage"].as_i64() != Some(1) {
+        bail!("scraping must retain one axe with exactly one damage, observed {axe}");
     }
     if original.starts_with("waxed_") {
         use_block(rt, bot, pos, 2, rec, "rewax", true)?;
@@ -807,10 +825,15 @@ fn golem(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) -> Result
     if !record_held(rec, bot, "lantern_after_build", 0)?.is_null() {
         bail!("golem construction did not consume jack_o_lantern");
     }
+    let paired = |state: &str| {
+        state_id(state) == expected && matches!(property(state, "type"), Some("left" | "right"))
+    };
+    let converted = poll_block_state(rt, bot, rec, "converted_chest", pos, paired)?;
+    require_state(converted.as_deref(), &expected)?;
+    let adjacent_state = poll_block_state(rt, bot, rec, "adjacent_after", adjacent, paired)?;
+    require_state(adjacent_state.as_deref(), &expected)?;
     let above = [pos[0], pos[1] + 1, pos[2]];
     require_state(rec.block(bot, "pumpkin_after", above)?.as_deref(), "minecraft:air")?;
-    require_state(rec.block(bot, "converted_chest", pos)?.as_deref(), &expected)?;
-    rec.block(bot, "adjacent_after", adjacent)?;
     Ok(json!({"expected_chest": expected, "targets": [pos, adjacent], "golem_origin": pos}))
 }
 
@@ -829,7 +852,8 @@ fn oxidation_hold(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) 
     ready("F23_CLOSED")?;
     let command = read_stdin_command("finish ")?;
     let expected = command.trim_start_matches("finish ").trim();
-    require_state(rec.block(bot, "after_gate", pos)?.as_deref(), expected)?;
+    let after_gate = poll_block_id(rt, bot, rec, "after_gate", pos, expected)?;
+    require_state(after_gate.as_deref(), expected)?;
     Ok(json!({"initial": initial, "expected_after": expected, "targets": [pos]}))
 }
 
