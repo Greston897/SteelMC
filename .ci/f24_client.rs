@@ -564,7 +564,7 @@ pub fn f24_packet_line(packet: &ClientboundGamePacket, client: &Client) -> Resul
         }),
         ClientboundGamePacket::LevelChunkWithLight(p) => {
             if p.chunk_data.block_entities.is_empty() {
-                return None;
+                return Ok(None);
             }
             json!({
                 "packet":"level_chunk",
@@ -1062,9 +1062,9 @@ fn crafting(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) -> Res
     rt.block_on(bot.client()?.wait_updates(3));
     bot.sync_client_world()?;
     rec.capture(bot, "close_crafting")?;
-    let inventory = bot.client()?.component::<Inventory>()?;
-    if inventory.id != 0 {
-        bail!("crafting menu remained open: {}", inventory.id);
+    let inventory_id = bot.client()?.component::<Inventory>()?.id;
+    if inventory_id != 0 {
+        bail!("crafting menu remained open: {inventory_id}");
     }
     let hotbar = record_hotbar(rec, bot, "crafted_inventory")?;
     let pots = hotbar["hotbar"]
