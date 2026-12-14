@@ -318,7 +318,7 @@ class EngineServer:
                 ['git', '-C', str(REPO), 'rev-parse', 'HEAD'], text=True,
             ).strip(),
             'client_sha256': hashlib.sha256(client_binary.resolve().read_bytes()).hexdigest(),
-            'azalea_rev': '8041a14706fbdb2b8c481d2e8960d7411e850796',
+            'azalea_rev': 'b18059bd055ede990472e45ac86fc24cb37a346b',
         }
         if self.engine == 'vanilla':
             data['vanilla_jar_sha1'] = hashlib.sha1(self.vanilla_jar.resolve().read_bytes()).hexdigest()
@@ -337,7 +337,7 @@ class EngineServer:
             'engine': self.engine,
             'pins': pins,
             'status': status,
-            'protocol_client': 'Azalea 8041a14706fbdb2b8c481d2e8960d7411e850796 (26.3)',
+            'protocol_client': 'Azalea b18059bd055ede990472e45ac86fc24cb37a346b (26.3)',
             'human_live': 'NOT RUN',
             'cases': self.cases,
             'assertions': self.assertions,
@@ -386,10 +386,14 @@ class ClientRunner:
             raise
 
     def _validate(self, case, output, code, stdout_path, stderr_path):
-        if code != 0 or not output.exists():
-            stderr = stderr_path.read_text(errors='replace') if stderr_path.exists() else ''
-            stdout = stdout_path.read_text(errors='replace') if stdout_path.exists() else ''
-            raise AssertionError(f'{self.engine.engine} client case {case} failed (exit {code})\n'
+        stderr = stderr_path.read_text(errors='replace') if stderr_path.exists() else ''
+        stdout = stdout_path.read_text(errors='replace') if stdout_path.exists() else ''
+        # Azalea logs packet decoder failures without necessarily terminating
+        # the client. They invalidate protocol evidence even on exit code zero.
+        decoder_error = 'Error reading packet' in stderr or 'panicked at' in stderr
+        if code != 0 or decoder_error or not output.exists():
+            raise AssertionError(f'{self.engine.engine} client case {case} failed '
+                                 f'(exit {code}, decoder_error={decoder_error})\n'
                                  f'stdout:\n{stdout[-3000:]}\nstderr:\n{stderr[-5000:]}')
         data = json.loads(output.read_text())
         if data.get('error') or data.get('schema') != 1:
@@ -623,7 +627,7 @@ def run_engine(engine, client_binary):
             engine.record_check(place_case, 'block_entity_and_diamond_nbt',
                                 f'data block {xyz(pos)} {stack_nbt(0, "diamond", 64)}')
             engine.record_check(place_case, 'single_blockstate',
-                                f'block {xyz(pos)} minecraft:{variant}[facing=north,type=single,waterlogged=false]')
+                                f'block {xyz(pos)} minecraft:{variant}[facing=south,type=single,waterlogged=false]')
             engine.record_observation(place_case, 'block_nbt', f'data get block {xyz(pos)}')
 
             reconnect_case = f'single_reconnect_automation/{variant}'
@@ -685,8 +689,8 @@ def run_engine(engine, client_binary):
                 'first-variant': variant, 'second-variant': variant, 'expected-variant': variant,
                 'first-pos': pos_text(east), 'second-pos': pos_text(west),
             })
-            engine.record_check(case, 'west_left', f'block {xyz(west)} minecraft:{variant}[facing=north,type=left]')
-            engine.record_check(case, 'east_right', f'block {xyz(east)} minecraft:{variant}[facing=north,type=right]')
+            engine.record_check(case, 'west_right', f'block {xyz(west)} minecraft:{variant}[facing=south,type=right]')
+            engine.record_check(case, 'east_left', f'block {xyz(east)} minecraft:{variant}[facing=south,type=left]')
             engine.record_check(case, 'west_be_contains_shifted_stack',
                                 f'data block {xyz(west)} {stack_nbt(0, "diamond", 64)}')
             engine.record_check(case, 'east_be_empty', f'data block {xyz(east)} {{Items:[]}}')
@@ -708,9 +712,9 @@ def run_engine(engine, client_binary):
                 'first-variant': first, 'second-variant': second, 'expected-variant': expected,
                 'first-pos': pos_text(east), 'second-pos': pos_text(west), 'preinsert': 'true',
             })
-            for label, pos, chest_type in [('west', west, 'left'), ('east', east, 'right')]:
+            for label, pos, chest_type in [('west', west, 'right'), ('east', east, 'left')]:
                 engine.record_check(case, f'{label}_unified_{chest_type}',
-                                    f'block {xyz(pos)} minecraft:{expected}[facing=north,type={chest_type}]')
+                                    f'block {xyz(pos)} minecraft:{expected}[facing=south,type={chest_type}]')
             engine.record_check(case, 'existing_east_be_preserved',
                                 f'data block {xyz(east)} {stack_nbt(0, "diamond", 64)}')
             engine.record_check(case, 'new_west_be_empty', f'data block {xyz(west)} {{Items:[]}}')
@@ -752,7 +756,7 @@ def run_engine(engine, client_binary):
             engine.prepare_single(pos)
             client.run(case, 'transform', variant=variant, pos=pos_text(pos))
             engine.record_check(case, 'final_variant_and_contents',
-                                f'block {xyz(pos)} minecraft:{variant}[facing=north,type=single]')
+                                f'block {xyz(pos)} minecraft:{variant}[facing=south,type=single]')
             engine.record_check(case, 'wax_scrape_preserve_be_items',
                                 f'data block {xyz(pos)} {stack_nbt(0, "diamond", 64)}')
             engine.record_observation(case, 'transformed_nbt', f'data get block {xyz(pos)}')
@@ -814,8 +818,8 @@ def run_engine(engine, client_binary):
             engine.cmd('gamerule random_tick_speed 0')
             engine.prepare_single(held, pedestal=False)
             engine.prepare_single(control, pedestal=False)
-            engine.cmd(f'setblock {xyz(held)} minecraft:{initial}[facing=north,type=single,waterlogged=false]')
-            engine.cmd(f'setblock {xyz(control)} minecraft:{control_initial}[facing=north,type=single,waterlogged=false]')
+            engine.cmd(f'setblock {xyz(held)} minecraft:{initial}[facing=south,type=single,waterlogged=false]')
+            engine.cmd(f'setblock {xyz(control)} minecraft:{control_initial}[facing=south,type=single,waterlogged=false]')
             expected_after = NEXT_AGE.get(initial, initial)
 
             def gate(process, parts, held=held, control=control, initial=initial,
@@ -888,7 +892,7 @@ def main():
     pins = {
         'minecraft': '26.3',
         'flint_cli': '8b5a3f30692472c23674e18d5ae1041299b939d7',
-        'azalea': '8041a14706fbdb2b8c481d2e8960d7411e850796',
+        'azalea': 'b18059bd055ede990472e45ac86fc24cb37a346b',
         'flint_core': 'a6f4d12c02cd37877d5b77e81b51477b16ab54c3',
         'platform_y': PLATFORM_Y,
         'scope': 'paired protocol/server mechanics; human_live=NOT RUN',

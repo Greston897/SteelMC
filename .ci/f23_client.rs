@@ -395,7 +395,7 @@ fn place_transfer(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) 
     let placed = rec.block(bot, &block_pos_label(pos), pos)?;
     require_state(placed.as_deref(), &variant)?;
     let state = placed.as_deref().unwrap();
-    if property(state, "facing") != Some("north") || property(state, "type") != Some("single") || property(state, "waterlogged") != Some("false") {
+    if property(state, "facing") != Some("south") || property(state, "type") != Some("single") || property(state, "waterlogged") != Some("false") {
         bail!("unexpected placed chest state: {state}");
     }
 
@@ -494,10 +494,10 @@ fn pair(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) -> Result<
     let west_state = rec.block(bot, "west", west)?;
     for state in [east_state.as_deref(), west_state.as_deref()] {
         require_state(state, &expected)?;
-        if property(state.unwrap(), "facing") != Some("north") { bail!("pair facing changed: {state:?}"); }
+        if property(state.unwrap(), "facing") != Some("south") { bail!("pair facing changed: {state:?}"); }
     }
-    if property(east_state.as_deref().unwrap(), "type") != Some("right")
-        || property(west_state.as_deref().unwrap(), "type") != Some("left")
+    if property(east_state.as_deref().unwrap(), "type") != Some("left")
+        || property(west_state.as_deref().unwrap(), "type") != Some("right")
     {
         bail!("unexpected pair halves: east={east_state:?}, west={west_state:?}");
     }
