@@ -1277,7 +1277,9 @@ fn restart_pick(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) ->
     let expected_item = args.text("expect-item")?;
     let expected_count = args.count("expect-count")?;
     let expected_max_stack = args.optional_count("expect-max-stack")?;
-    Recorder::clear(bot);
+    // The packet channel starts before login. Preserve its backlog here: origin
+    // reset can finish after the target chunk was already queued, so clearing it
+    // would make reconnect evidence depend on chunk-delivery timing.
     setup_player(
         bot,
         &[],
