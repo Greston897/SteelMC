@@ -856,6 +856,18 @@ impl ItemStack {
         }
     }
 
+    /// Applies every value in a complete component map to this item's patch.
+    ///
+    /// Vanilla uses this after attaching custom-only block-entity NBT during
+    /// creative pick-block so stored and implicit entity fields both survive.
+    pub fn apply_components(&mut self, components: &DataComponentMap) {
+        let prototype = self.prototype();
+        for (key, data) in components.iter() {
+            self.patch.set_raw(key.clone(), data.clone());
+        }
+        self.patch.sanitize_against(prototype);
+    }
+
     /// Copies components from a source (block entity, attacker, etc.) to this item.
     ///
     /// Vanilla `CopyComponentsFunction` reads `BlockEntity.collectComponents()`

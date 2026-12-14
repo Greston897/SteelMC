@@ -87,6 +87,11 @@ use crate::world::{ClipHitResult, ScheduledTickAccess, SignalGetter, World};
 
 const HOPPER_FACING: &EnumProperty<Direction> = &BlockStateProperties::FACING_HOPPER;
 
+/// Vanilla decorated-pot shattering flag `260` (`4 | 256`): invisible block
+/// replacement without running block-entity removal side effects.
+const DECORATED_POT_SHATTER_FLAGS: UpdateFlags =
+    UpdateFlags::UPDATE_INVISIBLE.union(UpdateFlags::UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS);
+
 /// Vanilla `FireChargeItem.asProjectile` / `WindChargeItem.asProjectile`
 /// direction spread.
 ///
@@ -1864,8 +1869,7 @@ impl BlockBehavior for DecoratedPotBlock {
             .clone();
         if shatters_decorated_pot(&destroyed_with) {
             let cracked = state.set_value(&BlockStateProperties::CRACKED, true);
-            // Vanilla flag 260: invisible update and no BE removal side effects.
-            world.set_block(pos, cracked, UpdateFlags::UPDATE_NONE);
+            world.set_block(pos, cracked, DECORATED_POT_SHATTER_FLAGS);
             return cracked;
         }
         state
@@ -1883,7 +1887,7 @@ impl BlockBehavior for DecoratedPotBlock {
             world.set_block(
                 pos,
                 state.set_value(&BlockStateProperties::CRACKED, true),
-                UpdateFlags::UPDATE_NONE,
+                DECORATED_POT_SHATTER_FLAGS,
             );
             world.destroy_block_by_entity(pos, true, projectile.as_entity_event_source());
         }

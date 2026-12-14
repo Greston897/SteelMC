@@ -1,14 +1,20 @@
 //! Registered block dispatch and scheduled-tick integration, not helper-only tests.
 use super::*;
+use crate::behavior::PlacementOrientation;
 use crate::block_entity::BlockEntity as _;
 use crate::bootstrap::init_globals;
 use crate::chunk::chunk_holder::TickingReadiness::EntityTicking;
 use crate::chunk::chunk_ticket_manager::ChunkTicketLevel;
 use crate::inventory::container::{Container as _, SimpleContainer};
 use crate::test_support::{TestWorld, fresh_test_world, insert_ready_full_chunk, tick_test_world};
+use simdnbt::owned::NbtCompound;
+use steel_registry::ItemStackTemplate;
+use steel_registry::data_components::ItemContainerContents;
+use steel_registry::data_components::components::{BlockEntityData, CustomData};
+use steel_registry::data_components::vanilla_components::{BLOCK_ENTITY_DATA, CONTAINER};
 use steel_registry::vanilla_blocks;
 use steel_registry::vanilla_game_rules::TNT_EXPLODES;
-use steel_utils::ChunkPos;
+use steel_utils::{BlockLocalAabb, ChunkPos};
 
 const SOURCE: BlockPos = BlockPos::new(8, 64, 8);
 const TARGET: BlockPos = BlockPos::new(9, 64, 8);
@@ -1065,7 +1071,6 @@ fn decorated_pot_fixture(name: &str) -> (TestWorld, SharedBlockEntity) {
 }
 
 fn distinct_pot_decorations() -> steel_registry::data_components::components::PotDecorations {
-    use steel_registry::ItemStackTemplate;
     use steel_registry::data_components::components::PotDecorations;
 
     PotDecorations::new(
@@ -1084,7 +1089,8 @@ fn decorated_pot_block_loot_selects_intact_components_or_ordered_dynamic_sherds(
     let pot = block_entity
         .downcast_ref::<DecoratedPotBlockEntity>()
         .unwrap();
-    pot.set_decorations(distinct_pot_decorations());
+    let decorations = distinct_pot_decorations();
+    pot.set_decorations(decorations.clone());
     pot.set_the_item(ItemStack::with_count(&vanilla_items::DIAMOND, 3));
 
     let context = crate::behavior::block::BlockLootContext::new(&fixture.world, SOURCE)
@@ -1092,10 +1098,7 @@ fn decorated_pot_block_loot_selects_intact_components_or_ordered_dynamic_sherds(
     let intact = context.get_drops(fixture.world.get_block_state(SOURCE));
     assert_eq!(intact.len(), 1, "contents spill separately on BE removal");
     assert!(intact[0].is(&vanilla_items::DECORATED_POT));
-    assert_eq!(
-        intact[0].get(POT_DECORATIONS),
-        Some(distinct_pot_decorations())
-    );
+    assert_eq!(intact[0].get(POT_DECORATIONS), Some(&decorations));
 
     let cracked_state = fixture
         .world
@@ -1282,4 +1285,105 @@ fn decorated_pot_tool_gate_requires_break_tag_and_respects_silk_touch() {
     assert!(shatters_decorated_pot(&ItemStack::new(
         &vanilla_items::MACE
     )));
+}
+
+#[test]
+fn decorated_pot_shape_and_shatter_flags_match_vanilla() {
+    init_globals();
+    let expected = [BlockLocalAabb::new(
+        0.0625, 0.0, 0.0625, 0.9375, 1.0, 0.9375,
+    )];
+    let state = vanilla_blocks::DECORATED_POT.default_state();
+    assert_eq!(
+        state.get_static_collision_shape().boxes(),
+        expected.as_slice()
+    );
+    assert_eq!(
+        state.get_static_outline_shape().boxes(),
+        expected.as_slice()
+    );
+    assert_eq!(state.get_static_visual_shape().boxes(), expected.as_slice());
+
+    assert_eq!(DECORATED_POT_SHATTER_FLAGS.bits(), 260);
+    assert!(DECORATED_POT_SHATTER_FLAGS.contains(UpdateFlags::UPDATE_INVISIBLE));
+    assert!(
+        DECORATED_POT_SHATTER_FLAGS.contains(UpdateFlags::UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS)
+    );
+    assert!(!DECORATED_POT_SHATTER_FLAGS.contains(UpdateFlags::UPDATE_CLIENTS));
+}
+
+#[test]
+fn decorated_pot_placement_loads_custom_data_before_item_components() {
+    let (fixture, _) = decorated_pot_fixture("decorated_pot_component_placement");
+    let world = &fixture.world;
+    let support = TARGET.below();
+    assert!(world.set_block(
+        support,
+        vanilla_blocks::STONE.default_state(),
+        UpdateFlags::UPDATE_ALL,
+    ));
+
+    let mut payload = NbtCompound::new();
+    payload.insert("LootTable", "minecraft:chests/simple_dungeon");
+    payload.insert("LootTableSeed", 17_i64);
+    let custom_data = CustomData::try_from_compound(payload).unwrap();
+    let decorations = distinct_pot_decorations();
+    let contents = ItemContainerContents::new(vec![Some(ItemStackTemplate::with_count(
+        &vanilla_items::DIAMOND,
+        7,
+    ))])
+    .unwrap();
+    let mut placing_stack = ItemStack::new(&vanilla_items::DECORATED_POT);
+    placing_stack.set(
+        BLOCK_ENTITY_DATA,
+        BlockEntityData::new(&vanilla_block_entity_types::DECORATED_POT, custom_data),
+    );
+    placing_stack.set(POT_DECORATIONS, decorations.clone());
+    placing_stack.set(CONTAINER, contents);
+
+    let source = PlacementSource::direct(
+        None,
+        InteractionHand::MainHand,
+        &mut placing_stack,
+        PlacementOrientation::Directional {
+            direction: Direction::North,
+        },
+        false,
+    );
+    let context = BlockPlaceContext::new(
+        world,
+        source,
+        &BlockHitResult {
+            location: DVec3::new(
+                f64::from(TARGET.x()) + 0.5,
+                f64::from(TARGET.y()),
+                f64::from(TARGET.z()) + 0.5,
+            ),
+            direction: Direction::Up,
+            block_pos: support,
+            miss: false,
+            inside: false,
+            world_border_hit: false,
+        },
+    );
+    assert_eq!(
+        BlockItem::new(&vanilla_blocks::DECORATED_POT).place(context),
+        InteractionResult::Success
+    );
+    assert!(placing_stack.is_empty());
+
+    let block_entity = world.get_block_entity(TARGET).unwrap();
+    let pot = block_entity
+        .downcast_ref::<DecoratedPotBlockEntity>()
+        .unwrap();
+    assert_eq!(
+        pot.loot_table().as_deref(),
+        Some("minecraft:chests/simple_dungeon")
+    );
+    assert_eq!(pot.decorations(), decorations);
+    let raw_item = pot.container_ref().unwrap().lock().get_item(0).clone();
+    assert!(raw_item.is(&vanilla_items::DIAMOND));
+    assert_eq!(raw_item.count(), 7);
+    assert!(!pot.base().stored_components().has(POT_DECORATIONS));
+    assert!(!pot.base().stored_components().has(CONTAINER));
 }

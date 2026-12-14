@@ -207,16 +207,10 @@ impl Player {
         let behavior = block_behaviors.get_behavior(block);
 
         let block_entity = world.get_block_entity(packet.pos);
-        // Saved before the block entity is handed to the behavior, which may
-        // consume the shared handle.
-        let picked_data = block_entity
-            .as_ref()
-            .map(|block_entity| (block_entity.get_type(), block_entity.save_custom_only()));
-
         let include_data = self.has_infinite_materials() && packet.include_data;
 
         let Some(item_stack) =
-            behavior.get_clone_item_stack(block, state, block_entity, include_data)
+            behavior.get_clone_item_stack(block, state, block_entity.clone(), include_data)
         else {
             return;
         };
@@ -225,18 +219,20 @@ impl Player {
             return;
         }
 
-        // Vanilla `ServerGameMode.handlePickItemFromBlock`: with data included
-        // (`hasInfiniteMaterials` + the request flag) the block entity's saved
-        // NBT becomes the item's `block_entity_data` component.
+        // Vanilla `ServerGamePacketListenerImpl.addBlockDataToItem`: save only
+        // custom fields, strip fields represented by components, then apply all
+        // stored and implicit components over the clone stack.
         let mut item_stack = item_stack;
-        if include_data
-            && let Some((block_entity_type, nbt)) = picked_data
-            && let Some(data) = CustomData::try_from_compound(nbt)
-        {
-            item_stack.set(
-                vanilla_components::BLOCK_ENTITY_DATA,
-                BlockEntityData::new(block_entity_type, data),
-            );
+        if include_data && let Some(block_entity) = block_entity {
+            let mut nbt = block_entity.save_custom_only();
+            block_entity.remove_components_from_tag(&mut nbt);
+            if let Some(data) = CustomData::try_from_compound(nbt) {
+                item_stack.set(
+                    vanilla_components::BLOCK_ENTITY_DATA,
+                    BlockEntityData::new(block_entity.get_type(), data),
+                );
+            }
+            item_stack.apply_components(&block_entity.collect_components());
         }
 
         let mut inventory = self.inventory.lock();

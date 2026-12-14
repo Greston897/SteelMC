@@ -496,6 +496,12 @@ pub trait BlockEntity: ErasedType + Send + Sync {
     /// Called when saving the block entity to disk.
     fn save_additional(&self, nbt: &mut NbtCompound);
 
+    /// Removes fields represented by collected item components from custom data.
+    ///
+    /// Vanilla calls this between `saveCustomOnly` and `collectComponents` when
+    /// creative pick-block copies a block entity into an item.
+    fn remove_components_from_tag(&self, _nbt: &mut NbtCompound) {}
+
     /// Saves only entity-specific data, excluding vanilla type and position metadata.
     fn save_custom_only(&self) -> NbtCompound {
         let mut nbt = NbtCompound::new();

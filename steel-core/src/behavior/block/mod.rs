@@ -10,6 +10,7 @@ use std::sync::{Arc, Weak};
 
 use glam::DVec3;
 use rand::rngs::ThreadRng;
+use simdnbt::owned::NbtCompound;
 use smallvec::SmallVec;
 use steel_registry::DyeColor;
 use steel_registry::block_entity_type::BlockEntityTypeRef;
@@ -51,7 +52,7 @@ use crate::entity::{
     Entity, InsideBlockEffectCollector, damage::DamageSource, entity_loot_ref, loot_equipment,
 };
 use crate::fluid::is_water_fluid;
-use crate::inventory::lock::{ContainerLockGuard, ContainerRef};
+use crate::inventory::lock::ContainerLockGuard;
 use crate::physics::collide;
 use crate::player::Player;
 use crate::world::game_event::{GameEventContext, SharedGameEventListener};
@@ -85,7 +86,7 @@ pub(crate) struct BlockEntityLootSnapshot {
     inventory: Option<Vec<ItemStack>>,
     sherds: Option<[ItemStack; 4]>,
     components: DataComponentMap,
-    data: simdnbt::owned::NbtCompound,
+    data: NbtCompound,
 }
 
 impl BlockEntityLootSnapshot {

@@ -1,6 +1,7 @@
 //! Block item behavior implementation.
 
 use steel_macros::item_behavior;
+use steel_registry::data_components::vanilla_components::BLOCK_ENTITY_DATA;
 use steel_registry::vanilla_criteria_triggers::PLACED_BLOCK;
 use steel_registry::{
     blocks::{BlockRef, block_state_ext::BlockStateExt, shapes::OffsetVoxelShape},
@@ -134,6 +135,7 @@ impl BlockItem {
 
         let placed_state = context.world.get_block_state(place_pos);
         if placed_state.get_block() == new_state.get_block() {
+            Self::update_custom_block_entity_tag(&context, place_pos);
             Self::update_block_entity_components(&context, place_pos);
             let placed_behavior = BLOCK_BEHAVIORS.get_behavior(placed_state.get_block());
             placed_behavior.set_placed_by(placed_state, context.world, place_pos, context.source());
@@ -173,6 +175,30 @@ impl BlockItem {
     /// Places this block using an already constructed placement context.
     pub fn place(&self, context: BlockPlaceContext<'_>) -> InteractionResult {
         self.place_with(context, Self::place_block)
+    }
+
+    /// Restores custom-only block-entity NBT before applying item components,
+    /// matching Vanilla `BlockItem.updateCustomBlockEntityTag` placement order.
+    fn update_custom_block_entity_tag(context: &BlockPlaceContext<'_>, pos: BlockPos) {
+        let payload = context.source().with_item(|stack| {
+            stack
+                .get(BLOCK_ENTITY_DATA)
+                .map(|data| (data.block_entity_type().key.clone(), data.data().copy_tag()))
+        });
+        let Some((block_entity_type, payload)) = payload else {
+            return;
+        };
+        let Some(block_entity) = context.world.get_block_entity(pos) else {
+            return;
+        };
+        if block_entity.get_type().key != block_entity_type {
+            return;
+        }
+        if let Err(error) = block_entity.load_with_owned_components(&payload) {
+            log::warn!(
+                "failed to restore block-entity item data at {pos:?} for {block_entity_type}: {error}"
+            );
+        }
     }
 
     fn update_block_entity_components(context: &BlockPlaceContext<'_>, pos: BlockPos) {

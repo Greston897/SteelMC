@@ -351,6 +351,11 @@ impl BlockEntity for DecoratedPotBlockEntity {
         }
     }
 
+    fn remove_components_from_tag(&self, nbt: &mut NbtCompound) {
+        nbt.remove("sherds");
+        nbt.remove("item");
+    }
+
     fn get_update_tag(&self) -> Option<NbtCompound> {
         Some(self.save_custom_only())
     }
@@ -422,13 +427,14 @@ impl Container for DecoratedPotContainer {
 mod tests {
     use std::str::FromStr as _;
 
-    use steel_registry::data_components::vanilla_components::MAX_STACK_SIZE;
+    use steel_registry::data_components::components::{BlockEntityData, CustomData};
+    use steel_registry::data_components::vanilla_components::{BLOCK_ENTITY_DATA, MAX_STACK_SIZE};
     use steel_registry::{init_vanilla_registry, vanilla_blocks, vanilla_items};
     use steel_utils::Identifier;
 
     use super::*;
 
-    fn pot() -> DecoratedPotBlockEntity {
+    fn empty_pot() -> DecoratedPotBlockEntity {
         init_vanilla_registry();
         DecoratedPotBlockEntity::new(
             Weak::new(),
@@ -450,7 +456,7 @@ mod tests {
 
     #[test]
     fn decorated_pot_starts_with_empty_decorations_and_one_slot() {
-        let pot = pot();
+        let pot = empty_pot();
         assert_eq!(pot.decorations(), PotDecorations::EMPTY);
         assert!(pot.the_item().is_empty());
         assert_eq!(pot.container_ref().unwrap().lock().get_container_size(), 1);
@@ -459,7 +465,7 @@ mod tests {
 
     #[test]
     fn insertion_consumes_one_and_enforces_item_components_and_limit() {
-        let pot = pot();
+        let pot = empty_pot();
         let mut held = ItemStack::with_count(&vanilla_items::DIAMOND, 64);
         for expected in 1..=17 {
             let (_, count, max) = pot.insert_one(&mut held, false).unwrap();
@@ -480,7 +486,7 @@ mod tests {
 
     #[test]
     fn insertion_honours_custom_stack_limit_and_creative_inventory() {
-        let pot = pot();
+        let pot = empty_pot();
         let mut limited = ItemStack::with_count(&vanilla_items::DIAMOND, 16);
         limited.set(MAX_STACK_SIZE, 16_i32);
         for _ in 0..16 {
@@ -493,13 +499,13 @@ mod tests {
 
     #[test]
     fn item_and_all_sherds_roundtrip_through_vanilla_nbt() {
-        let pot = pot();
+        let pot = empty_pot();
         pot.set_decorations(four_decorations());
         let mut contents = ItemStack::with_count(&vanilla_items::DIAMOND, 17);
         contents.set(MAX_STACK_SIZE, 32_i32);
         pot.set_the_item(contents.clone());
 
-        let restored = pot();
+        let restored = empty_pot();
         restored
             .load_with_owned_components(&pot.save_custom_only())
             .unwrap();
@@ -510,7 +516,7 @@ mod tests {
 
     #[test]
     fn pending_loot_suppresses_saved_and_loaded_item_until_unpack() {
-        let pot = pot();
+        let pot = empty_pot();
         pot.set_the_item(ItemStack::new(&vanilla_items::DIAMOND));
         let key = Identifier::from_str("minecraft:chests/simple_dungeon").unwrap();
         pot.loot.lock().set_loot_table(Some(key.clone()), 1234);
@@ -523,7 +529,7 @@ mod tests {
 
         let mut with_both = saved.clone();
         with_both.insert("item", ItemStack::new(&vanilla_items::EMERALD).to_nbt_tag());
-        let restored = pot();
+        let restored = empty_pot();
         restored.load_with_owned_components(&with_both).unwrap();
         assert!(restored.container.lock().items[0].is_empty());
         assert_eq!(restored.loot.lock().loot_table(), Some(&key));
@@ -532,7 +538,7 @@ mod tests {
 
     #[test]
     fn implicit_components_roundtrip_without_becoming_stored_components() {
-        let pot = pot();
+        let pot = empty_pot();
         let mut stack = ItemStack::new(&vanilla_items::DECORATED_POT);
         stack.set(POT_DECORATIONS, four_decorations());
         let contents = ItemContainerContents::new(vec![Some(ItemStackTemplate::with_count(
@@ -554,8 +560,38 @@ mod tests {
     }
 
     #[test]
+    fn creative_clone_strips_component_fields_and_collects_contents() {
+        let pot = empty_pot();
+        pot.set_decorations(four_decorations());
+        pot.set_the_item(ItemStack::with_count(&vanilla_items::DIAMOND, 5));
+
+        let mut payload = pot.save_custom_only();
+        assert!(payload.contains("sherds"));
+        assert!(payload.contains("item"));
+        pot.remove_components_from_tag(&mut payload);
+        assert!(payload.is_empty());
+
+        let custom_data = CustomData::try_from_compound(payload).unwrap();
+        let mut clone = ItemStack::new(&vanilla_items::DECORATED_POT);
+        clone.set(
+            BLOCK_ENTITY_DATA,
+            BlockEntityData::new(&vanilla_block_entity_types::DECORATED_POT, custom_data),
+        );
+        clone.apply_components(&pot.collect_components());
+
+        let data = clone.get(BLOCK_ENTITY_DATA).unwrap();
+        assert!(!data.data().as_compound().contains("sherds"));
+        assert!(!data.data().as_compound().contains("item"));
+        assert_eq!(clone.get(POT_DECORATIONS), Some(&four_decorations()));
+        let contents = clone.get(CONTAINER).unwrap();
+        let stored = contents.items()[0].as_ref().unwrap().create();
+        assert!(stored.is(&vanilla_items::DIAMOND));
+        assert_eq!(stored.count(), 5);
+    }
+
+    #[test]
     fn dynamic_sherds_use_left_back_front_right_order() {
-        let pot = pot();
+        let pot = empty_pot();
         pot.set_decorations(four_decorations());
         let drops = pot.dynamic_sherds();
         assert!(drops[0].is(&vanilla_items::ANGLER_POTTERY_SHERD));
@@ -566,7 +602,7 @@ mod tests {
 
     #[test]
     fn removal_takes_contents_but_never_drops_decorations_directly() {
-        let pot = pot();
+        let pot = empty_pot();
         pot.set_decorations(four_decorations());
         pot.set_the_item(ItemStack::with_count(&vanilla_items::DIAMOND, 3));
         pot.pre_remove_side_effects(BlockPos::new(0, 0, 0), pot.get_block_state());
