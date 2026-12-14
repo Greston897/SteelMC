@@ -817,10 +817,12 @@ fn transform(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) -> Re
 fn golem(args: &Args, bot: &TestBot, rt: &Runtime, rec: &mut Recorder) -> Result<Value> {
     let pos = args.pos("pos")?;
     let adjacent = args.pos("adjacent")?;
+    let expected_copper = format!("minecraft:{}", args.text("expected-copper")?);
+    let expected_adjacent = format!("minecraft:{}", args.text("expected-adjacent")?);
     let expected = format!("minecraft:{}", args.text("expected-chest")?);
     setup_player(bot, &[(0, "jack_o_lantern", 1)], [pos[0] as f64 + 0.5, f64::from(pos[1]), pos[2] as f64 + 2.8])?;
-    rec.block(bot, "copper_before", pos)?;
-    rec.block(bot, "adjacent_before", adjacent)?;
+    require_state(rec.block(bot, "copper_before", pos)?.as_deref(), &expected_copper)?;
+    require_state(rec.block(bot, "adjacent_before", adjacent)?.as_deref(), &expected_adjacent)?;
     place_on(rt, bot, pos, 0, rec, "build_golem")?;
     if !record_held(rec, bot, "lantern_after_build", 0)?.is_null() {
         bail!("golem construction did not consume jack_o_lantern");

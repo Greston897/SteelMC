@@ -117,6 +117,18 @@ class F23ComparatorTests(unittest.TestCase):
         right['packets']['wax'] = [{**update, 'block': update['block'].replace('south', 'north')}]
         self.assertNotEqual(f23.canonical_case(left), f23.canonical_case(right))
 
+    def test_unknown_vanilla_block_id_is_blocking(self):
+        engine = object.__new__(f23.EngineServer)
+        engine.engine = 'vanilla'
+
+        class Rcon:
+            def command(self, _command):
+                return "Unknown block 'minecraft:exposed_copper_block'"
+
+        engine.rcon = Rcon()
+        with self.assertRaisesRegex(AssertionError, 'Unknown block'):
+            engine.cmd('setblock 0 0 0 minecraft:exposed_copper_block')
+
     def test_protocol_client_cannot_be_relabeled_as_human_live(self):
         data = sample_case()
         data['human_live'] = 'PASS'

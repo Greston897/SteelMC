@@ -203,9 +203,9 @@ class EngineServer:
         reply = self.rcon.command(command)
         if not allow_error:
             lowered = reply.lower()
-            markers = ('unknown or incomplete', 'unknown command', 'incorrect argument',
-                       'an unexpected error', 'permission', 'invalid player data',
-                       'cannot parse', 'parse error')
+            markers = ('unknown or incomplete', 'unknown command', 'unknown block',
+                       'incorrect argument', 'an unexpected error', 'permission',
+                       'invalid player data', 'cannot parse', 'parse error')
             if any(marker in lowered for marker in markers):
                 raise AssertionError(f'{self.engine} command failed: {command}\n{reply}')
         return reply
@@ -816,10 +816,10 @@ def run_engine(engine, client_binary):
 
         golem_cases = [
             ('normal', 'copper_block', 'copper_chest', 'copper_chest'),
-            ('exposed', 'exposed_copper_block', 'exposed_copper_chest', 'exposed_copper_chest'),
-            ('weathered', 'weathered_copper_block', 'weathered_copper_chest', 'weathered_copper_chest'),
-            ('oxidized', 'oxidized_copper_block', 'oxidized_copper_chest', 'oxidized_copper_chest'),
-            ('weathered_unifies_waxed_oxidized_neighbor', 'weathered_copper_block',
+            ('exposed', 'exposed_copper', 'exposed_copper_chest', 'exposed_copper_chest'),
+            ('weathered', 'weathered_copper', 'weathered_copper_chest', 'weathered_copper_chest'),
+            ('oxidized', 'oxidized_copper', 'oxidized_copper_chest', 'oxidized_copper_chest'),
+            ('weathered_unifies_waxed_oxidized_neighbor', 'weathered_copper',
              'waxed_oxidized_copper_chest', 'weathered_copper_chest'),
         ]
         for index, (name, copper_block, adjacent_chest, expected) in enumerate(golem_cases):
@@ -830,8 +830,12 @@ def run_engine(engine, client_binary):
             engine.prepare_single(adjacent, pedestal=False)
             engine.cmd(f'setblock {xyz(pos)} minecraft:{copper_block}')
             engine.cmd(f'setblock {xyz(adjacent)} minecraft:{adjacent_chest}[facing=south,type=single,waterlogged=false]')
+            engine.record_check(case, 'copper_golem_base_fixture',
+                                f'block {xyz(pos)} minecraft:{copper_block}')
             evidence = client.run(case, 'golem', pos=pos_text(pos), adjacent=pos_text(adjacent),
-                                  **{'expected-chest': expected})
+                                  **{'expected-copper': copper_block,
+                                     'expected-adjacent': adjacent_chest,
+                                     'expected-chest': expected})
             count = engine.entity_count('copper_golem', pos)
             if count != 1:
                 raise AssertionError(f'{engine.engine} {case}: expected one copper golem, got {count}')
