@@ -1,0 +1,57 @@
+name: PRE-03 Release Build
+
+on:
+  push:
+    branches-ignore:
+      - arena/8f77759f-steelmc
+    paths-ignore:
+      - '**/*.md'
+      - 'CLIENT-TEST-CHECKLIST-26.3-RU.txt'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: preflight-release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: preflight-release-standalone
+          cache-on-failure: true
+      - name: Build the exact PRE-03 standalone release binary
+        run: |
+          set -o pipefail
+          cargo build --release --locked -p steel --features stand-alone \
+            2>&1 | tee /tmp/pre03-build.log
+          test -x target/release/steel
+          sha256sum target/release/steel | tee /tmp/pre03-steel.sha256
+      - name: Publish build log and binary SHA-256
+        if: always()
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 .ci/report.py 'PRE-03 standalone release build' \
+            /tmp/pre03-build.log /tmp/pre03-steel.sha256
+      - name: Upload the tested standalone binary and its digest
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pre03-release-steel
+          path: |
+            target/release/steel
+            /tmp/pre03-steel.sha256
+          if-no-files-found: warn
+          retention-days: 7

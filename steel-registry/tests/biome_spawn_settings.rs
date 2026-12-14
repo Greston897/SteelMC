@@ -25,8 +25,7 @@ fn object<'a>(value: &'a Value, context: &str) -> &'a Map<String, Value> {
 fn array<'a>(value: &'a Value, context: &str) -> &'a [Value] {
     value
         .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_else(|| panic!("{context} must be a JSON array"))
+        .map_or_else(|| panic!("{context} must be a JSON array"), Vec::as_slice)
 }
 
 fn expected_count(count: &Value, context: &str) -> (i32, i32) {

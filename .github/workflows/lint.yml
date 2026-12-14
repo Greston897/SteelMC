@@ -35,7 +35,7 @@ jobs:
         if: always()
         run: |
           set -o pipefail
-          cargo clippy -r --workspace --all-targets --all-features 2>&1 | tee /tmp/clippy.log
+          cargo clippy --locked -r --workspace --all-targets --all-features 2>&1 | tee /tmp/clippy.log
 
       - name: Format
         if: always()

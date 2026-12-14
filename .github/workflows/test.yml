@@ -30,7 +30,7 @@ jobs:
         run: |
           set -o pipefail
           timeout --signal=TERM --kill-after=10s 20m \
-            cargo test --workspace --no-fail-fast --verbose 2>&1 | tee /tmp/test.log
+            cargo test --locked --workspace --no-fail-fast --verbose 2>&1 | tee /tmp/test.log
       - name: Index every observed test by crate and subsystem
         if: always()
         run: python3 .ci/summarize_rust_tests.py /tmp/test.log /tmp/automated-mechanics-tests.json
