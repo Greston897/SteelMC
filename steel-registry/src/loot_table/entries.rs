@@ -633,8 +633,8 @@ impl LootEntry {
                 // only exist for entity inventories, which Steel has no loot-context
                 // access to yet.
                 let (first, last) = match *slots {
-                    SlotRange::Single(slot) => (slot, slot),
-                    SlotRange::Range { min, max } => (min, max),
+                    SlotRange::Single(slot) => (*slot, *slot),
+                    SlotRange::Range { min, max } => (*min, *max),
                     SlotRange::Contents => (0, inventory.len() as i32 - 1),
                     SlotRange::Named(_) => return true,
                 };

@@ -121,6 +121,7 @@ pub(crate) fn build() -> TokenStream {
 
     // Imports
     stream.extend(quote! {
+        use steel_utils::Identifier;
         use crate::loot_table::{
             BlockPredicate, BonusFormula, ConditionalLootFunction, CopySource, DamageSourcePredicate,
             DamageTagPredicate, DyeColor, EnchantedChance, EnchantmentOptions, EntityEquipment,

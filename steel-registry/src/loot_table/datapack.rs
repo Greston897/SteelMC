@@ -350,14 +350,14 @@ impl DecodeContext<'_> {
                 )?,
                 chances: Cow::Owned(json.chances.clone().unwrap_or_default()),
             }),
-            "inverted" => Ok(LootCondition::Inverted(Cow::Owned(
+            "inverted" => Ok(LootCondition::Inverted(ConditionNode::Owned(Box::new(
                 self.condition(
                     json.term
                         .as_ref()
                         .ok_or_else(|| "inverted condition is missing term".to_owned())?,
                     visiting,
                 )?,
-            ))),
+            )))),
             "any_of" | "all_of" => {
                 let terms = Cow::Owned(
                     json.terms

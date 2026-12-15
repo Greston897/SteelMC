@@ -7,7 +7,6 @@ use std::str::FromStr;
 
 use serde::{Deserialize as _, de::DeserializeOwned};
 use serde_json::{Map, Value};
-use simdnbt::ToNbtTag as _;
 use steel_utils::{Identifier, nbt::json_to_nbt};
 use text_components::TextComponent;
 

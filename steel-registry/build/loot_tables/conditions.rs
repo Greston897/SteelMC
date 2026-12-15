@@ -89,9 +89,9 @@ pub(super) fn generate_condition_object(condition: &LootConditionJson) -> TokenS
         "minecraft:inverted" => {
             if let Some(term) = &condition.term {
                 let inner = generate_condition(term);
-                quote! { LootCondition::Inverted(std::borrow::Cow::Borrowed(&{ #inner })) }
+                quote! { LootCondition::Inverted(crate::loot_table::ConditionNode::Static(&{ #inner })) }
             } else {
-                quote! { LootCondition::Inverted(&LootCondition::RandomChance(1.0)) }
+                quote! { LootCondition::Inverted(crate::loot_table::ConditionNode::Static(&LootCondition::RandomChance(1.0))) }
             }
         }
         "minecraft:any_of" => {

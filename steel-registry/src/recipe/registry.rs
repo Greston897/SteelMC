@@ -19,7 +19,7 @@ use super::{
 pub struct UntypedRecipeRef(RecipeHandle);
 
 #[derive(Clone)]
-enum RecipeHandle {
+pub(crate) enum RecipeHandle {
     Static(&'static dyn ErasedRecipe),
     Shared(Arc<dyn ErasedRecipe>),
 }
@@ -408,7 +408,7 @@ impl RecipeRegistry {
             .map_or(&[][..], Vec::as_slice);
         indices.iter().filter_map(move |index| {
             let recipe = self.recipes.get(*index)?.typed(recipe_type)?;
-            (!input.is_empty() && recipe.data.matches(input)).then_some(recipe)
+            (!input.is_empty() && recipe.data().matches(input)).then_some(recipe)
         })
     }
 

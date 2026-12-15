@@ -44,7 +44,7 @@ pub enum LootCondition {
         chances: Cow<'static, [f32]>,
     },
     /// Inverted condition - passes if the inner condition fails.
-    Inverted(Cow<'static, LootCondition>),
+    Inverted(ConditionNode),
     /// Any of the conditions pass (OR logic).
     AnyOf(Cow<'static, [LootCondition]>),
     /// All of the conditions pass (AND logic).
