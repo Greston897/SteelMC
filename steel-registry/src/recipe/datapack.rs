@@ -11,8 +11,7 @@ use steel_utils::Identifier;
 
 use crate::{
     ItemStackTemplate, REGISTRY, RegistryExt as _,
-    data_components::vanilla_components::FireworkExplosionShape,
-    items::ItemRef,
+    data_components::vanilla_components::FireworkExplosionShape, items::ItemRef,
 };
 
 use super::{
@@ -53,7 +52,10 @@ pub fn load_data_pack_recipe(
     // earlier pack's valid recipe within this candidate generation.
     enum Decoded {
         Crafting(super::CraftingRecipe),
-        Cooking(&'static super::RecipeType<CookingRecipe, super::SingleItemRecipeInput>, CookingRecipe),
+        Cooking(
+            &'static super::RecipeType<CookingRecipe, super::SingleItemRecipeInput>,
+            CookingRecipe,
+        ),
         Stonecutting(StonecuttingRecipe),
         Smithing(SmithingRecipe),
         Brewing(BrewingRecipe),
@@ -123,10 +125,7 @@ pub fn load_data_pack_recipe(
             let input = ingredients(field(object, "input")?)?;
             let material = ingredients(field(object, "material")?)?;
             let (minimum, maximum) = match object.get("material_count") {
-                Some(bounds) => (
-                    usize_field(bounds, "min")?,
-                    usize_field(bounds, "max")?,
-                ),
+                Some(bounds) => (usize_field(bounds, "min")?, usize_field(bounds, "max")?),
                 None => (1, 1),
             };
             if minimum > maximum || maximum > 8 {
@@ -144,7 +143,11 @@ pub fn load_data_pack_recipe(
                 min_material_count: minimum,
                 max_material_count: maximum,
                 result: decode_optional_result(field(object, "result")?)?,
-                add_material_count_to_result: optional_bool(object, "add_material_count_to_result", false)?,
+                add_material_count_to_result: optional_bool(
+                    object,
+                    "add_material_count_to_result",
+                    false,
+                )?,
             }))
         }
         "crafting_dye" => {
@@ -162,16 +165,16 @@ pub fn load_data_pack_recipe(
                 result: decode_result(field(object, "result")?)?,
             }))
         }
-        "crafting_decorated_pot" => Decoded::Crafting(CraftingRecipe::DecoratedPot(
-            DecoratedPotRecipe {
+        "crafting_decorated_pot" => {
+            Decoded::Crafting(CraftingRecipe::DecoratedPot(DecoratedPotRecipe {
                 properties: RecipeProperties::special(),
                 back: ingredients(field(object, "back")?)?,
                 left: ingredients(field(object, "left")?)?,
                 right: ingredients(field(object, "right")?)?,
                 front: ingredients(field(object, "front")?)?,
                 result: decode_result(field(object, "result")?)?,
-            },
-        )),
+            }))
+        }
         "crafting_imbue" => {
             let source = ingredients(field(object, "source")?)?;
             let material = ingredients(field(object, "material")?)?;
@@ -295,14 +298,17 @@ pub fn load_data_pack_recipe(
                 Some(value) => value
                     .as_f64()
                     .filter(|number| number.is_finite() && *number >= 0.0)
-                    .ok_or_else(|| "cooking experience must be a finite non-negative number".to_owned())?
-                    as f32,
+                    .ok_or_else(|| {
+                        "cooking experience must be a finite non-negative number".to_owned()
+                    })? as f32,
                 None => 0.0,
             };
             let cooking_time = match object.get("cookingtime") {
-                Some(value) => i32::try_from(value.as_i64().ok_or_else(|| {
-                    "cookingtime must be an integer".to_owned()
-                })?)
+                Some(value) => i32::try_from(
+                    value
+                        .as_i64()
+                        .ok_or_else(|| "cookingtime must be an integer".to_owned())?,
+                )
                 .map_err(|_| "cookingtime is outside i32".to_owned())?,
                 None => default_time,
             };
@@ -424,8 +430,8 @@ fn decode_ingredient(
         Value::String(raw) => {
             if let Some(tag) = raw.strip_prefix('#') {
                 let tag = identifier(tag)?;
-                let items = resolve_tag(&tag)
-                    .ok_or_else(|| format!("unknown required item tag #{tag}"))?;
+                let items =
+                    resolve_tag(&tag).ok_or_else(|| format!("unknown required item tag #{tag}"))?;
                 Ok(Ingredient::ResolvedTag {
                     tag,
                     items: Arc::from(items),
@@ -503,7 +509,9 @@ fn decode_potions_predicate(value: &Value) -> Result<PotionsPredicate, String> {
         .as_object()
         .ok_or_else(|| "potion_contents predicate must be an object".to_owned())?;
     if object.len() != 1 || !object.contains_key("potions") {
-        return Err("only PotionsPredicate.potions is supported by the typed brewing model".to_owned());
+        return Err(
+            "only PotionsPredicate.potions is supported by the typed brewing model".to_owned(),
+        );
     }
     let potion = |raw: &str| {
         let key = identifier(raw)?;
@@ -615,7 +623,8 @@ fn int_field(value: &Value, name: &str) -> Result<i32, String> {
 }
 
 fn usize_field(value: &Value, name: &str) -> Result<usize, String> {
-    usize::try_from(int_field(value, name)?).map_err(|_| format!("recipe field {name} must be >= 0"))
+    usize::try_from(int_field(value, name)?)
+        .map_err(|_| format!("recipe field {name} must be >= 0"))
 }
 
 fn array_field<'a>(object: &'a Map<String, Value>, name: &str) -> Result<&'a [Value], String> {
@@ -647,11 +656,7 @@ fn optional_str<'a>(
     }
 }
 
-fn optional_bool(
-    object: &Map<String, Value>,
-    name: &str,
-    default: bool,
-) -> Result<bool, String> {
+fn optional_bool(object: &Map<String, Value>, name: &str, default: bool) -> Result<bool, String> {
     match object.get(name) {
         Some(value) => value
             .as_bool()
@@ -665,9 +670,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::{TaggedRegistryExt as _, init_vanilla_registry, vanilla_items};
     use crate::item_stack::ItemStack;
     use crate::recipe::CraftingInput;
+    use crate::recipe::registry::RecipeHandle;
+    use crate::{TaggedRegistryExt as _, init_vanilla_registry, vanilla_items};
 
     #[test]
     fn owned_shaped_recipe_matches_and_drops_with_its_generation() {

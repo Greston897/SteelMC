@@ -5,7 +5,7 @@
 
 use std::str::FromStr;
 
-use serde::{Deserialize as _, de::DeserializeOwned};
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use steel_utils::{Identifier, nbt::json_to_nbt};
 use text_components::{Modifier as _, TextComponent};

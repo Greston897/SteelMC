@@ -809,6 +809,7 @@ mod composite_tests {
 
 #[cfg(test)]
 mod seed_tests {
+    use std::borrow::Cow;
     use steel_utils::Identifier;
 
     use super::{LootRngSeed, LootTable, LootType, sequence_seed};

@@ -338,7 +338,7 @@ impl LootCondition {
                     return false;
                 }
                 for (name, value) in required.state.iter() {
-                    if state.get_property_str(name) != Some(*value) {
+                    if state.get_property_str(name) != Some(value.as_ref()) {
                         return false;
                     }
                 }

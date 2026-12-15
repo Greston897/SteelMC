@@ -516,7 +516,7 @@ impl LootFunction {
                 explosions,
                 flight_duration,
             } => {
-                item.set_fireworks(*explosions, *flight_duration);
+                item.set_fireworks(explosions.as_deref(), *flight_duration);
             }
             LootFunction::SetFireworkExplosion { explosion } => {
                 item.set_firework_explosion(explosion);

@@ -11,7 +11,7 @@ use steel_utils::Identifier;
 
 use super::{datapack_json::*, *};
 use crate::{
-    REGISTRY, RegistryExt as _, TaggedRegistryExt as _,
+    REGISTRY,
     datapack::{decode_component_patch, decode_serde, decode_text_component, identifier},
     items::ItemRef,
 };
@@ -1023,7 +1023,7 @@ fn location_predicate(json: &LocationPredicateJson) -> Result<LocationPredicate,
                     })
                     .collect::<Vec<_>>();
                 state.sort_by(|left, right| left.0.cmp(&right.0));
-                Ok(BlockPredicate {
+                Ok::<BlockPredicate, String>(BlockPredicate {
                     blocks: block.blocks.as_deref().map(identifier).transpose()?,
                     state: Cow::Owned(state),
                 })
@@ -1054,7 +1054,7 @@ fn dye_color(raw: &str) -> Result<DyeColor, String> {
     }
 }
 
-fn registry_identifier<T>(
+fn registry_identifier<T: 'static>(
     raw: &str,
     registry: &impl RegistryExt<Entry = T>,
 ) -> Result<Identifier, String> {

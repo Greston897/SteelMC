@@ -242,7 +242,7 @@ mod tests {
         assert!(PotionsPredicate::Single(&vanilla_potions::WATER).matches(&water));
         assert!(!PotionsPredicate::Single(&vanilla_potions::AWKWARD).matches(&water));
         const CHOICE: &[PotionRef] = &[&vanilla_potions::AWKWARD, &vanilla_potions::WATER];
-        assert!(PotionsPredicate::Choice(CHOICE).matches(&water));
+        assert!(PotionsPredicate::Choice(CHOICE.into()).matches(&water));
         let tradeable = REGISTRY
             .potions
             .get_tag(&Identifier::vanilla_static("tradeable"))

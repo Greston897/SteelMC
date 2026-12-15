@@ -1216,7 +1216,7 @@ impl ItemStack {
             .get(LORE)
             .map_or_else(Vec::new, |existing| existing.lines().to_vec());
         apply_list_operation(&mut lines, lore, mode, |line| {
-            TextComponent::plain(line.as_ref().to_owned())
+            TextComponent::plain((*line).to_owned())
         });
         if lines.is_empty() {
             self.remove(LORE);
@@ -1544,7 +1544,7 @@ impl ItemStack {
         let mut current: Vec<Filterable<TextComponent>> =
             existing.map_or_else(Vec::new, |content| content.pages().to_vec());
         apply_list_operation(&mut current, pages, mode, |page| {
-            Filterable::pass_through(TextComponent::plain(page.as_ref().to_owned()))
+            Filterable::pass_through(TextComponent::plain((*page).to_owned()))
         });
 
         let title = existing.map_or_else(
@@ -1573,7 +1573,7 @@ impl ItemStack {
             .get(WRITABLE_BOOK_CONTENT)
             .map_or_else(Vec::new, |content| content.pages().to_vec());
         apply_list_operation(&mut existing, pages, mode, |page| {
-            Filterable::pass_through(page.as_ref().to_owned())
+            Filterable::pass_through((*page).to_owned())
         });
         if let Ok(content) = WritableBookContent::new(existing) {
             self.set(WRITABLE_BOOK_CONTENT, content);

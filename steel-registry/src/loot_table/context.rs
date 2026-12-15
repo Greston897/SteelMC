@@ -1,7 +1,7 @@
-use std::borrow::Cow;
 use super::{BlockStateId, DyeColor, Identifier, ItemStack, REGISTRY, RegistryExt, RngExt};
 use crate::data_components::DataComponentMap;
 use crate::equipment::EquipmentSlot;
+use std::borrow::Cow;
 
 /// Entity target for loot context lookups.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -279,10 +279,6 @@ pub struct LootContextRef<'a> {
     pub killer_holder: Option<&'a str>,
     /// Resolves command storage values for the `Storage` number provider.
     pub storage_resolver: Option<&'a dyn StorageResolver>,
-    /// Coherent table namespace used by nested `minecraft:loot_table` entries.
-    pub loot_tables: super::LootTableLookup,
-    /// Coherent recipe namespace used by `minecraft:furnace_smelt`.
-    pub recipes: crate::recipe::RecipeLookup,
 }
 
 /// Context for loot table evaluation, containing all relevant game state.
@@ -329,6 +325,10 @@ pub struct LootContext<'a, R: rand::Rng> {
     pub score_resolver: Option<&'a dyn ScoreResolver>,
     /// Resolves command storage values for the `Storage` number provider.
     pub storage_resolver: Option<&'a dyn StorageResolver>,
+    /// Coherent table namespace used by nested `minecraft:loot_table` entries.
+    pub loot_tables: super::LootTableLookup,
+    /// Coherent recipe namespace used by `minecraft:furnace_smelt`.
+    pub recipes: crate::recipe::RecipeLookup,
 }
 
 /// Resolves a named entity's scoreboard value for an objective.
