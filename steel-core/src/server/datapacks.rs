@@ -41,7 +41,7 @@ use std::{
     error::Error,
     fmt::{Display, Formatter, Result as FmtResult},
     fs,
-    io::Read,
+    io::{Error as IoError, ErrorKind, Read},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -50,6 +50,7 @@ use std::{
 };
 use steel_utils::Identifier;
 use steel_utils::locks::SyncMutex;
+use steel_utils::version;
 use text_components::{Modifier, TextComponent};
 use tokio::task::spawn_blocking;
 use zip::{ZipArchive, result::ZipError};
@@ -444,7 +445,7 @@ impl AvailablePack {
                 title,
                 description: TextComponent::plain(description),
                 source_label,
-                pack_format: u32::try_from(steel_utils::version::DATA_PACK_VERSION_MAJOR).ok(),
+                pack_format: u32::try_from(version::DATA_PACK_VERSION_MAJOR).ok(),
                 incompatible: false,
             },
             resources: PackResources::default(),
@@ -1519,14 +1520,14 @@ impl FunctionPacks {
         }
         fs::create_dir_all(root).map_err(|_| PackCreationError::IoFailure(name.to_owned()))?;
         fs::create_dir(&pack_dir).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::AlreadyExists {
+            if error.kind() == ErrorKind::AlreadyExists {
                 PackCreationError::AlreadyExists(name.to_owned())
             } else {
                 PackCreationError::IoFailure(name.to_owned())
             }
         })?;
         let write_result = fs::create_dir(pack_dir.join("data")).and_then(|()| {
-            let json = serde_json::to_string_pretty(&metadata).map_err(std::io::Error::other)?;
+            let json = serde_json::to_string_pretty(&metadata).map_err(IoError::other)?;
             fs::write(pack_dir.join("pack.mcmeta"), format!("{json}\n"))
         });
         if write_result.is_err() {
@@ -2119,6 +2120,7 @@ mod tests {
     use std::env::temp_dir;
     use std::error::Error;
     use std::io::{self, Write};
+    use text_components::format::Color;
     use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
     fn write_zip(path: &Path, files: &[(&str, &str)]) -> Result<(), Box<dyn Error>> {
@@ -2415,8 +2417,7 @@ mod tests {
         let fixture = Fixture::new()?;
         let root = fixture.0.join("new-repository");
         let packs = FunctionPacks::from_root(&root, default_config());
-        let description =
-            TextComponent::plain("Описание").color(text_components::format::Color::Gold);
+        let description = TextComponent::plain("Описание").color(Color::Gold);
         packs.create("probe", &description)?;
 
         assert!(root.join("probe/data").is_dir());

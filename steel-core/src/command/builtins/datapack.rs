@@ -197,7 +197,6 @@ fn create(context: &SteelCommandContext<CommandSource>) -> Result<i32, CommandSy
         .function_packs
         .create(&name, &description)
         .map_err(|error| creation_error(&error))?;
-    server.persist_pack_selection(&server.function_packs.selection());
     let message = translated(
         "commands.datapack.create.success",
         format!("Created new empty pack with name '{name}'"),

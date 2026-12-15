@@ -217,8 +217,8 @@ fn validate_pack_format_for_range(format: i32, min: i32, max: i32) -> Result<(),
             "Pack declared support for versions {min} to {max} but main format is {format}"
         ));
     }
-    if min < 15 {
-        return Err("Multi-version packs cannot support a minimum below 15".to_owned());
+    if format < 15 {
+        return Err("Multi-version packs cannot support a main format below 15".to_owned());
     }
     Ok(())
 }
@@ -266,12 +266,11 @@ fn encode_int_range(min: i32, max: i32) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use text_components::Modifier;
+    use text_components::{Modifier, format::Color};
 
     #[test]
     fn created_metadata_uses_compact_current_minor_range() {
-        let description =
-            TextComponent::plain("Описание").color(text_components::format::Color::Gold);
+        let description = TextComponent::plain("Описание").color(Color::Gold);
         let encoded = SupportedPackFormats::encode_created(&description)
             .expect("text component metadata should encode");
         assert_eq!(
@@ -321,12 +320,36 @@ mod tests {
         assert_eq!(decoded, SupportedPackFormats::unknown());
         assert!(!decoded.is_compatible_with_current());
 
-        let mismatched = json!({
+        let legacy_sentinel = json!({
             "pack_format": 15,
             "supported_formats": [15, 81],
             "min_format": [15, 0],
             "max_format": [80, 0],
         });
+        assert!(SupportedPackFormats::decode(legacy_sentinel.as_object().expect("object")).is_ok());
+        let mismatched = json!({
+            "pack_format": 15,
+            "supported_formats": [15, 79],
+            "min_format": [15, 0],
+            "max_format": [80, 0],
+        });
         assert!(SupportedPackFormats::decode(mismatched.as_object().expect("object")).is_err());
+
+        // Vanilla's guard checks the declared main format, not range.min: a
+        // pack whose main format is modern may retain an older range minimum.
+        let old_minimum = json!({
+            "pack_format": 20,
+            "supported_formats": [10, 81],
+            "min_format": 10,
+            "max_format": 81,
+        });
+        assert!(SupportedPackFormats::decode(old_minimum.as_object().expect("object")).is_ok());
+        let old_main = json!({
+            "pack_format": 10,
+            "supported_formats": [10, 81],
+            "min_format": 10,
+            "max_format": 81,
+        });
+        assert!(SupportedPackFormats::decode(old_main.as_object().expect("object")).is_err());
     }
 }
