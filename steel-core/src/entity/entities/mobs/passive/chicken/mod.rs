@@ -15,7 +15,7 @@ use steel_registry::entity_type::{
     EntityAttachmentPoint, EntityAttachments, EntityDimensions, EntityTypeRef,
 };
 use steel_registry::item_stack::ItemStack;
-use steel_registry::loot_table::{LootContext, LootTableRef};
+use steel_registry::loot_table::LootTableRef;
 use steel_registry::sound_event::SoundEventRef;
 use steel_registry::vanilla_entity_data::ChickenEntityData;
 use steel_registry::vanilla_item_tags::ItemTag;
@@ -379,11 +379,17 @@ impl ChickenEntity {
         let mut rng = rand::rng();
         let equipment = living_loot_equipment(self);
         // Vanilla `LootContextParamSets.GIFT` carries only ORIGIN and THIS_ENTITY.
-        let mut context = LootContext::new(&mut rng)
+        let Some(world) = self.level() else {
+            return false;
+        };
+        let mut context = world
+            .loot_context(&mut rng)
             .with_origin(position.x, position.y, position.z)
             .with_this_entity(entity_loot_ref(self, Some(&equipment)));
 
-        let items = loot_table.get_random_items(&mut context);
+        let items = world
+            .loot_table(&loot_table.key)
+            .map_or_else(Vec::new, |table| table.get_random_items(&mut context));
         let dropped_any = !items.is_empty();
         for item in items {
             self.spawn_at_location(item, EGG_LAY_SPAWN_Y_OFFSET);

@@ -6,7 +6,6 @@ use steel_registry::blocks::block_state_ext::BlockStateExt;
 use steel_registry::blocks::properties::{BlockStateProperties, BoolProperty};
 use steel_registry::item_stack::ItemStack;
 use steel_registry::items::item::BlockHitResult;
-use steel_registry::loot_table::LootContext;
 use steel_registry::{
     sound_events, vanilla_blocks, vanilla_game_events, vanilla_items, vanilla_loot_tables,
 };
@@ -84,11 +83,14 @@ impl CaveVinesBlock {
         }
         let mut rng = rand::rng();
         let equipment = loot_equipment(source_entity);
-        let mut ctx = LootContext::new(&mut rng)
+        let mut ctx = world
+            .loot_context(&mut rng)
             .with_block_state(state)
             .with_interacting_entity(entity_loot_ref(source_entity, equipment.as_ref()));
 
-        let items = vanilla_loot_tables::HARVEST_CAVE_VINE.get_random_items(&mut ctx);
+        let items = world
+            .loot_table(&vanilla_loot_tables::HARVEST_CAVE_VINE.key)
+            .map_or_else(Vec::new, |table| table.get_random_items(&mut ctx));
         for item in items {
             world.pop_resource(pos, item);
         }

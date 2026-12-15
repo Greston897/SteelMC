@@ -444,7 +444,7 @@ impl LootFunction {
                 item.set_name(name, *target);
             }
             LootFunction::SetResolvedName { name, target } => {
-                item.set_name_component(name.clone(), *target);
+                item.set_name_component((**name).clone(), *target);
             }
             LootFunction::SetOminousBottleAmplifier { amplifier } => {
                 let amp = amplifier.get_int(ctx.rng).clamp(

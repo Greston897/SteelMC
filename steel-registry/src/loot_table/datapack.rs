@@ -11,19 +11,18 @@ use steel_utils::Identifier;
 
 use super::datapack_json::{
     ConditionRefJson, DamageSourcePredicateJson, EnchantedChanceJson, EnchantmentOptionsJson,
-    EntityPredicateJson, EquipmentSlotJson, InlineLootTableJson, ItemFilterJson, LimitJson,
-    LocationPredicateJson, LootConditionJson, LootEntryJson, LootFunctionJson, LootPoolJson,
-    LootTableJson, LootTableValueJson, ModifierJson, NumberProviderJson, PredicateJson,
-    PropertyValueJson, ToolPredicatesJson,
+    EntityPredicateJson, EquipmentSlotJson, ItemFilterJson, LimitJson, LocationPredicateJson,
+    LootConditionJson, LootEntryJson, LootFunctionJson, LootPoolJson, LootTableJson,
+    LootTableValueJson, ModifierJson, NumberProviderJson, PredicateJson, PropertyValueJson,
+    ToolPredicatesJson,
 };
 use super::{
     BlockPredicate, BonusFormula, ConditionNode, ConditionalLootFunction, CopySource,
     DamageSourcePredicate, DamageTagPredicate, DyeColor, EnchantedChance, EnchantmentOptions,
-    EntityEquipment, EntityFlags, EntityPredicate, EquipmentSlotGroup, FunctionNode,
-    InstrumentOptions, ItemPredicate, LocationPredicate, LootCondition, LootContextEntity,
-    LootEntry, LootFunction, LootPool, LootTable, LootTableHandle, LootTableLink,
-    LootTableRegistry, LootType, NameTarget, NumberProvider, PropertyCheck, RegistryExt,
-    StewEffect, TaggedRegistryExt, ToolPredicate,
+    EntityEquipment, EntityFlags, EntityPredicate, FunctionNode, InstrumentOptions, ItemPredicate,
+    LocationPredicate, LootCondition, LootContextEntity, LootEntry, LootFunction, LootPool,
+    LootTable, LootTableHandle, LootTableLink, LootTableRegistry, LootType, NameTarget,
+    NumberProvider, PropertyCheck, RegistryExt, StewEffect, TaggedRegistryExt, ToolPredicate,
 };
 use crate::{
     REGISTRY,
@@ -632,11 +631,11 @@ impl DecodeContext<'_> {
                 skip_existing_chunks: json.skip_existing_chunks.unwrap_or(true),
             },
             "set_name" => LootFunction::SetResolvedName {
-                name: decode_text_component(
+                name: Box::new(decode_text_component(
                     json.name
                         .as_ref()
                         .ok_or_else(|| "set_name is missing name".to_owned())?,
-                )?,
+                )?),
                 target: match json.target.as_deref().unwrap_or("custom_name") {
                     "custom_name" => NameTarget::CustomName,
                     "item_name" => NameTarget::ItemName,
@@ -1167,6 +1166,7 @@ fn validate_acyclic(registry: &LootTableRegistry) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use crate::loot_table::LootContext;
     use rand::SeedableRng as _;
     use serde_json::json;
 

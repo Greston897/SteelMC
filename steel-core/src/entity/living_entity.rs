@@ -1672,7 +1672,7 @@ pub trait LivingEntity: Entity {
 
     /// Returns this entity's death loot table: a mob's custom override if
     /// set, otherwise the default table for its entity type.
-    fn death_loot_table(&self) -> Option<LootTableRef> {
+    fn death_loot_table(&self) -> Option<steel_registry::loot_table::LootTableHandle> {
         if let Some(mob) = self.as_mob()
             && mob.has_custom_death_loot_table()
         {
@@ -1681,7 +1681,7 @@ pub trait LivingEntity: Entity {
 
         let entity_type = self.entity_type();
         let loot_key = Identifier::vanilla(format!("entities/{}", entity_type.key.path));
-        REGISTRY.loot_tables.by_key(&loot_key)
+        self.level()?.loot_table(&loot_key)
     }
 
     /// Returns the loot-table seed for this entity's death loot, if it's a mob.
@@ -1709,7 +1709,7 @@ pub trait LivingEntity: Entity {
             let mut rng = rand::rng();
             death_loot_items_with_rng(
                 self,
-                loot_table,
+                &loot_table,
                 world.as_ref(),
                 source,
                 killed_by_player,
@@ -1719,7 +1719,7 @@ pub trait LivingEntity: Entity {
             let mut rng = StdRng::seed_from_u64(seed as u64);
             death_loot_items_with_rng(
                 self,
-                loot_table,
+                &loot_table,
                 world.as_ref(),
                 source,
                 killed_by_player,
@@ -4048,7 +4048,7 @@ fn random_teleport_ground_y_avoiding(
 
 fn death_loot_items_with_rng<R: rand::Rng, E: LivingEntity + ?Sized>(
     entity: &E,
-    loot_table: LootTableRef,
+    loot_table: &steel_registry::loot_table::LootTable,
     world: &World,
     source: &DamageSource,
     killed_by_player: bool,
@@ -4085,7 +4085,8 @@ fn death_loot_items_with_rng<R: rand::Rng, E: LivingEntity + ?Sized>(
         is_direct: source.is_direct(),
     };
 
-    let mut context = LootContext::new(rng)
+    let mut context = world
+        .loot_context(rng)
         .with_origin(position.x, position.y, position.z)
         .with_game_time(world.game_time())
         .with_killed_by_player(killed_by_player)
@@ -4114,16 +4115,21 @@ pub(crate) fn shearing_loot_items_with_rng<R: rand::Rng, E: LivingEntity + ?Size
 ) -> Vec<ItemStack> {
     let position = entity.position();
     let equipment = living_loot_equipment(entity);
-    let mut context = LootContext::new(rng)
+    let Some(world) = entity.level() else {
+        return Vec::new();
+    };
+    let Some(loot_table) = world.loot_table(&loot_table.key) else {
+        return Vec::new();
+    };
+    let mut context = world
+        .loot_context(rng)
         .with_origin(position.x, position.y, position.z)
         .with_this_entity(entity_loot_ref(
             entity.as_entity_event_source(),
             Some(&equipment),
         ))
         .with_tool(tool);
-    if let Some(level) = entity.level() {
-        context = context.with_game_time(level.game_time());
-    }
+    context = context.with_game_time(world.game_time());
     loot_table.get_random_items(&mut context)
 }
 

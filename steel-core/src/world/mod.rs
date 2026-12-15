@@ -983,6 +983,32 @@ impl World {
         self.server().map(|server| server.data_resources())
     }
 
+    /// Resolves a table in this world's active data-pack generation.
+    #[must_use]
+    pub fn loot_table(
+        &self,
+        key: &steel_utils::Identifier,
+    ) -> Option<steel_registry::loot_table::LootTableHandle> {
+        self.data_resources().map_or_else(
+            || steel_registry::REGISTRY.loot_tables.handle_by_key(key),
+            |resources| resources.loot_tables.handle_by_key(key),
+        )
+    }
+
+    /// Starts a loot context pinned to this world's coherent resource generation.
+    pub fn loot_context<'a, R: rand::Rng>(
+        &self,
+        rng: &'a mut R,
+    ) -> steel_registry::loot_table::LootContext<'a, R> {
+        let mut context = steel_registry::loot_table::LootContext::new(rng);
+        if let Some(resources) = self.data_resources() {
+            context = context
+                .with_loot_tables(Arc::clone(&resources.loot_tables))
+                .with_recipes(Arc::clone(&resources.recipes));
+        }
+        context
+    }
+
     /// Recipe namespace for stations that do not own a crafting container.
     #[must_use]
     pub(crate) fn recipe_lookup(&self) -> steel_registry::recipe::RecipeLookup {

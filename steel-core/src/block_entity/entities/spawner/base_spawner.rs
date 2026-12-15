@@ -11,7 +11,6 @@ use simdnbt::owned::{NbtCompound, NbtList};
 use steel_math::DEGREE_360;
 use steel_registry::data_components::components::EntityData;
 use steel_registry::entity_type::{EntityTypeRef, MobCategory};
-use steel_registry::loot_table::{LootContext, LootTableRef};
 use steel_registry::{
     REGISTRY, RegistryExt, level_events, vanilla_blocks, vanilla_game_events, vanilla_game_rules,
 };
@@ -636,15 +635,18 @@ fn random_spawn_position<R: Rng + ?Sized>(
 }
 
 fn equip_from_table(mob: &dyn Mob, equipment: &EquipmentTable) {
-    let Some(table): Option<LootTableRef> = REGISTRY.loot_tables.by_key(&equipment.loot_table)
-    else {
+    let Some(world) = mob.level() else {
+        return;
+    };
+    let Some(table) = world.loot_table(&equipment.loot_table) else {
         return;
     };
 
     let mut random = rng();
     let mob_equipment = living_loot_equipment(mob);
     let entity_ref = entity_loot_ref(mob.as_entity_event_source(), Some(&mob_equipment));
-    let mut context = LootContext::new(&mut random)
+    let mut context = world
+        .loot_context(&mut random)
         .with_origin(mob.position().x, mob.position().y, mob.position().z)
         .with_this_entity(entity_ref);
     let mut inserted = [false; EquipmentSlot::ALL.len()];

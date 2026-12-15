@@ -31,7 +31,6 @@ use steel_macros::entity_behavior;
 use steel_protocol::packets::game::SoundSource;
 use steel_registry::entity_type::{EntityDimensions, EntityTypeRef};
 use steel_registry::items::ItemRef;
-use steel_registry::loot_table::LootContext;
 use steel_registry::sound_event::SoundEventRef;
 use steel_registry::vanilla_entity_data::PiglinEntityData;
 use steel_registry::{
@@ -214,10 +213,13 @@ impl PiglinEntity {
         let equipment = living_loot_equipment(self);
         let position = self.position();
         // Vanilla `LootContextParamSets.BARTER` carries ORIGIN and THIS_ENTITY.
-        let mut context = LootContext::new(&mut rng)
+        let mut context = world
+            .loot_context(&mut rng)
             .with_origin(position.x, position.y, position.z)
             .with_this_entity(entity_loot_ref(self, Some(&equipment)));
-        let items = vanilla_loot_tables::GAMEPLAY_PIGLIN_BARTERING.get_random_items(&mut context);
+        let items = world
+            .loot_table(&vanilla_loot_tables::GAMEPLAY_PIGLIN_BARTERING.key)
+            .map_or_else(Vec::new, |table| table.get_random_items(&mut context));
 
         let partner = self.barter_partner(&world);
         for item in items {

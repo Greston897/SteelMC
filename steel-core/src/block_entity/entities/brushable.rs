@@ -10,7 +10,6 @@ use simdnbt::owned::NbtCompound;
 use steel_registry::blocks::block_state_ext::BlockStateExt as _;
 use steel_registry::blocks::properties::BlockStateProperties;
 use steel_registry::item_stack::ItemStack;
-use steel_registry::loot_table::{LootContext, LootTableRef};
 use steel_registry::vanilla_criteria_triggers;
 use steel_registry::{REGISTRY, vanilla_block_entity_types, vanilla_blocks, vanilla_entities};
 use steel_utils::nbt::NbtNumeric as _;
@@ -202,7 +201,11 @@ impl BrushableBlockEntity {
         let Some(loot_table_key) = state.loot_table.take() else {
             return;
         };
-        let loot_table = REGISTRY.loot_tables.by_key(&loot_table_key);
+        let resources = self.get_level().and_then(|world| world.data_resources());
+        let loot_table = resources.as_ref().map_or_else(
+            || REGISTRY.loot_tables.handle_by_key(&loot_table_key),
+            |resources| resources.loot_tables.handle_by_key(&loot_table_key),
+        );
 
         if state.loot_table_seed == 0 {
             let mut rng = rand::rng();
@@ -217,7 +220,7 @@ impl BrushableBlockEntity {
     fn unpack_loot_items<R: rand::Rng>(
         &self,
         state: &mut BrushableState,
-        loot_table: Option<LootTableRef>,
+        loot_table: Option<steel_registry::loot_table::LootTableHandle>,
         loot_table_key: &Identifier,
         rng: &mut R,
         player: &Player,
@@ -231,7 +234,9 @@ impl BrushableBlockEntity {
                     &vanilla_criteria_triggers::PLAYER_GENERATES_CONTAINER_LOOT,
                 );
                 let equipment = living_loot_equipment(player);
-                let mut ctx = LootContext::new(rng)
+                let mut ctx = player
+                    .get_world()
+                    .loot_context(rng)
                     .with_luck(player.get_luck())
                     .with_tool(brush)
                     .with_origin(

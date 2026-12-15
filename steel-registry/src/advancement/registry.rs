@@ -376,6 +376,12 @@ impl AdvancementRegistry {
             .map(AdvancementNode::value_ref)
     }
 
+    /// Clones a handle for command arguments and other owned consumers.
+    #[must_use]
+    pub fn handle_by_key(&self, key: &Identifier) -> Option<AdvancementHandle> {
+        self.by_key(key).map(AdvancementNode::value)
+    }
+
     #[must_use]
     #[inline]
     pub fn by_key(&self, key: &Identifier) -> Option<&AdvancementNode> {

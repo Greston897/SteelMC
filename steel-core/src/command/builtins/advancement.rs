@@ -10,9 +10,8 @@ use crate::entity::Entity;
 use crate::player::Player;
 use crate::player::advancement::PlayerAdvancement;
 use std::sync::Arc;
-use steel_registry::REGISTRY;
-use steel_registry::advancement::registry::{AdvancementNode, AdvancementRef};
-use steel_registry::advancement::{Advancement, registry::AdvancementHandle};
+use steel_registry::advancement::Advancement;
+use steel_registry::advancement::registry::{AdvancementHandle, AdvancementNode};
 use steel_utils::{Identifier, translations};
 use text_components::TextComponent;
 
@@ -35,6 +34,7 @@ fn command() -> CommandNodeBuilder<CommandSource, SteelCommandRuntime> {
                                     &c.players("targets")?,
                                     $action,
                                     &get_advancements(
+                                        &c.source().server().data_resources().advancements,
                                         c.advancement("advancement")?,
                                         Mode::Only,
                                     ),
@@ -69,7 +69,10 @@ fn command() -> CommandNodeBuilder<CommandSource, SteelCommandRuntime> {
                             c.source(),
                             &c.players("targets")?,
                             $action,
-                            &get_advancements(c.advancement("advancement")?, Mode::From),
+                            &get_advancements(
+                            &c.source().server().data_resources().advancements,
+                            c.advancement("advancement")?,
+                            Mode::From),
                         )
                     }),
                 ))
@@ -79,7 +82,10 @@ fn command() -> CommandNodeBuilder<CommandSource, SteelCommandRuntime> {
                             c.source(),
                             &c.players("targets")?,
                             $action,
-                            &get_advancements(c.advancement("advancement")?, Mode::Until),
+                            &get_advancements(
+                            &c.source().server().data_resources().advancements,
+                            c.advancement("advancement")?,
+                            Mode::Until),
                         )
                     }),
                 ))
@@ -89,21 +95,20 @@ fn command() -> CommandNodeBuilder<CommandSource, SteelCommandRuntime> {
                             c.source(),
                             &c.players("targets")?,
                             $action,
-                            &get_advancements(c.advancement("advancement")?, Mode::Through),
+                            &get_advancements(
+                            &c.source().server().data_resources().advancements,
+                            c.advancement("advancement")?,
+                            Mode::Through),
                         )
                     }),
                 ))
                 .then(literal("everything").executes(|c| {
+                    let resources = c.source().server().data_resources();
                     perform(
                         c.source(),
                         &c.players("targets")?,
                         $action,
-                        &REGISTRY
-                            .advancements
-                            .advancements()
-                            .iter()
-                            .map(AdvancementHandle::as_ref)
-                            .collect::<Vec<_>>(),
+                        resources.advancements.advancements(),
                         false,
                     )
                 })))
@@ -126,7 +131,7 @@ impl Action {
         self,
         player: &Player,
         guard: &mut PlayerAdvancement,
-        advancement: AdvancementRef,
+        advancement: &Advancement,
     ) -> bool {
         let progress = guard.progress.get_mut_or_start_progress(advancement);
         match self {
@@ -162,7 +167,7 @@ impl Action {
     fn perform(
         self,
         player: &Arc<Player>,
-        advancements: &[AdvancementRef],
+        advancements: &[AdvancementHandle],
         show_advancement: bool,
     ) -> i32 {
         let mut guard = player.advancements.lock();
@@ -182,7 +187,7 @@ impl Action {
     fn perform_criterion(
         self,
         player: &Arc<Player>,
-        advancement: &'static Advancement,
+        advancement: &Advancement,
         criterion: &str,
     ) -> bool {
         let mut guard = player.advancements.lock();
@@ -219,8 +224,11 @@ impl Mode {
     }
 }
 
-fn get_advancements(target: AdvancementRef, mode: Mode) -> Vec<AdvancementRef> {
-    let tree = &REGISTRY.advancements;
+fn get_advancements(
+    tree: &steel_registry::advancement::registry::AdvancementRegistry,
+    target: AdvancementHandle,
+    mode: Mode,
+) -> Vec<AdvancementHandle> {
     let target_node = tree.by_key(target.key());
     target_node.map_or_else(
         || vec![target],
@@ -232,27 +240,30 @@ fn get_advancements(target: AdvancementRef, mode: Mode) -> Vec<AdvancementRef> {
                     let current_node = tree
                         .get_by_idx(parent_id)
                         .expect("unable to get the parent node");
-                    advancements.push(current_node.value_ref());
+                    advancements.push(current_node.value());
                     parent = current_node.parent();
                 }
             }
             advancements.push(target);
             if mode.children() {
-                add_children(target_node, &mut advancements);
+                add_children(tree, target_node, &mut advancements);
             }
             advancements
         },
     )
 }
 
-fn add_children(parent: &AdvancementNode, output: &mut Vec<&Advancement>) {
+fn add_children(
+    tree: &steel_registry::advancement::registry::AdvancementRegistry,
+    parent: &AdvancementNode,
+    output: &mut Vec<AdvancementHandle>,
+) {
     for child in parent.children() {
-        let node = REGISTRY
-            .advancements
+        let node = tree
             .get_by_idx(child)
             .expect("invalid child index in the parent node");
-        output.push(node.value_ref());
-        add_children(node, output);
+        output.push(node.value());
+        add_children(tree, node, output);
     }
 }
 
@@ -261,7 +272,7 @@ fn perform_and_show(
     context: &CommandSource,
     players: &[Arc<Player>],
     action: Action,
-    advancements: &[AdvancementRef],
+    advancements: &[AdvancementHandle],
 ) -> Result<i32, CommandSyntaxError> {
     perform(context, players, action, advancements, true)
 }
@@ -270,7 +281,7 @@ fn perform_and_show(
 fn perform_error_generator(
     targets: &[Arc<Player>],
     action: Action,
-    advancements: &[AdvancementRef],
+    advancements: &[AdvancementHandle],
 ) -> Result<i32, CommandSyntaxError> {
     if let [first_advancement] = advancements[..] {
         if let [first_player] = targets {
@@ -320,7 +331,7 @@ fn perform(
     context: &CommandSource,
     targets: &[Arc<Player>],
     action: Action,
-    advancements: &[AdvancementRef],
+    advancements: &[AdvancementHandle],
     show_advancement: bool,
 ) -> Result<i32, CommandSyntaxError> {
     let mut player_count = 0;
@@ -382,7 +393,7 @@ pub fn perform_criterion(
     context: &CommandSource,
     targets: &[Arc<Player>],
     action: Action,
-    advancement: AdvancementRef,
+    advancement: AdvancementHandle,
     criterion: &str,
 ) -> Result<i32, CommandSyntaxError> {
     if !advancement.has_criterion(criterion) {
@@ -394,7 +405,7 @@ pub fn perform_criterion(
 
     let changed_targets = targets
         .iter()
-        .filter(|player| action.perform_criterion(player, advancement, criterion))
+        .filter(|player| action.perform_criterion(player, &advancement, criterion))
         .collect::<Vec<_>>();
     let player_count = changed_targets.len() as i32;
 

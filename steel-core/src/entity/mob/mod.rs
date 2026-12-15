@@ -34,7 +34,6 @@ use steel_registry::enchantment_effect::EnchantmentEffectComponent;
 use steel_registry::entity_type::EntityTypeRef;
 use steel_registry::item_stack::ItemStack;
 use steel_registry::items::ItemRef;
-use steel_registry::loot_table::LootTableRef;
 use steel_registry::sound_event::SoundEventRef;
 use steel_registry::vanilla_block_tags::BlockTag;
 use steel_registry::{
@@ -1472,12 +1471,9 @@ pub trait Mob: LivingEntity + Leashable {
         *self.mob_base().death_loot_table_seed().lock() = seed;
     }
 
-    fn custom_death_loot_table(&self) -> Option<LootTableRef> {
-        self.mob_base()
-            .death_loot_table()
-            .lock()
-            .as_ref()
-            .and_then(|key| REGISTRY.loot_tables.by_key(key))
+    fn custom_death_loot_table(&self) -> Option<steel_registry::loot_table::LootTableHandle> {
+        let key = self.mob_base().death_loot_table().lock().clone()?;
+        self.level()?.loot_table(&key)
     }
 
     fn has_custom_death_loot_table(&self) -> bool {

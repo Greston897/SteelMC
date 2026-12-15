@@ -71,6 +71,10 @@ impl CommandResultCallback {
 
 /// Read-only source data exposed to command argument parsers and suggestion providers.
 pub(crate) trait CommandArgumentSource: Send + Sync {
+    fn data_resources(&self) -> Option<Arc<crate::server::datapacks::DataResourceSnapshot>> {
+        None
+    }
+
     fn default_world_clock(&self) -> Option<WorldClockRef> {
         None
     }
@@ -605,6 +609,10 @@ impl ExecutionCommandSource for CommandSource {
 }
 
 impl CommandArgumentSource for CommandSource {
+    fn data_resources(&self) -> Option<Arc<crate::server::datapacks::DataResourceSnapshot>> {
+        Some(self.server.data_resources())
+    }
+
     fn entity_tag_suggestions(&self, targets: &EntitySelector) -> Vec<String> {
         targets
             .find_entities(self)

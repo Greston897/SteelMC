@@ -38,7 +38,7 @@ use steel_protocol::packets::game::{
     ArgumentStringTypeBehavior, ArgumentType as ProtocolArgumentType,
     SuggestionType as ProtocolSuggestionType,
 };
-use steel_registry::advancement::registry::AdvancementRef;
+use steel_registry::advancement::registry::AdvancementHandle;
 use steel_registry::damage_type::DamageTypeRef;
 use steel_registry::{
     DAMAGE_TYPE_REGISTRY, ENCHANTMENT_REGISTRY, ENTITY_TYPE_REGISTRY, REGISTRY, RegistryExt as _,
@@ -563,7 +563,7 @@ argument_value_wrapper!(
     "steel:command/value/enchantment"
 );
 argument_value_wrapper!(
-    AdvancementValue(AdvancementRef),
+    AdvancementValue(AdvancementHandle),
     "steel:command/value/advancement"
 );
 argument_value_wrapper!(
@@ -1215,17 +1215,14 @@ unit_argument_parser!(
     "steel:command/parser/advancement",
     AdvancementValue,
     parse | reader,
-    _source | { Ok(AdvancementValue(parse_advancement(reader)?)) },
+    _source | { Ok(AdvancementValue(parse_advancement(reader, _source)?)) },
     suggest | _context,
     builder | {
-        suggest_resources(
-            REGISTRY
-                .advancements
-                .advancements()
-                .iter()
-                .map(|adv| adv.key()),
-            builder,
-        );
+        let resources = _context.source().data_resources();
+        let tree = resources
+            .as_ref()
+            .map_or(&REGISTRY.advancements, |resources| &resources.advancements);
+        suggest_resources(tree.advancements().iter().map(|adv| adv.key()), builder);
     },
     protocol(
         ProtocolArgumentType::ResourceLocation,
@@ -1651,16 +1648,19 @@ fn parse_summonable_entity(
     Err(reader.error(CommandSyntaxErrorKind::Dynamic(Box::new(message))))
 }
 
-fn parse_advancement(reader: &mut StringReader<'_>) -> Result<AdvancementRef, CommandSyntaxError> {
-    parse_identifier(reader).and_then(|key| {
-        REGISTRY.advancements.by_key(&key).map_or(
-            Err(reader.error(CommandSyntaxErrorKind::Dynamic(Box::new(
-                TextComponent::translated(
-                    ADVANCEMENT_ADVANCEMENT_NOT_FOUND.message([key.to_string()]),
-                ),
-            )))),
-            |val| Ok(val.value()),
-        )
+fn parse_advancement(
+    reader: &mut StringReader<'_>,
+    source: &dyn CommandArgumentSource,
+) -> Result<AdvancementHandle, CommandSyntaxError> {
+    let key = parse_identifier(reader)?;
+    let resources = source.data_resources();
+    let tree = resources
+        .as_ref()
+        .map_or(&REGISTRY.advancements, |resources| &resources.advancements);
+    tree.handle_by_key(&key).ok_or_else(|| {
+        reader.error(CommandSyntaxErrorKind::Dynamic(Box::new(
+            TextComponent::translated(ADVANCEMENT_ADVANCEMENT_NOT_FOUND.message([key.to_string()])),
+        )))
     })
 }
 

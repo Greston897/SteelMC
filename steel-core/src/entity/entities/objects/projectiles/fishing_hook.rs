@@ -21,7 +21,6 @@ use steel_registry::blocks::block_state_ext::BlockStateExt;
 use steel_registry::entity_type::EntityTypeRef;
 use steel_registry::fluid::FluidStateExt;
 use steel_registry::item_stack::ItemStack;
-use steel_registry::loot_table::LootContext;
 use steel_registry::particle_type::ParticleData;
 use steel_registry::vanilla_criteria_triggers;
 use steel_registry::vanilla_entity_data::FishingBobberEntityData;
@@ -543,14 +542,19 @@ impl FishingHookEntity {
                         let mut rng = rng();
 
                         // This is equivalent to `LootParams params` in the java src.
-                        let mut loot_ctx = LootContext::new(&mut rng)
+                        let Some(world) = self.level() else {
+                            return;
+                        };
+                        let mut loot_ctx = world
+                            .loot_context(&mut rng)
                             .with_origin(self.position().x, self.position().y, self.position().z)
                             .with_tool(rod)
                             .with_this_entity(entity_loot_ref(self, None))
                             .with_luck(luck as f32 + player.get_luck());
 
-                        let items =
-                            vanilla_loot_tables::GAMEPLAY_FISHING.get_random_items(&mut loot_ctx);
+                        let items = world
+                            .loot_table(&vanilla_loot_tables::GAMEPLAY_FISHING.key)
+                            .map_or_else(Vec::new, |table| table.get_random_items(&mut loot_ctx));
 
                         // Vanilla `FishingHook.retrieve` fires `fishing_rod_hooked`
                         // once the loot actually exists.

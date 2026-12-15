@@ -147,7 +147,7 @@ mod tests {
                 .is_some()
             {
                 assert!(display_for_recipe(recipe).is_none());
-            } else if display_for_recipe(recipe).is_none() {
+            } else if display_for_recipe(recipe.clone()).is_none() {
                 missing.push(recipe.key().to_string());
             }
         }
