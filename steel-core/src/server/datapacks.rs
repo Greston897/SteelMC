@@ -50,7 +50,7 @@ use std::{
 };
 use steel_utils::Identifier;
 use steel_utils::locks::SyncMutex;
-use text_components::TextComponent;
+use text_components::{Modifier, TextComponent};
 use tokio::task::spawn_blocking;
 use zip::{ZipArchive, result::ZipError};
 
@@ -1524,7 +1524,8 @@ impl FunctionPacks {
             return Err(PackCreationError::IoFailure(name.to_owned()));
         }
 
-        let _ = self.refresh_repository();
+        // Vanilla `createPack` only writes the directory; `listPacks` performs
+        // the next repository discovery without reloading function resources.
         Ok(())
     }
 
@@ -2422,11 +2423,18 @@ mod tests {
                 }
             })
         );
+        assert!(
+            !packs
+                .pack_infos()
+                .iter()
+                .any(|info| info.id == "file/probe")
+        );
+        let _ = packs.refresh_repository();
         let info = packs
             .pack_infos()
             .into_iter()
             .find(|info| info.id == "file/probe")
-            .expect("created pack should be discovered");
+            .expect("created pack should be discovered by repository refresh");
         assert_eq!(info.description, description);
         assert!(!info.incompatible);
         assert!(!packs.selected_packs().contains(&"file/probe".to_owned()));

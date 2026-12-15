@@ -266,6 +266,7 @@ fn encode_int_range(min: i32, max: i32) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use text_components::Modifier;
 
     #[test]
     fn created_metadata_uses_compact_current_minor_range() {

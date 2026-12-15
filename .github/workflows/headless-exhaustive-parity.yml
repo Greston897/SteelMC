@@ -8,6 +8,11 @@ on:
         required: false
         default: '0'
         type: string
+      only_phase:
+        description: 'Optional exact phase name (for example: brewing recipes); never full-suite evidence'
+        required: false
+        default: ''
+        type: string
   push:
     paths:
       - '.ci/headless_inventory.py'
@@ -16,6 +21,11 @@ on:
       - '.ci/snbt.py'
       - '.ci/test_headless_inventory.py'
       - '.github/workflows/headless-exhaustive-parity.yml'
+      - 'steel-core/src/block_entity/entities/brewing_stand.rs'
+      - 'steel-core/src/inventory/slots/brewing_slots.rs'
+      - 'steel-registry/build/recipes/brewing.rs'
+      - 'steel-registry/src/recipe/brewing.rs'
+      - 'steel-registry/src/recipe/registry.rs'
 
 permissions:
   contents: write
@@ -34,6 +44,7 @@ jobs:
       CARGO_BUILD_JOBS: 2
       PYTHONDONTWRITEBYTECODE: '1'
       SMOKE_SUBSET: ${{ inputs.smoke_subset || '2' }}
+      ONLY_PHASE: ${{ inputs.only_phase || '' }}
     steps:
       - uses: actions/checkout@v4
       - name: Unit, malformed-input and false-pass mutation tests
@@ -70,11 +81,15 @@ jobs:
       - name: Fetch verified official Vanilla 26.3 server
         run: python3 .ci/download_vanilla_server.py
       - name: Build actual Steel server executable
-        run: cargo build -p steel --profile evidence
+        run: cargo build --locked -p steel --profile evidence
       - name: Execute real Vanilla and Steel, bounded ticks, predicates and disk restart
         timeout-minutes: 110
         run: |
           set -o pipefail
+          extra_args=(--smoke-subset "$SMOKE_SUBSET")
+          if [ -n "$ONLY_PHASE" ]; then
+            extra_args=(--only-phase "$ONLY_PHASE")
+          fi
           python3 .ci/headless_runtime.py \
             --manifest /tmp/headless26/manifest.json \
             --pack /tmp/headless26/generated-pack \
@@ -82,7 +97,7 @@ jobs:
             --vanilla-jar "$GITHUB_WORKSPACE/server.jar" \
             --workdir "$RUNNER_TEMP/exhaustive-headless-worlds" \
             --output "$RUNNER_TEMP/exhaustive-headless-evidence" \
-            --smoke-subset "$SMOKE_SUBSET" \
+            "${extra_args[@]}" \
             2>&1 | tee "$RUNNER_TEMP/exhaustive-headless-runner.log"
       - name: Surface first concrete divergences
         if: always()
@@ -101,7 +116,7 @@ jobs:
           # Actions keeps only ten error annotations per step; prioritize the
           # implementation under test and publish both engines via summary.md.
           for engine in ('steel', 'vanilla'):
-            path = evidence / engine / 'results.json'
+              path = evidence / engine / 'results.json'
               if not path.exists():
                   continue
               report = json.loads(path.read_text())
@@ -114,6 +129,13 @@ jobs:
                   detail = json.dumps(row['detail'])[:1500].replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
                   print(f"::error title={engine} {row['status']} {row['group']}::{row['id']} {detail}")
           PY
+      - name: Publish bounded selected-scope evidence
+        if: success()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 .ci/report.py 'Exhaustive headless selected-scope evidence' \
+            "$RUNNER_TEMP/exhaustive-headless-evidence/summary.md"
       - name: Publish recoverable diagnostics on failure
         if: failure()
         env:

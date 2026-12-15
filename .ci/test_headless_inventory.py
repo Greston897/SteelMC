@@ -201,6 +201,24 @@ class OracleMutationTests(unittest.TestCase):
         self.assertEqual(report["groups"]["g"]["status"], runtime.ORACLE_ERROR)
         self.assertFalse(report["complete_vanilla_parity"])
 
+    def test_single_phase_pass_never_claims_full_suite_parity(self) -> None:
+        group = {
+            "status": runtime.PASS, "total": 279, "passed": 279,
+            "failed": 0, "oracle_errors": 0, "failures": [],
+        }
+        vanilla = {
+            "manifest_sha256": "x", "fatal": None, "scope_limited": True,
+            "only_phase": "brewing recipes", "groups": {"brewing_recipes": group},
+        }
+        steel = {
+            "fatal": None, "phase_errors": [], "scope_limited": True,
+            "only_phase": "brewing recipes", "groups": {"brewing_recipes": group},
+        }
+        report = runtime.comparison_report(vanilla, steel)
+        self.assertTrue(report["selected_scope_parity"])
+        self.assertFalse(report["complete_vanilla_parity"])
+        self.assertEqual(report["groups"]["brewing_recipes"]["steel"]["passed"], 279)
+
 
 class ManifestTests(unittest.TestCase):
     def test_live_manifest_invariants(self) -> None:

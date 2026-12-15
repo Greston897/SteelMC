@@ -43,11 +43,11 @@ def has_score(reply, value):
     return any(line.strip() == f'probe has {value} [ci]' for line in reply.splitlines())
 
 
-def wait_for_function(client, value, timeout=15):
+def wait_for_function(client, value, timeout=15, function='arena:probe'):
     deadline = time.monotonic() + timeout
     last = ''
     while time.monotonic() < deadline:
-        client.command('function arena:probe')
+        client.command(f'function {function}')
         last = client.command('scoreboard players get probe ci')
         if has_score(last, value):
             return
@@ -208,7 +208,7 @@ def run(binary, vanilla_jar, root, output, timeout):
         client.command('datapack list')
         client.command('scoreboard players set probe ci 0')
         client.command('datapack enable "file/created"')
-        wait_for_function(client, 303)
+        wait_for_function(client, 303, function='arena:created')
 
     try:
         boot('first')

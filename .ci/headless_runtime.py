@@ -411,6 +411,7 @@ class EngineRun:
         self, engine: str, manifest: dict[str, Any], binary: Path | None,
         vanilla_jar: Path | None, workdir: Path, output: Path, startup_timeout: float,
         oracle_report: dict[str, Any] | None, game_port: int, rcon_port: int,
+        only_phase: str | None = None,
     ):
         self.engine = engine
         self.vanilla = engine.startswith("vanilla")
@@ -432,6 +433,7 @@ class EngineRun:
         self.function_store_ok = True
         self.phase = "setup"
         self.phase_errors: list[dict[str, str]] = []
+        self.only_phase = only_phase
         self.fatal: str | None = None
 
     def boot(self, phase: str) -> None:
@@ -1233,6 +1235,10 @@ class EngineRun:
                 ("cooking recipes", self.test_cooking),
                 ("brewing recipes", self.test_brewing),
             ]
+            if self.only_phase is not None:
+                phases = [row for row in phases if row[0] == self.only_phase]
+                if not phases:
+                    raise ValueError(f"unknown phase {self.only_phase!r}")
             for name, callback in phases:
                 self.phase = name
                 print(f"[{self.engine}] phase: {name}", flush=True)
@@ -1249,7 +1255,7 @@ class EngineRun:
             self.boot("restart")
             self.command("tick freeze")
             self.command("tick rate 10000")
-            for name, callback in [
+            restart_phases = [] if self.only_phase is not None else [
                 ("block restart", lambda: self.test_blocks(pack_index["blocks_restart"], True)),
                 ("item/component restart", lambda: self.test_items_and_components(True)),
                 ("block entity restart", lambda: self.test_block_entities(True)),
@@ -1257,7 +1263,8 @@ class EngineRun:
                 ("biome restart", lambda: self.test_biomes(True)),
                 ("entity restart", lambda: self.test_entities(restart=True)),
                 ("effect restart", lambda: self.test_effects(True)),
-            ]:
+            ]
+            for name, callback in restart_phases:
                 self.phase = name
                 print(f"[{self.engine}] phase: {name}", flush=True)
                 try:
@@ -1287,6 +1294,8 @@ class EngineRun:
         report = {
             "schema": 1, "engine": self.engine, "manifest_sha256": self.manifest["manifest_sha256"],
             "scope": "real server; zero connected players; TCP/RCON/functions/ticks/disk restart",
+            "scope_limited": self.only_phase is not None,
+            "only_phase": self.only_phase,
             "seconds": round(time.monotonic() - started, 3),
             "fatal": self.fatal, "phase_errors": self.phase_errors, "groups": self.book.groups,
             "observations": self.book.observations, "selections": self.book.selections,
@@ -1365,10 +1374,18 @@ def comparison_report(vanilla: dict[str, Any], steel: dict[str, Any]) -> dict[st
             "failure_examples": [] if sgroup is None else sgroup["failures"][:25],
         }
     failed = [name for name, group in groups.items() if group["status"] != PASS]
+    selected_scope_parity = (
+        bool(groups) and not failed and not vanilla["fatal"]
+        and not steel["fatal"] and not steel.get("phase_errors")
+    )
+    scope_limited = vanilla.get("scope_limited", False) or steel.get("scope_limited", False)
     return {
         "schema": 1, "minecraft": "26.3", "manifest_sha256": vanilla["manifest_sha256"],
         "zero_players": True,
-        "complete_vanilla_parity": not failed and not vanilla["fatal"] and not steel["fatal"] and not steel.get("phase_errors"),
+        "scope_limited": scope_limited,
+        "only_phase": vanilla.get("only_phase"),
+        "selected_scope_parity": selected_scope_parity,
+        "complete_vanilla_parity": selected_scope_parity and not scope_limited,
         "vanilla_fatal": vanilla["fatal"], "steel_fatal": steel["fatal"],
         "steel_phase_errors": steel.get("phase_errors", []),
         "groups": groups, "non_passing_groups": failed,
@@ -1387,7 +1404,9 @@ def write_summary(path: Path, manifest: dict[str, Any], vanilla: dict[str, Any],
         f"- Manifest SHA-256: `{manifest['manifest_sha256']}`",
         f"- Official block-state cross-check: **{manifest['summary_validation']['summary_block_states']}**, domain mismatches: **0**",
         f"- Vanilla runtime: **{vanilla['seconds']} s**; Steel runtime: **{steel['seconds']} s**",
-        f"- Complete parity for this bounded headless scope: **{comparison['complete_vanilla_parity']}**",
+        f"- Selected-scope parity: **{comparison['selected_scope_parity']}**",
+        f"- Complete parity for the full headless suite: **{comparison['complete_vanilla_parity']}**",
+        f"- Scope-limited run: **{comparison['scope_limited']}** ({comparison['only_phase'] or 'all phases'})",
         f"- Connected Minecraft players: **0**", "",
         "| Group | Vanilla | Steel | Cases | Steel passed |",
         "|---|---|---|---:|---:|",
@@ -1429,7 +1448,10 @@ def main() -> None:
     parser.add_argument("--rcon-port", type=int, default=25595)
     parser.add_argument("--engine", choices=["both", "vanilla", "steel"], default="both")
     parser.add_argument("--smoke-subset", type=int, default=0, help="runner diagnostics only; never exhaustive evidence")
+    parser.add_argument("--only-phase", help="run one named phase across its complete manifest; never full-suite evidence")
     args = parser.parse_args()
+    if args.only_phase and args.smoke_subset:
+        parser.error("--only-phase and --smoke-subset are mutually exclusive")
     manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
     if args.smoke_subset:
         manifest = smoke_subset(manifest, args.smoke_subset)
@@ -1453,6 +1475,7 @@ def main() -> None:
         vanilla_report = EngineRun(
             "vanilla-26.3", manifest, None, args.vanilla_jar.resolve(), vanilla_work,
             args.output / "vanilla", args.startup_timeout, None, args.game_port, args.rcon_port,
+            args.only_phase,
         ).execute(pack_index)
         print(json.dumps({"engine": "vanilla", "fatal": vanilla_report["fatal"],
                           "groups": {k: v["status"] for k, v in vanilla_report["groups"].items()}}, indent=2), flush=True)
@@ -1466,13 +1489,16 @@ def main() -> None:
         steel_report = EngineRun(
             "steel", manifest, args.binary.resolve(), None, steel_work,
             args.output / "steel", args.startup_timeout, vanilla_report, args.game_port, args.rcon_port,
+            args.only_phase,
         ).execute(pack_index)
         comparison = comparison_report(vanilla_report, steel_report)
         (args.output / "comparison.json").write_text(json.dumps(comparison, indent=2) + "\n", encoding="utf-8")
         write_summary(args.output / "summary.md", manifest, vanilla_report, steel_report, comparison)
-        print(json.dumps({"complete": comparison["complete_vanilla_parity"],
+        print(json.dumps({"selected_scope_parity": comparison["selected_scope_parity"],
+                          "complete": comparison["complete_vanilla_parity"],
+                          "scope_limited": comparison["scope_limited"],
                           "non_passing_groups": comparison["non_passing_groups"]}, indent=2), flush=True)
-        if not comparison["complete_vanilla_parity"]:
+        if not comparison["selected_scope_parity"]:
             sys.exit(1)
     elif vanilla_report and (vanilla_report["fatal"] or any(g["status"] != PASS for g in vanilla_report["groups"].values())):
         sys.exit(1)
