@@ -1429,7 +1429,7 @@ impl BlockBehavior for BrewingStandBlock {
         };
         let inventory = Arc::clone(&player.inventory);
         player.open_menu(TextComponent::plain("Brewing Stand"), move |context| {
-            brewing_stand(inventory, context.container_id, container)
+            brewing_stand(inventory, context.container_id, container, context.world)
         });
         InteractionResult::Success
     }

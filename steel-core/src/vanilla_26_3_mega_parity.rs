@@ -1657,7 +1657,7 @@ fn vanilla_26_3_grand_unified_full_server_parity_and_no_lag_suite() {
     let _m_shulker = shulker_box(Arc::clone(&inv), 14, sc27_shulker);
     let _m_disp = dispenser(Arc::clone(&inv), 9, sc9);
     let _m_hop = hopper(Arc::clone(&inv), 10, Arc::clone(&sc5));
-    let _m_brew = brewing_stand(Arc::clone(&inv), 11, sc5);
+    let _m_brew = brewing_stand(Arc::clone(&inv), 11, sc5, &world);
     let _m_lect = lectern(12, sc1);
     let _m_furnace = furnace_menu(
         Arc::clone(&inv),

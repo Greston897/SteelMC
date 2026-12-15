@@ -21,7 +21,7 @@ use steel_protocol::packets::game::CDebugChunkValue;
 use steel_protocol::packets::game::CDebugEntityValue;
 use steel_protocol::packets::game::CDebugEvent;
 use steel_protocol::packets::game::DebugSubscriptionUpdate;
-use steel_registry::loot_table::LootTableRef;
+
 use steel_registry::sound_event::SoundEventHolder;
 use steel_registry::vanilla_particle_types::{BUBBLE, SPLASH};
 
@@ -444,20 +444,20 @@ impl World {
     /// A blast rolls one table per destroyed block, and a creeper or a water wave
     /// adds hundreds of rolls per tick. Building `Identifier::vanilla` there
     /// allocated a `String` and then hashed it for the registry lookup, so the
-    /// resolved table is remembered per block path; block paths are static registry
-    /// strings, so the map never changes once warm.
-    fn vanilla_block_loot_table(path: &'static str) -> Option<LootTableRef> {
-        static CACHE: LazyLock<FxHashMap<&'static str, Option<LootTableRef>>> =
-            LazyLock::new(|| {
-                let mut cache = FxHashMap::default();
-                for (_, block) in REGISTRY.blocks.iter() {
-                    let key =
-                        steel_utils::Identifier::vanilla(format!("blocks/{}", block.key.path));
-                    cache.insert(block.key.path.as_ref(), REGISTRY.loot_tables.by_key(&key));
-                }
-                cache
-            });
-        CACHE.get(path).copied().flatten()
+    /// conventional key is remembered per block path; the table itself is always
+    /// resolved from the world's active data-pack generation.
+    fn vanilla_block_loot_table(path: &'static str) -> Option<&'static Identifier> {
+        static CACHE: LazyLock<FxHashMap<&'static str, Option<Identifier>>> = LazyLock::new(|| {
+            REGISTRY
+                .blocks
+                .iter()
+                .map(|(_, block)| {
+                    let key = Identifier::vanilla(format!("blocks/{}", block.key.path));
+                    (block.key.path.as_ref(), Some(key))
+                })
+                .collect()
+        });
+        CACHE.get(path).and_then(Option::as_ref)
     }
 
     pub(super) fn default_block_drops(
@@ -465,16 +465,24 @@ impl World {
         context: &BlockLootContext<'_>,
     ) -> Vec<ItemStack> {
         let block = state.get_block();
-        let loot_table = if let Some(loot_table) = block.config.loot_table {
-            loot_table
+        let world = context.world();
+        let resources = world.data_resources();
+        let loot_table_key = if let Some(loot_table) = block.config.loot_table {
+            &loot_table.key
         } else {
             let Some(loot_table) = Self::vanilla_block_loot_table(&block.key.path) else {
                 return Vec::new();
             };
             loot_table
         };
+        let table = resources.as_ref().map_or_else(
+            || REGISTRY.loot_tables.by_key(loot_table_key),
+            |resources| resources.loot_tables.by_key(loot_table_key),
+        );
+        let Some(table) = table else {
+            return Vec::new();
+        };
 
-        let world = context.world();
         let mut rng = rand::rng();
         let mut ctx = LootContext::new(&mut rng)
             .with_luck(context.luck())
@@ -495,6 +503,11 @@ impl World {
         if let Some(snapshot) = block_entity_snapshot.as_ref() {
             ctx = ctx.with_block_entity(snapshot.as_loot_ref());
         }
+        if let Some(resources) = resources {
+            ctx = ctx
+                .with_loot_tables(Arc::clone(&resources.loot_tables))
+                .with_recipes(Arc::clone(&resources.recipes));
+        }
         let entity_equipment = context.entity().and_then(loot_equipment);
         if let Some(entity) = context.entity() {
             ctx = ctx.with_this_entity(entity_loot_ref(entity, entity_equipment.as_ref()));
@@ -512,10 +525,10 @@ impl World {
             ctx = ctx
                 .with_score_resolver(&score_resolver)
                 .with_storage_resolver(&storage_resolver);
-            return loot_table.get_random_items(&mut ctx);
+            return table.get_random_items(&mut ctx);
         }
 
-        loot_table.get_random_items(&mut ctx)
+        table.get_random_items(&mut ctx)
     }
 
     /// Plays a sound at a specific position, broadcasting to nearby players.

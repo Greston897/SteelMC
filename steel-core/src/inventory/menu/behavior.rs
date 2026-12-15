@@ -107,6 +107,10 @@ impl MenuBehavior {
             .any(|container| container.container_id() == id)
     }
 
+    pub(crate) fn containers(&self) -> &[ContainerRef] {
+        &self.container_refs
+    }
+
     /// Locks all containers referenced by slots in this menu.
     #[must_use]
     pub fn lock_all_containers(&self) -> ContainerLockGuard {

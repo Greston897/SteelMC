@@ -3,15 +3,16 @@ use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::time::SystemTime;
+use steel_registry::advancement::Advancement;
 use steel_registry::advancement::AdvancementRequirement;
-use steel_registry::advancement::registry::AdvancementRef;
+use steel_utils::Identifier;
 
 /// represent a map of all progress made for advancement of a specific player
 #[derive(Debug, Default, Clone)]
 pub struct AdvancementProgressMap {
     /// A map of all advancement progress for the player.
-    map: FxHashMap<AdvancementRef, usize>,
-    order: Vec<(AdvancementRef, AdvancementProgress)>,
+    map: FxHashMap<Identifier, usize>,
+    order: Vec<(Identifier, AdvancementProgress)>,
 }
 
 impl AdvancementProgressMap {
@@ -19,14 +20,17 @@ impl AdvancementProgressMap {
     #[must_use]
     pub fn get_mut_or_start_progress(
         &mut self,
-        advancement: AdvancementRef,
+        advancement: &Advancement,
     ) -> &mut AdvancementProgress {
-        let idx = self.map.entry(advancement).or_insert_with(|| {
-            let mut progress = AdvancementProgress::default();
-            progress.update(advancement.requirements());
-            self.order.push((advancement, progress));
-            self.order.len() - 1
-        });
+        let idx = self
+            .map
+            .entry(advancement.key().clone())
+            .or_insert_with(|| {
+                let mut progress = AdvancementProgress::default();
+                progress.update(advancement.requirements());
+                self.order.push((advancement.key().clone(), progress));
+                self.order.len() - 1
+            });
         if let Some(progress) = self.order.get_mut(*idx) {
             &mut progress.1
         } else {
@@ -35,18 +39,14 @@ impl AdvancementProgressMap {
     }
 
     /// Replaces the progress of an advancement with persisted state.
-    pub fn start_progress(
-        &mut self,
-        advancement: AdvancementRef,
-        mut progress: AdvancementProgress,
-    ) {
+    pub fn start_progress(&mut self, advancement: &Advancement, mut progress: AdvancementProgress) {
         progress.update(advancement.requirements());
-        if let Some(&idx) = self.map.get(&advancement) {
+        if let Some(&idx) = self.map.get(advancement.key()) {
             self.order[idx].1 = progress;
         } else {
             let idx = self.order.len();
-            self.order.push((advancement, progress));
-            self.map.insert(advancement, idx);
+            self.order.push((advancement.key().clone(), progress));
+            self.map.insert(advancement.key().clone(), idx);
         }
     }
 
@@ -59,9 +59,10 @@ impl AdvancementProgressMap {
 
     /// insert a new advancement to the progress map
     #[inline]
-    pub fn insert(&mut self, advancement: AdvancementRef, progress: AdvancementProgress) {
-        self.order.push((advancement, progress));
-        self.map.insert(advancement, self.order.len() - 1);
+    pub fn insert(&mut self, advancement: &Advancement, progress: AdvancementProgress) {
+        self.order.push((advancement.key().clone(), progress));
+        self.map
+            .insert(advancement.key().clone(), self.order.len() - 1);
     }
 
     /// return the len of the map
@@ -81,19 +82,32 @@ impl AdvancementProgressMap {
     /// return whether the advancement has a progress instance
     #[must_use]
     #[inline]
-    pub fn has_progress(&self, advancement: AdvancementRef) -> bool {
-        self.map.contains_key(&advancement)
+    pub fn has_progress(&self, advancement: &Advancement) -> bool {
+        self.map.contains_key(advancement.key())
     }
 
     /// return the progress of a specific advancement
     #[must_use]
     #[inline]
-    pub fn get_progress(&self, advancement: AdvancementRef) -> Option<&AdvancementProgress> {
-        self.map.get(&advancement).map(|&i| &self.order[i].1)
+    pub fn get_progress(&self, advancement: &Advancement) -> Option<&AdvancementProgress> {
+        self.map.get(advancement.key()).map(|&i| &self.order[i].1)
+    }
+
+    /// Looks up progress by its stable resource key across reload generations.
+    #[must_use]
+    pub fn get_progress_by_key(&self, key: &Identifier) -> Option<&AdvancementProgress> {
+        self.map.get(key).map(|&index| &self.order[index].1)
+    }
+
+    /// Reconciles requirements after a datapack changes an existing advancement.
+    pub fn reconcile(&mut self, key: &Identifier, advancement: &Advancement) {
+        if let Some(&index) = self.map.get(key) {
+            self.order[index].1.update(advancement.requirements());
+        }
     }
 
     /// return an iterator over all the progress made using the order of insertion
-    pub fn iter(&self) -> impl Iterator<Item = &(AdvancementRef, AdvancementProgress)> {
+    pub fn iter(&self) -> impl Iterator<Item = &(Identifier, AdvancementProgress)> {
         self.order.iter()
     }
 }

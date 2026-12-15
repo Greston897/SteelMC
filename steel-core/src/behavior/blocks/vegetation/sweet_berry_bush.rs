@@ -148,6 +148,7 @@ impl BlockBehavior for SweetBerryBushBlock {
         let mut rng = rand::rng();
 
         let items = drop_from_block_interact_loot_table(
+            world,
             &vanilla_loot_tables::HARVEST_SWEET_BERRY_BUSH,
             state,
             world.get_block_entity(pos),

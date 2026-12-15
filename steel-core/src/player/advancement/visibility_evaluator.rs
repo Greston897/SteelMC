@@ -1,10 +1,11 @@
 use crate::player::advancement::PlayerAdvancement;
-use steel_registry::REGISTRY;
-use steel_registry::advancement::registry::{AdvancementNodeRef, AdvancementRef};
+use steel_registry::advancement::Advancement;
+use steel_registry::advancement::registry::{AdvancementNode, AdvancementRegistry};
+use steel_utils::Identifier;
 
 static VISIBILITY_DEPTH: usize = 3;
 
-fn evaluate_visibility_rule(advancement: AdvancementRef, is_done: bool) -> VisibilityRule {
+fn evaluate_visibility_rule(advancement: &Advancement, is_done: bool) -> VisibilityRule {
     let display = advancement.display();
     display.map_or(VisibilityRule::Hide, |display| {
         if is_done {
@@ -17,7 +18,7 @@ fn evaluate_visibility_rule(advancement: AdvancementRef, is_done: bool) -> Visib
     })
 }
 
-/// `ascendants` variable is working like a stack so this is why we do `.rev().take(VISIBILITY_DEPTH)`
+/// `ascendants` acts as a stack; only the nearest three rules affect visibility.
 fn evaluate_visibility_for_unfinished_node(ascendants: &[VisibilityRule]) -> bool {
     for visibility in ascendants.iter().rev().take(VISIBILITY_DEPTH) {
         match visibility {
@@ -29,61 +30,57 @@ fn evaluate_visibility_for_unfinished_node(ascendants: &[VisibilityRule]) -> boo
     false
 }
 
-/// Recursively evaluates the visibility of an advancement and all of its
-/// descendants.
-///
-/// The current node's completion state and display visibility rule are added
-/// to `ascendants` while its children are evaluated. Once all descendants
-/// have been processed, the node is visible if it or any descendant is
-/// complete, or if the inherited visibility rules allow unfinished nodes to
-/// remain visible.
-///
-/// `is_done_test` determines whether each advancement is complete, while
-/// `output` receives the final visibility result for each visited node.
-///
-/// Returns `true` if this node or any of its descendants is complete.
-pub(super) fn evaluate_visibility_with_rules(
-    node: AdvancementNodeRef,
+fn evaluate_node(
+    tree: &AdvancementRegistry,
+    node_index: usize,
     player_advancement: &mut PlayerAdvancement,
     ascendants: &mut Vec<VisibilityRule>,
-    is_done_test: &mut impl FnMut(&mut PlayerAdvancement, AdvancementNodeRef) -> bool,
-    output: &mut impl FnMut(&mut PlayerAdvancement, AdvancementNodeRef, bool),
+    is_done_test: &mut impl FnMut(&mut PlayerAdvancement, &AdvancementNode) -> bool,
+    output: &mut impl FnMut(&mut PlayerAdvancement, AdvancementNode, bool),
 ) -> bool {
-    let tree = REGISTRY.advancements.nodes();
+    let Some(node) = tree.get_by_idx(node_index) else {
+        return false;
+    };
     let is_self_done = is_done_test(player_advancement, node);
-    let descendant_visibility = evaluate_visibility_rule(node.value(), is_self_done);
+    let descendant_visibility = evaluate_visibility_rule(&node.value(), is_self_done);
     let mut is_self_or_descendant_done = is_self_done;
     ascendants.push(descendant_visibility);
-
     for child in node.children() {
-        is_self_or_descendant_done |= evaluate_visibility_with_rules(
-            &tree[child],
+        is_self_or_descendant_done |= evaluate_node(
+            tree,
+            child,
             player_advancement,
             ascendants,
             is_done_test,
             output,
         );
     }
-
     let visibility =
         is_self_or_descendant_done || evaluate_visibility_for_unfinished_node(ascendants);
     ascendants.pop();
-    output(player_advancement, node, visibility);
+    output(player_advancement, node.clone(), visibility);
     is_self_or_descendant_done
 }
 
 pub(crate) fn evaluate_visibility(
-    node: AdvancementNodeRef,
+    tree: &AdvancementRegistry,
+    root: &Identifier,
     player_advancement: &mut PlayerAdvancement,
-    is_done: &mut impl FnMut(&mut PlayerAdvancement, AdvancementNodeRef) -> bool,
-    output: &mut impl FnMut(&mut PlayerAdvancement, AdvancementNodeRef, bool),
+    is_done: &mut impl FnMut(&mut PlayerAdvancement, &AdvancementNode) -> bool,
+    output: &mut impl FnMut(&mut PlayerAdvancement, AdvancementNode, bool),
 ) -> bool {
-    let root = REGISTRY.advancements.root(node);
-    let mut visibility_stack: Vec<VisibilityRule> = Vec::new();
-    evaluate_visibility_with_rules(
-        root,
+    let Some(root_index) = tree
+        .nodes()
+        .iter()
+        .position(|node| node.value().key() == root)
+    else {
+        return false;
+    };
+    evaluate_node(
+        tree,
+        root_index,
         player_advancement,
-        &mut visibility_stack,
+        &mut Vec::new(),
         is_done,
         output,
     )

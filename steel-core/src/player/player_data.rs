@@ -603,9 +603,9 @@ impl PersistentPlayerData {
             self.warden_spawn_tracker.cooldown_ticks,
         ));
 
-        player
-            .advancements
-            .lock()
-            .apply_persisted_progress(self.advancements.iter().cloned());
+        player.advancements.lock().apply_persisted_progress(
+            &player.data_resources().advancements,
+            self.advancements.iter().cloned(),
+        );
     }
 }

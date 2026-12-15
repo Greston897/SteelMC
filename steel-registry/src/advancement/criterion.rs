@@ -1,3 +1,4 @@
+use serde_json::Value;
 use steel_utils::Identifier;
 
 /// A criterion generated from the vanilla data pack.
@@ -8,13 +9,21 @@ use steel_utils::Identifier;
 /// inside a single criterion is not modelled yet.
 pub struct SimpleCriterion {
     trigger: Identifier,
-    instance: String,
+    instance: Value,
 }
 
 impl SimpleCriterion {
-    /// Creates a criterion for `trigger` from its raw JSON instance.
+    /// Creates a compiled criterion, decoding its generated JSON once at registry initialization.
     #[must_use]
-    pub const fn new(trigger: Identifier, instance: String) -> Self {
+    pub fn new(trigger: Identifier, instance: String) -> Self {
+        let instance = serde_json::from_str(&instance)
+            .expect("generated advancement criterion must contain valid JSON");
+        Self { trigger, instance }
+    }
+
+    /// Creates a runtime criterion from an already decoded data-pack value.
+    #[must_use]
+    pub const fn from_value(trigger: Identifier, instance: Value) -> Self {
         Self { trigger, instance }
     }
 }
@@ -22,9 +31,9 @@ impl SimpleCriterion {
 impl CriterionTriggerInstance for SimpleCriterion {}
 
 impl SimpleCriterion {
-    /// Returns the raw JSON instance vanilla stores next to the trigger.
+    /// Returns the predecoded predicate instance.
     #[must_use]
-    pub fn instance(&self) -> &str {
+    pub const fn instance(&self) -> &Value {
         &self.instance
     }
 }
@@ -34,7 +43,7 @@ impl AnyCriterion for SimpleCriterion {
         self.trigger.clone()
     }
 
-    fn instance(&self) -> Option<&str> {
+    fn instance(&self) -> Option<&Value> {
         Some(&self.instance)
     }
 }
@@ -56,11 +65,9 @@ impl CriterionTrigger<ImpossibleInstance> for ImpossibleTrigger {
 pub trait AnyCriterion: Send + Sync {
     fn id(&self) -> Identifier;
 
-    /// Returns the raw JSON instance, when the criterion was generated from data.
-    ///
-    /// Vanilla parses this into a typed predicate; Steel keeps it verbatim and
-    /// evaluates it lazily against the event that fired the trigger.
-    fn instance(&self) -> Option<&str> {
+    /// Returns the predicate JSON decoded during registry/resource preparation.
+    /// Trigger evaluation never parses JSON on the game tick.
+    fn instance(&self) -> Option<&Value> {
         None
     }
 }

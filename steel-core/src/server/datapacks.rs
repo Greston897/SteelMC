@@ -48,7 +48,11 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-use steel_utils::Identifier;
+use steel_registry::{
+    advancement::{datapack::load_data_pack_advancements, registry::AdvancementRegistry},
+    loot_table::{LootTableRegistry, load_data_pack_loot_tables},
+    recipe::{RecipeRegistry, load_data_pack_recipe},
+};
 use steel_utils::locks::SyncMutex;
 use steel_utils::version;
 use text_components::{Modifier, TextComponent};
@@ -318,6 +322,15 @@ pub(crate) struct FunctionPackSnapshot {
     load_pending: AtomicBool,
 }
 
+/// Fully decoded candidate; nothing here has touched live gameplay state.
+pub(crate) struct PreparedPackReload {
+    /// Discovery result published only after the whole candidate validates.
+    index: Option<Arc<FunctionPackIndex>>,
+    functions: FunctionPackSnapshot,
+    pub(crate) resources: DataResourceSnapshot,
+    tags: RegistryTagFiles,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(untagged)]
 enum TagEntry {
@@ -386,6 +399,10 @@ struct PackResources {
     macros: BTreeMap<Identifier, MacroDef>,
     tags: BTreeMap<Identifier, PackTag>,
     registry_tags: BTreeMap<Identifier, Vec<TagLayer>>,
+    recipes: BTreeMap<Identifier, String>,
+    loot_tables: BTreeMap<Identifier, String>,
+    predicates: BTreeMap<Identifier, String>,
+    advancements: BTreeMap<Identifier, String>,
     overlays: Vec<OverlayDef>,
     filter: Option<FilterDef>,
 }
@@ -583,6 +600,14 @@ enum TreeKind {
     /// folder name is carried alongside so `minecraft:tags/block/foo.json`
     /// becomes `minecraft:block/foo`.
     RegistryTags,
+    /// `recipe/**.json`
+    Recipes,
+    /// `loot_table/**.json`
+    LootTables,
+    /// `predicate/**.json`
+    Predicates,
+    /// `advancement/**.json`
+    Advancements,
 }
 
 fn load_tree(
@@ -672,6 +697,19 @@ fn load_resource(
     source: &str,
     kind: TreeKind,
 ) {
+    match kind {
+        TreeKind::Recipes => state.recipes.insert(key, text.to_owned()),
+        TreeKind::LootTables => state.loot_tables.insert(key, text.to_owned()),
+        TreeKind::Predicates => state.predicates.insert(key, text.to_owned()),
+        TreeKind::Advancements => state.advancements.insert(key, text.to_owned()),
+        _ => None,
+    };
+    if matches!(
+        kind,
+        TreeKind::Recipes | TreeKind::LootTables | TreeKind::Predicates | TreeKind::Advancements
+    ) {
+        return;
+    }
     if kind == TreeKind::FunctionTags {
         match serde_json::from_str::<PackTag>(text) {
             Ok(tag) => {
@@ -966,6 +1004,19 @@ fn load_zip(
                     Some(relative) => (relative, TreeKind::Functions, None),
                     None => continue,
                 }
+            } else if let Some((relative, kind)) = [
+                ("recipe/", TreeKind::Recipes),
+                ("loot_table/", TreeKind::LootTables),
+                ("predicate/", TreeKind::Predicates),
+                ("advancement/", TreeKind::Advancements),
+            ]
+            .into_iter()
+            .find_map(|(prefix, kind)| resource.strip_prefix(prefix).map(|path| (path, kind)))
+            {
+                match relative.strip_suffix(".json") {
+                    Some(relative) => (relative, kind, None),
+                    None => continue,
+                }
             } else if let Some(relative) = resource.strip_prefix("tags/function/") {
                 match relative.strip_suffix(".json") {
                     Some(relative) => (relative, TreeKind::FunctionTags, None),
@@ -1102,17 +1153,21 @@ impl FunctionPacks {
         };
         let allowed = Self::allowed_symlinks(&root);
         let index = Self::prepare_index(&root, &allowed);
-        self.index.store(Arc::new(index));
-        let index = self.index.load();
-        let mut persisted = self.selection.lock();
-        let selected = Self::rebuild_selected(&index, &persisted.enabled);
-        self.commit_selected(&index, &mut persisted, &selected);
-        // Vanilla `PackRepository.reload` also reloads function resources;
-        // publish a fresh snapshot so `commands()` reflects the new files.
-        let snapshot = Self::build_snapshot(&index, &selected);
-        let count = snapshot.functions.len();
-        self.state.store(Arc::new(snapshot));
-        count
+        let selected = {
+            let persisted = self.selection.lock();
+            Self::rebuild_selected(&index, &persisted.enabled)
+        };
+        let prepared = match Self::prepare_from_index(&index, &selected) {
+            Ok(mut prepared) => {
+                prepared.index = Some(Arc::new(index));
+                prepared
+            }
+            Err(error) => {
+                log::error!("Data pack reload failed; keeping previous resources: {error}");
+                return 0;
+            }
+        };
+        self.publish_prepared(prepared)
     }
 
     /// Merges the registry tag files of every selected pack, in selection order.
@@ -1135,34 +1190,61 @@ impl FunctionPacks {
         files
     }
 
-    /// Prepares resources off the async executor without publishing them.
-    /// Cancelling the caller may leave the blocking read running, but cannot
-    /// apply its result.
-    pub(crate) async fn prepare_reload(&self) -> Result<Option<FunctionPackSnapshot>, String> {
+    /// Prepares and validates every typed resource off the tick thread without
+    /// publishing partial state.
+    pub(crate) async fn prepare_reload(&self) -> Result<Option<PreparedPackReload>, String> {
         let Some(root) = self.root.clone() else {
             return Ok(None);
         };
         let allowed = Self::allowed_symlinks(&root);
         let enabled = self.selection.lock().enabled.clone();
-        let root_clone = root.clone();
-        let index = spawn_blocking(move || Self::prepare_index(&root_clone, &allowed))
-            .await
-            .map_err(|error| format!("function-pack loading task: {error}"))?;
-        self.index.store(Arc::new(index));
-        let index = self.index.load();
-        let selected = Self::rebuild_selected(&index, &enabled);
-        let tags = Self::collect_registry_tags(&index, &selected);
-        // Vanilla applies tags before anything else observes the reload, so the
-        // overlays are installed here, still off the tick thread. A selected pack
-        // set with no tag files restores the baked vanilla tags.
+        let prepared = spawn_blocking(move || {
+            let index = Self::prepare_index(&root, &allowed);
+            let selected = Self::rebuild_selected(&index, &enabled);
+            let mut prepared = Self::prepare_from_index(&index, &selected)?;
+            prepared.index = Some(Arc::new(index));
+            Ok::<_, String>(prepared)
+        })
+        .await
+        .map_err(|error| format!("data-pack loading task: {error}"))??;
+        Ok(Some(prepared))
+    }
+
+    fn prepare_from_index(
+        index: &FunctionPackIndex,
+        selected: &[String],
+    ) -> Result<PreparedPackReload, String> {
+        let functions = Self::build_snapshot(index, selected);
+        let tags = Self::collect_registry_tags(index, selected);
+        let resources = DataResourceSnapshot::prepare(index, selected, &functions, &tags)?;
+        Ok(PreparedPackReload {
+            index: None,
+            functions,
+            resources,
+            tags,
+        })
+    }
+
+    pub(crate) fn publish_prepared(&self, prepared: PreparedPackReload) -> usize {
+        let PreparedPackReload {
+            index,
+            functions,
+            resources,
+            tags,
+        } = prepared;
+        // Compatibility mirrors are fully installed before the single typed
+        // generation becomes visible. Readers using `data_resources()` therefore
+        // never observe a half-published candidate.
+        let summary = install_tag_overlays(&tags);
         if tags.tag_count() > 0 {
-            let summary = self.apply_tag_snapshot(tags);
             log::info!("Reloaded registry tags: {summary}");
-        } else {
-            Self::clear_all_tag_overlays();
-            self.swap_tags(Arc::new(TagRegistrySnapshot::default()));
         }
-        Ok(Some(Self::build_snapshot(&index, &selected)))
+        if let Some(index) = index {
+            self.index.store(index);
+        }
+        let count = self.publish(functions);
+        self.registries.current.store(Arc::new(resources));
+        count
     }
 
     /// Drops every registry's data-pack tag overlay, restoring baked tags.
@@ -1253,6 +1335,23 @@ impl FunctionPacks {
                     None,
                     allowed_symlinks,
                 );
+                for (folder, kind) in [
+                    ("recipe", TreeKind::Recipes),
+                    ("loot_table", TreeKind::LootTables),
+                    ("predicate", TreeKind::Predicates),
+                    ("advancement", TreeKind::Advancements),
+                ] {
+                    let base = namespace.path().join(folder);
+                    load_tree(
+                        &mut resources,
+                        &namespace_name,
+                        &base,
+                        &base,
+                        kind,
+                        None,
+                        allowed_symlinks,
+                    );
+                }
                 let tags = namespace.path().join("tags/function");
                 load_tree(
                     &mut resources,
@@ -1412,7 +1511,23 @@ impl FunctionPacks {
         persisted: &mut DataPackSelection,
         selected: &[String],
     ) {
-        let snapshot = Self::build_snapshot(index, selected);
+        let prepared = match Self::prepare_from_index(index, selected) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                log::error!(
+                    "Couldn't prepare selected data packs; keeping previous resources: {error}"
+                );
+                return;
+            }
+        };
+        let snapshot = prepared.functions;
+        if prepared.tags.tag_count() > 0 {
+            let summary = install_tag_overlays(&prepared.tags);
+            log::info!("Reloaded registry tags: {summary}");
+        } else {
+            Self::clear_all_tag_overlays();
+        }
+        self.registries.current.store(Arc::new(prepared.resources));
         persisted.enabled = selected.to_vec();
         persisted.disabled = index
             .available_ids()
@@ -1694,49 +1809,9 @@ impl FunctionPacks {
         }
     }
 
-    /// Atomically replaces the recipes registry. Readers on the tick thread
-    /// observe either the old or the new registry, never a mix.
-    pub fn swap_recipes(&self, next: Arc<RecipeRegistrySnapshot>) {
-        self.registries.recipes.store(Arc::new(next));
-    }
-
-    /// Atomically replaces the loot tables registry.
-    pub fn swap_loot_tables(&self, next: Arc<LootTableRegistrySnapshot>) {
-        self.registries.loot_tables.store(Arc::new(next));
-    }
-
-    /// Atomically replaces the advancements registry.
-    pub fn swap_advancements(&self, next: Arc<AdvancementRegistrySnapshot>) {
-        self.registries.advancements.store(Arc::new(next));
-    }
-
-    /// Atomically replaces the tags registry snapshot.
-    ///
-    /// The snapshot is the raw view of the loaded files; [`Self::apply_tag_snapshot`]
-    /// is what actually installs the resolved tags into the game registries.
-    pub fn swap_tags(&self, next: Arc<TagRegistrySnapshot>) {
-        self.registries.tags.store(Arc::new(next));
-    }
-
-    /// Resolves the selected packs' registry tag files and installs them.
-    ///
-    /// Runs the whole resolution off the tick thread (callers wrap it in
-    /// `spawn_blocking`): each tag is rebuilt from its `replace`/`#tag` layers,
-    /// unresolved optional entries are dropped, cycles are broken the way
-    /// vanilla's `TagLoader` breaks them, and the result is published into the
-    /// game registries as a lock-free overlay.
-    ///
-    /// Returns a human-readable count of what was replaced.
-    pub(crate) fn apply_tag_snapshot(&self, files: RegistryTagFiles) -> String {
-        let summary = install_tag_overlays(&files);
-        // The snapshot records the resolved overlay per registry so callers can
-        // report what the reload published without re-reading the registries.
-        let entries = steel_registry::REGISTRY
-            .tag_overlay_summary()
-            .into_iter()
-            .collect();
-        self.swap_tags(Arc::new(TagRegistrySnapshot { entries }));
-        summary
+    /// Returns the coherent typed data-resource generation.
+    pub fn data_resources(&self) -> Arc<DataResourceSnapshot> {
+        self.registries.current.load_full()
     }
 }
 
@@ -1751,66 +1826,137 @@ enum PlaceError {
     AnchorNotSelected(String),
 }
 
-/// Runtime-registries that can be reloaded without blocking the tick thread.
-///
-/// Each registry is wrapped in `ArcSwap` so readers perform a single
-/// lock-free pointer load on the hot path, while `/reload` publishes a brand
-/// new registry atomically. Readers never see a partially-written registry and
-/// never block on a writer.
-///
-/// Vanilla `/reload` rebuilds recipes, loot tables, advancements, and tags from
-/// data packs. Steel's baked registries are immutable at startup; this struct
-/// provides the atomic swap target for a future data-pack-driven reload
-/// without requiring `parking_lot` mutexes on the tick path.
+/// One coherent, fully typed resource generation shared by gameplay consumers.
+#[derive(Clone)]
+pub struct DataResourceSnapshot {
+    /// Effective baked + selected-pack recipes.
+    pub recipes: Arc<RecipeRegistry>,
+    /// Effective baked + selected-pack loot tables with prevalidated links.
+    pub loot_tables: Arc<LootTableRegistry>,
+    /// Positioned advancement tree with predecoded criteria and resolved rewards.
+    pub advancements: Arc<AdvancementRegistry>,
+    /// Effective resolved registry tags (`registry/tag` -> member keys).
+    pub tags: BTreeMap<Identifier, Vec<Identifier>>,
+}
+
+impl std::fmt::Debug for DataResourceSnapshot {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> FmtResult {
+        formatter
+            .debug_struct("DataResourceSnapshot")
+            .field("recipes", &self.recipes.len())
+            .field("advancements", &self.advancements.advancements().len())
+            .field("tags", &self.tags.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for DataResourceSnapshot {
+    fn default() -> Self {
+        Self {
+            recipes: Arc::new(steel_registry::REGISTRY.recipes.clone()),
+            loot_tables: Arc::new(steel_registry::REGISTRY.loot_tables.clone()),
+            advancements: Arc::new(steel_registry::REGISTRY.advancements.clone()),
+            tags: prepare_all_registry_tags(&RegistryTagFiles::default()),
+        }
+    }
+}
+
+impl DataResourceSnapshot {
+    fn prepare(
+        index: &FunctionPackIndex,
+        selected: &[String],
+        functions: &FunctionPackSnapshot,
+        tag_files: &RegistryTagFiles,
+    ) -> Result<Self, String> {
+        use steel_registry::{REGISTRY, RegistryExt as _};
+
+        let mut recipes = BTreeMap::new();
+        let mut loot_tables = BTreeMap::new();
+        let mut predicates = BTreeMap::new();
+        let mut advancements = BTreeMap::new();
+        for id in selected {
+            let Some(pack) = index.get(id) else {
+                continue;
+            };
+            for (source, target) in [
+                (&pack.recipes, &mut recipes),
+                (&pack.loot_tables, &mut loot_tables),
+                (&pack.predicates, &mut predicates),
+                (&pack.advancements, &mut advancements),
+            ] {
+                for (key, text) in source {
+                    target.insert(key.clone(), text.clone());
+                }
+            }
+        }
+
+        // Resolve every registry's candidate tags once. The complete map lives
+        // in the same immutable generation as recipes, loot and advancements.
+        let all_tags = prepare_all_registry_tags(tag_files);
+        let resolved_item_tags: BTreeMap<Identifier, Vec<_>> = all_tags
+            .iter()
+            .filter_map(|(qualified, members)| {
+                let (folder, rest) = split_tag_folder(qualified)?;
+                if folder != "item" {
+                    return None;
+                }
+                let tag = Identifier::new(qualified.namespace.clone(), rest.to_owned());
+                let items = members
+                    .iter()
+                    .filter_map(|key| REGISTRY.items.by_key(key))
+                    .collect();
+                Some((tag, items))
+            })
+            .collect();
+        let resolve_item_tag = |tag: &Identifier| {
+            resolved_item_tags
+                .get(tag)
+                .cloned()
+                .or_else(|| baked_item_tag(tag))
+        };
+
+        let mut recipe_registry = REGISTRY.recipes.prepare_overlay();
+        for (key, text) in &recipes {
+            let json: serde_json::Value =
+                serde_json::from_str(text).map_err(|error| format!("recipe {key}: {error}"))?;
+            load_data_pack_recipe(&mut recipe_registry, key.clone(), &json, resolve_item_tag)
+                .map_err(|error| format!("recipe {key}: {error}"))?;
+        }
+        recipe_registry.freeze(&REGISTRY.recipe_types);
+        let loot_registry = load_data_pack_loot_tables(
+            &REGISTRY.loot_tables,
+            &loot_tables,
+            &predicates,
+            resolve_item_tag,
+        )?;
+        let advancement_registry = load_data_pack_advancements(
+            &REGISTRY.advancements,
+            &recipe_registry,
+            &loot_registry,
+            &advancements,
+            |key| functions.functions.contains_key(key) || REGISTRY.functions.by_key(key).is_some(),
+        )?;
+        Ok(Self {
+            recipes: Arc::new(recipe_registry),
+            loot_tables: Arc::new(loot_registry),
+            advancements: Arc::new(advancement_registry),
+            tags: all_tags,
+        })
+    }
+}
+
+/// Lock-free publication slot for the complete typed generation.
 #[derive(Debug)]
 pub struct RuntimeRegistries {
-    /// Recipes (`data/*/recipes/*.json`), swapped atomically on reload.
-    pub recipes: ArcSwap<Arc<RecipeRegistrySnapshot>>,
-    /// Loot tables (`data/*/loot_tables/**/*.json`), swapped atomically on reload.
-    pub loot_tables: ArcSwap<Arc<LootTableRegistrySnapshot>>,
-    /// Advancements (`data/*/advancements/**/*.json`), swapped atomically on reload.
-    pub advancements: ArcSwap<Arc<AdvancementRegistrySnapshot>>,
-    /// Tags (`data/*/tags/**/*.json`), swapped atomically on reload.
-    pub tags: ArcSwap<Arc<TagRegistrySnapshot>>,
+    current: ArcSwap<DataResourceSnapshot>,
 }
 
 impl Default for RuntimeRegistries {
     fn default() -> Self {
         Self {
-            recipes: ArcSwap::from_pointee(Arc::new(RecipeRegistrySnapshot::default())),
-            loot_tables: ArcSwap::from_pointee(Arc::new(LootTableRegistrySnapshot::default())),
-            advancements: ArcSwap::from_pointee(Arc::new(AdvancementRegistrySnapshot::default())),
-            tags: ArcSwap::from_pointee(Arc::new(TagRegistrySnapshot::default())),
+            current: ArcSwap::from_pointee(DataResourceSnapshot::default()),
         }
     }
-}
-
-/// Opaque snapshot of a recipe registry; populated from data packs on reload.
-#[derive(Debug, Default, Clone)]
-#[expect(missing_docs, reason = "internal snapshot")]
-pub struct RecipeRegistrySnapshot {
-    pub entries: BTreeMap<Identifier, Vec<u8>>,
-}
-
-/// Opaque snapshot of a loot table registry; populated from data packs on reload.
-#[derive(Debug, Default, Clone)]
-#[expect(missing_docs, reason = "internal snapshot")]
-pub struct LootTableRegistrySnapshot {
-    pub entries: BTreeMap<Identifier, Vec<u8>>,
-}
-
-/// Opaque snapshot of an advancement registry; populated from data packs on reload.
-#[derive(Debug, Default, Clone)]
-#[expect(missing_docs, reason = "internal snapshot")]
-pub struct AdvancementRegistrySnapshot {
-    pub entries: BTreeMap<Identifier, Vec<u8>>,
-}
-
-/// Opaque snapshot of a tag registry; populated from data packs on reload.
-#[derive(Debug, Default, Clone)]
-#[expect(missing_docs, reason = "internal snapshot")]
-pub struct TagRegistrySnapshot {
-    pub entries: BTreeMap<Identifier, Vec<u8>>,
 }
 
 /// One raw tag entry before expansion.
@@ -2002,6 +2148,51 @@ macro_rules! tag_registry_targets {
     };
 }
 
+/// Resolves the complete effective tag namespace for one candidate generation.
+fn prepare_all_registry_tags(files: &RegistryTagFiles) -> BTreeMap<Identifier, Vec<Identifier>> {
+    use steel_registry::{REGISTRY, RegistryExt as _, TaggedRegistryExt as _};
+
+    let mut by_folder: BTreeMap<&str, Vec<(Identifier, Vec<TagLayer>)>> = BTreeMap::new();
+    for (tag_key, layers) in &files.layers {
+        if let Some((folder, rest)) = split_tag_folder(tag_key) {
+            by_folder.entry(folder).or_default().push((
+                Identifier::new(tag_key.namespace.clone(), rest.to_owned()),
+                layers.clone(),
+            ));
+        }
+    }
+    let mut effective = BTreeMap::new();
+    macro_rules! collect {
+        ($folder:literal, $field:ident) => {{
+            let layers = by_folder.get($folder).map_or(&[][..], Vec::as_slice);
+            let resolved = resolve_registry_tags(
+                layers,
+                || REGISTRY.$field.baked_tag_ids(),
+                |tag| {
+                    REGISTRY
+                        .$field
+                        .baked_tag_keys(tag)
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|key| (*key).clone())
+                        .collect()
+                },
+            );
+            for (tag, members) in resolved {
+                let qualified =
+                    Identifier::new(tag.namespace.clone(), format!("{}/{}", $folder, tag.path));
+                let members = members
+                    .into_iter()
+                    .filter(|member| REGISTRY.$field.by_key(member).is_some())
+                    .collect();
+                effective.insert(qualified, members);
+            }
+        }};
+    }
+    tag_registry_targets!(collect);
+    effective
+}
+
 /// Splits a registry tag id into the folder that names its registry and the tag
 /// path inside that registry.
 ///
@@ -2030,9 +2221,7 @@ fn split_tag_folder(tag: &Identifier) -> Option<(&str, &str)> {
 ///
 /// Returns a human-readable summary for `/reload`.
 fn install_tag_overlays(files: &RegistryTagFiles) -> String {
-    use steel_registry::{
-        REGISTRY, RegistryExt as _, RegistryTagOverlay, TaggedRegistryExt as _, intern_tag_key,
-    };
+    use steel_registry::{REGISTRY, RegistryExt as _, RegistryTagOverlay, TaggedRegistryExt as _};
 
     // Registry folder -> (registry tag id, layers), in pack selection order.
     let mut by_folder: BTreeMap<&str, Vec<(Identifier, Vec<TagLayer>)>> = BTreeMap::new();
@@ -2053,56 +2242,59 @@ fn install_tag_overlays(files: &RegistryTagFiles) -> String {
     let mut registries = 0usize;
     let mut dropped = 0usize;
     macro_rules! publish {
-        ($folder:literal, $field:ident) => {
-            if let Some(layers) = by_folder.get($folder) {
-                let resolved = resolve_registry_tags(
-                    layers,
-                    || REGISTRY.$field.baked_tag_ids(),
-                    |tag| {
-                        REGISTRY
-                            .$field
-                            .baked_tag_keys(tag)
-                            .unwrap_or_default()
-                            .iter()
-                            .map(|key| (*key).clone())
-                            .collect()
-                    },
-                );
-                let mut overlay = RegistryTagOverlay::new();
-                for (tag_id, members) in &resolved {
-                    // A tag that resolves to itself unchanged needs no overlay
-                    // entry; leaving it baked keeps the lock-free fast path.
-                    let baked_is_current = REGISTRY.$field.baked_tag_keys(tag_id).is_some_and(|baked| {
-                        baked.len() == members.len()
-                            && baked.iter().zip(members).all(|(baked, member)| **baked == *member)
-                    });
-                    if baked_is_current {
-                        continue;
-                    }
-                    let keys: Vec<&'static Identifier> = members
+        ($folder:literal, $field:ident) => {{
+            let layers = by_folder.get($folder).map_or(&[][..], Vec::as_slice);
+            let resolved = resolve_registry_tags(
+                layers,
+                || REGISTRY.$field.baked_tag_ids(),
+                |tag| {
+                    REGISTRY
+                        .$field
+                        .baked_tag_keys(tag)
+                        .unwrap_or_default()
                         .iter()
-                        .filter_map(|member| {
-                            if REGISTRY.$field.by_key(member).is_some() {
-                                Some(intern_tag_key(member))
-                            } else {
-                                log::warn!(
-                                    "#{tag_id}: ignoring {member}, which is not a registered {} entry",
-                                    $folder
-                                );
-                                dropped += 1;
-                                None
-                            }
-                        })
-                        .collect();
-                    overlay.insert(tag_id.clone(), keys);
-                    installed += 1;
+                        .map(|key| (*key).clone())
+                        .collect()
+                },
+            );
+            let mut overlay = RegistryTagOverlay::new();
+            for (tag_id, members) in &resolved {
+                // A tag that resolves to itself unchanged needs no overlay
+                // entry; leaving it baked keeps the lock-free fast path.
+                let baked_is_current =
+                    REGISTRY.$field.baked_tag_keys(tag_id).is_some_and(|baked| {
+                        baked.len() == members.len()
+                            && baked
+                                .iter()
+                                .zip(members)
+                                .all(|(baked, member)| **baked == *member)
+                    });
+                if baked_is_current {
+                    continue;
                 }
-                if !overlay.is_empty() {
-                    registries += 1;
-                    REGISTRY.$field.install_tag_overlay(overlay);
-                }
+                let keys: Vec<Identifier> = members
+                    .iter()
+                    .filter_map(|member| {
+                        if REGISTRY.$field.by_key(member).is_some() {
+                            Some(member.clone())
+                        } else {
+                            log::warn!(
+                                "#{tag_id}: ignoring {member}, which is not a registered {} entry",
+                                $folder
+                            );
+                            dropped += 1;
+                            None
+                        }
+                    })
+                    .collect();
+                overlay.insert(tag_id.clone(), keys);
+                installed += 1;
             }
-        };
+            if !overlay.is_empty() {
+                registries += 1;
+            }
+            REGISTRY.$field.install_tag_overlay(overlay);
+        }};
     }
     tag_registry_targets!(publish);
 

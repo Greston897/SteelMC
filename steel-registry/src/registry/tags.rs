@@ -13,13 +13,12 @@
 //!   applied, `required: false` honoured) while the reload runs off the tick
 //!   thread, so `is_in_tag` is a single hash-set probe afterwards.
 //!
-//! Overlay entries are stored as `&'static Identifier`s: the loader interns each
-//! key through [`intern_tag_key`], which keeps one copy per distinct key. That
-//! makes every member list a `&'static` slice, exactly like the baked one,
-//! because the interner never frees an entry.
+//! Runtime entries own their [`Identifier`]s (or point to a compiled baked
+//! entry), so retiring a generation releases every datapack-only key.
 
+use std::borrow::Cow;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
 use std::vec;
 
 use arc_swap::ArcSwap;
@@ -61,15 +60,58 @@ impl RegistryTag {
 /// A tag present here *replaces* the baked tag with the same id; a tag absent
 /// here keeps the baked members. Vanilla's `replace` flag, `#tag` references and
 /// `required: false` entries are all folded in before publication.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct RegistryTagOverlay {
     tags: FxHashMap<Identifier, RuntimeTag>,
 }
 
-#[derive(Debug)]
+/// Baked pointer or generation-owned identifier in a runtime tag.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TagKey {
+    /// Process-lifetime compiled registry key.
+    Baked(&'static Identifier),
+    /// Identifier reclaimed with its overlay generation.
+    Owned(Identifier),
+}
+impl From<&'static Identifier> for TagKey {
+    fn from(key: &'static Identifier) -> Self {
+        Self::Baked(key)
+    }
+}
+impl From<Identifier> for TagKey {
+    fn from(key: Identifier) -> Self {
+        Self::Owned(key)
+    }
+}
+impl std::borrow::Borrow<Identifier> for TagKey {
+    fn borrow(&self) -> &Identifier {
+        self
+    }
+}
+impl std::ops::Deref for TagKey {
+    type Target = Identifier;
+    fn deref(&self) -> &Identifier {
+        match self {
+            Self::Baked(key) => key,
+            Self::Owned(key) => key,
+        }
+    }
+}
+impl AsRef<Identifier> for TagKey {
+    fn as_ref(&self) -> &Identifier {
+        self
+    }
+}
+impl PartialEq<&Identifier> for TagKey {
+    fn eq(&self, other: &&Identifier) -> bool {
+        self.as_ref() == *other
+    }
+}
+
+#[derive(Debug, Clone)]
 struct RuntimeTag {
-    ordered_keys: Vec<&'static Identifier>,
-    member_keys: FxHashSet<&'static Identifier>,
+    ordered_keys: Vec<TagKey>,
+    member_keys: FxHashSet<TagKey>,
 }
 
 impl RegistryTagOverlay {
@@ -106,8 +148,9 @@ impl RegistryTagOverlay {
     ///
     /// `members` must already be expanded and de-duplicated; the loader resolves
     /// tag references, `replace` and `required` before calling this.
-    pub fn insert(&mut self, tag: Identifier, members: Vec<&'static Identifier>) {
-        let member_keys = members.iter().copied().collect();
+    pub fn insert<K: Into<TagKey>>(&mut self, tag: Identifier, members: Vec<K>) {
+        let members: Vec<TagKey> = members.into_iter().map(Into::into).collect();
+        let member_keys = members.iter().cloned().collect();
         self.tags.insert(
             tag,
             RuntimeTag {
@@ -118,28 +161,25 @@ impl RegistryTagOverlay {
     }
 }
 
-/// Iterator over the final member keys of one tag.
-///
-/// The baked case borrows the frozen slice; the overlaid case owns a copy of the
-/// published pointer list. Both yield `&'static Identifier`, so callers resolve
-/// registry entries the same way in both cases.
+/// Iterator over final member keys without retaining a global interner.
 pub enum TagKeyIter<'a> {
-    /// Members of the frozen baked tag.
+    /// Zero-copy iteration over the frozen baked tag.
     Baked(std::slice::Iter<'a, &'static Identifier>),
-    /// Members of an overlaid tag, copied out of the published overlay.
-    Owned(vec::IntoIter<&'static Identifier>),
+    /// Owned pointers/strings copied from one immutable overlay snapshot.
+    Owned(vec::IntoIter<TagKey>),
 }
 
-impl Iterator for TagKeyIter<'_> {
-    type Item = &'static Identifier;
-
+impl<'a> Iterator for TagKeyIter<'a> {
+    type Item = Cow<'a, Identifier>;
     fn next(&mut self) -> Option<Self::Item> {
         match self {
-            Self::Baked(iter) => iter.next().copied(),
-            Self::Owned(iter) => iter.next(),
+            Self::Baked(iter) => iter.next().map(|key| Cow::Borrowed(*key)),
+            Self::Owned(iter) => iter.next().map(|key| match key {
+                TagKey::Baked(key) => Cow::Borrowed(key),
+                TagKey::Owned(key) => Cow::Owned(key),
+            }),
         }
     }
-
     fn size_hint(&self) -> (usize, Option<usize>) {
         match self {
             Self::Baked(iter) => iter.size_hint(),
@@ -152,8 +192,9 @@ impl RegistryTags {
     /// Installs a resolved overlay, replacing any previous one atomically.
     pub fn install_overlay(&self, overlay: RegistryTagOverlay) {
         let replaced = !overlay.is_empty();
+        let had_overlay = !self.overlay.load().tags.is_empty();
         self.overlay.store(Arc::new(overlay));
-        if replaced {
+        if replaced || had_overlay {
             self.generation.fetch_add(1, Ordering::AcqRel);
         }
     }
@@ -278,32 +319,6 @@ impl RegistryTags {
     }
 }
 
-/// One interned key cache shared by every registry.
-#[derive(Default)]
-struct TagKeyInterner {
-    keys: SyncMutex<FxHashSet<&'static Identifier>>,
-}
-
-static TAG_KEY_INTERNER: OnceLock<TagKeyInterner> = OnceLock::new();
-
-/// Interns a registry key so it can be stored as a `&'static Identifier` in a
-/// tag overlay.
-///
-/// The interner keeps one copy per distinct key for the lifetime of the process,
-/// which is what makes the returned reference `'static`. The set is bounded by
-/// the number of registry entries a data pack references, so repeated reloads
-/// cannot leak unboundedly.
-pub fn intern_tag_key(key: &Identifier) -> &'static Identifier {
-    let interner = TAG_KEY_INTERNER.get_or_init(TagKeyInterner::default);
-    let mut keys = interner.keys.lock();
-    if let Some(existing) = keys.get(key) {
-        return existing;
-    }
-    let leaked: &'static Identifier = Box::leak(Box::new(key.clone()));
-    keys.insert(leaked);
-    leaked
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -337,8 +352,9 @@ mod tests {
         assert_eq!(
             tags.iter_keys(&key("baked"))
                 .expect("overlaid tag exists")
+                .map(|key| key.into_owned())
                 .collect::<Vec<_>>(),
-            vec![static_key("c")]
+            vec![key("c")]
         );
     }
 
@@ -372,10 +388,11 @@ mod tests {
     }
 
     #[test]
-    fn interning_returns_one_stable_pointer() {
-        let owned = key("interned");
-        let first = intern_tag_key(&owned);
-        let second = intern_tag_key(&owned.clone());
-        assert!(std::ptr::eq(first, second));
+    fn runtime_tag_keys_are_owned_and_do_not_require_interning() {
+        let mut overlay = RegistryTagOverlay::new();
+        overlay.insert(key("runtime"), vec![key("owned_member")]);
+        let keys = overlay.tags.get(&key("runtime")).expect("runtime tag");
+        assert!(matches!(keys.ordered_keys[0], TagKey::Owned(_)));
+        drop(overlay);
     }
 }

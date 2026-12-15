@@ -11,7 +11,7 @@
 //! Unknown keys are ignored rather than treated as "no match", matching
 //! vanilla's lenient deserialization of predicates.
 
-use std::cmp::Ordering;
+use std::{borrow::Cow, cmp::Ordering};
 
 use glam::DVec3;
 use serde_json::Value;
@@ -209,10 +209,43 @@ impl TriggerContext {
     }
 }
 
+/// A criterion instance already decoded during resource preparation.
+/// `str` support exists only for unit fixtures; production passes `Value`.
+pub trait CriterionInstance {
+    /// Borrows the predecoded value, or decodes a test-only string fixture.
+    fn decoded(&self) -> Option<Cow<'_, Value>>;
+}
+
+impl CriterionInstance for Value {
+    fn decoded(&self) -> Option<Cow<'_, Value>> {
+        Some(Cow::Borrowed(self))
+    }
+}
+
+impl<T: CriterionInstance + ?Sized> CriterionInstance for &T {
+    fn decoded(&self) -> Option<Cow<'_, Value>> {
+        (*self).decoded()
+    }
+}
+
+#[cfg(test)]
+impl CriterionInstance for str {
+    fn decoded(&self) -> Option<Cow<'_, Value>> {
+        serde_json::from_str(self).ok().map(Cow::Owned)
+    }
+}
+
+#[cfg(test)]
+impl CriterionInstance for String {
+    fn decoded(&self) -> Option<Cow<'_, Value>> {
+        self.as_str().decoded()
+    }
+}
+
 /// Matches a player-only trigger without a player predicate.
 #[must_use]
-pub fn matches_unconditional_player_trigger(instance: &str) -> bool {
-    let Ok(value) = serde_json::from_str::<Value>(instance) else {
+pub fn matches_unconditional_player_trigger(instance: impl CriterionInstance) -> bool {
+    let Some(value) = instance.decoded() else {
         return false;
     };
     value
@@ -224,11 +257,14 @@ pub fn matches_unconditional_player_trigger(instance: &str) -> bool {
 
 /// Matches dimension keys, rejecting player predicates until their loot context is supported.
 #[must_use]
-pub fn matches_changed_dimension(instance: &str, context: &TriggerContext) -> bool {
+pub fn matches_changed_dimension(
+    instance: impl CriterionInstance,
+    context: &TriggerContext,
+) -> bool {
     let (Some(from), Some(to)) = (&context.from_dimension, &context.to_dimension) else {
         return false;
     };
-    let Ok(value) = serde_json::from_str::<Value>(instance) else {
+    let Some(value) = instance.decoded() else {
         return false;
     };
     let Some(conditions) = value.get("conditions").unwrap_or(&value).as_object() else {
@@ -252,11 +288,11 @@ pub fn matches_changed_dimension(instance: &str, context: &TriggerContext) -> bo
 /// Matches Nether travel distance and start-position coordinate conditions.
 /// Player and other location predicates remain unsupported and fail closed.
 #[must_use]
-pub fn matches_nether_route(instance: &str, context: &TriggerContext) -> bool {
+pub fn matches_nether_route(instance: impl CriterionInstance, context: &TriggerContext) -> bool {
     let Some((start, end)) = context.nether_route else {
         return false;
     };
-    let Ok(value) = serde_json::from_str::<Value>(instance) else {
+    let Some(value) = instance.decoded() else {
         return false;
     };
     let Some(conditions) = value.get("conditions").unwrap_or(&value).as_object() else {
@@ -362,8 +398,8 @@ fn matches_distance_bounds(range: &Value, value: f64, squared: bool) -> bool {
 /// Player loot predicates and named condition references are not yet supported;
 /// do not award irreversible progress when their result is unknown.
 #[must_use]
-pub fn matches_block_location(instance: &str, context: &TriggerContext) -> bool {
-    let Ok(value) = serde_json::from_str::<Value>(instance) else {
+pub fn matches_block_location(instance: impl CriterionInstance, context: &TriggerContext) -> bool {
+    let Some(value) = instance.decoded() else {
         return false;
     };
     let Some(conditions) = value.get("conditions").unwrap_or(&value).as_object() else {
@@ -380,8 +416,8 @@ pub fn matches_block_location(instance: &str, context: &TriggerContext) -> bool 
 /// Conservative matcher for triggers whose only event-specific field is `item`.
 /// Player loot predicates remain unsupported and cannot grant progress.
 #[must_use]
-pub fn matches_used_item(instance: &str, context: &TriggerContext) -> bool {
-    let Ok(value) = serde_json::from_str::<Value>(instance) else {
+pub fn matches_used_item(instance: impl CriterionInstance, context: &TriggerContext) -> bool {
+    let Some(value) = instance.decoded() else {
         return false;
     };
     let Some(conditions) = value.get("conditions").unwrap_or(&value).as_object() else {
@@ -421,11 +457,11 @@ pub fn matches_used_item(instance: &str, context: &TriggerContext) -> bool {
 /// closed. Both halves of 26.3 `PotionsPredicate` are supported: `potions`
 /// holder sets and `effects` collection predicates.
 #[must_use]
-pub fn matches_brewed_potion(instance: &str, context: &TriggerContext) -> bool {
+pub fn matches_brewed_potion(instance: impl CriterionInstance, context: &TriggerContext) -> bool {
     let Some(contents) = &context.potion_contents else {
         return false;
     };
-    let Ok(value) = serde_json::from_str::<Value>(instance) else {
+    let Some(value) = instance.decoded() else {
         return false;
     };
     let Some(conditions) = value.get("conditions").unwrap_or(&value).as_object() else {
@@ -613,19 +649,16 @@ fn matches_int_bounds(expected: &Value, value: i32) -> bool {
 
 /// Returns whether `criterion_instance` accepts `context`.
 ///
-/// `instance` is the JSON text stored by the generator; an empty object matches
-/// everything.
+/// `instance` was decoded while the resource generation was prepared; an empty
+/// object matches everything.
 #[must_use]
-pub fn matches(instance: &str, context: &TriggerContext) -> bool {
-    if instance.is_empty() {
+pub fn matches(instance: impl CriterionInstance, context: &TriggerContext) -> bool {
+    let Some(value) = instance.decoded() else {
+        return false;
+    };
+    if value.as_object().is_some_and(serde_json::Map::is_empty) {
         return true;
     }
-    let Ok(value) = serde_json::from_str::<Value>(instance) else {
-        // Unparseable conditions cannot be evaluated; fail open the way vanilla
-        // does when a predicate is absent, rather than silently swallowing the
-        // criterion forever.
-        return true;
-    };
     // Vanilla wraps every trigger's conditions in a `conditions` key for the
     // typed instances but generated data may already be the inner object.
     let conditions = value.get("conditions").unwrap_or(&value);

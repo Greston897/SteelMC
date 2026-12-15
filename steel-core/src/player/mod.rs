@@ -1668,11 +1668,9 @@ impl Player {
         packet: &SPlaceRecipe,
     ) -> Option<PlacementOutcome> {
         use crate::player::recipe_placement::PlacementRequest;
-        use steel_registry::REGISTRY;
-
         // Vanilla `getRecipeFromDisplay` + `getRecipeBook().contains`.
         let key = self.recipe_book.lock().recipe_at(packet.recipe)?.clone();
-        let recipe = REGISTRY.recipes.by_key(&key)?;
+        let recipe = self.data_resources().recipes.by_key(&key)?;
 
         let properties = recipe.data().properties()?;
         let placement = properties.placement.as_ref()?;
@@ -2102,6 +2100,26 @@ impl Player {
     /// Vanilla `ServerGamePacketListenerImpl.handleRecipeBookChangeSettingsPacket`:
     /// stores the tab state and echoes it to other listeners, exactly as the
     /// server does for every tab change.
+    /// Rebinds open crafting grids after login or a resource generation swap.
+    pub(crate) fn install_recipe_generation(
+        &self,
+        recipes: &Arc<steel_registry::recipe::RecipeRegistry>,
+    ) {
+        self.inventory_menu
+            .lock()
+            .install_recipe_generation(recipes);
+        self.open_menu.lock().install_recipe_generation(recipes);
+    }
+
+    /// Returns the active coherent data-pack registry generation.
+    #[must_use]
+    pub fn data_resources(&self) -> Arc<crate::server::datapacks::DataResourceSnapshot> {
+        self.try_server().map_or_else(
+            || Arc::new(crate::server::datapacks::DataResourceSnapshot::default()),
+            |server| server.data_resources(),
+        )
+    }
+
     pub fn handle_recipe_book_change_settings(&self, packet: SRecipeBookChangeSettings) {
         let Some(book_type) = recipe_book::RecipeBookType::from_ordinal(packet.book_type) else {
             return;

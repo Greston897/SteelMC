@@ -21,7 +21,7 @@ use steel_registry::data_components::vanilla_components::{
 use steel_registry::item_stack::ItemStack;
 use steel_registry::items::ItemRef;
 use steel_registry::recipe::{
-    SmithingRecipe, SmithingRecipeInput, StonecuttingRecipe, vanilla_recipe_types,
+    RecipeLookup, SingleItemRecipeInput, SmithingRecipe, SmithingRecipeInput, vanilla_recipe_types,
 };
 use steel_registry::vanilla_banner_pattern_tags::BannerPatternTag;
 use steel_registry::vanilla_item_tags::ItemTag;
@@ -77,37 +77,32 @@ struct StonecutterResultHandler {
 }
 
 impl StonecutterResultHandler {
-    fn matching_recipes(
-        input: &ItemStack,
-    ) -> Vec<(&'static StonecuttingRecipe, steel_utils::Identifier)> {
-        if input.is_empty() {
-            return Vec::new();
-        }
-        // Keep the exact iteration order sent in `CUpdateRecipes.stonecutter` so
-        // client button indices map 1:1 to server recipes.
-        let mut out = Vec::new();
-        for recipe in REGISTRY.recipes.iter() {
-            if recipe.recipe_type().key.path.as_ref() != "stonecutting" {
-                continue;
-            }
-            if let Some(data) = recipe.downcast_data::<StonecuttingRecipe>()
-                && data.ingredient.test(input)
-            {
-                out.push((data, recipe.key().clone()));
-            }
-        }
-        out
-    }
-
-    fn result_for(
+    fn result_for_in(
+        recipes: &RecipeLookup,
         input: &ItemStack,
         selected: i32,
     ) -> Option<(ItemStack, steel_utils::Identifier)> {
         let index = usize::try_from(selected).ok()?;
-        let matches = Self::matching_recipes(input);
-        let (recipe, key) = matches.get(index)?;
-        let stack = recipe.result.create();
-        (!stack.is_empty()).then(|| (stack, key.clone()))
+        if input.is_empty() {
+            return None;
+        }
+        // `matching` preserves the same per-type order serialized in
+        // `CUpdateRecipes.stonecutter`, so button indices remain 1:1.
+        let input = SingleItemRecipeInput::new(input.clone());
+        let recipe = recipes
+            .matching(&vanilla_recipe_types::STONECUTTING, &input)
+            .into_iter()
+            .nth(index)?;
+        let stack = recipe.data().result.create();
+        (!stack.is_empty()).then(|| (stack, recipe.key().clone()))
+    }
+
+    #[cfg(test)]
+    fn result_for(
+        input: &ItemStack,
+        selected: i32,
+    ) -> Option<(ItemStack, steel_utils::Identifier)> {
+        Self::result_for_in(&RecipeLookup::Baked, input, selected)
     }
 
     fn refresh(&self, guard: &mut ContainerLockGuard) {
@@ -118,7 +113,7 @@ impl StonecutterResultHandler {
             return;
         };
         let selected = self.selected.load(Ordering::Relaxed);
-        let next = Self::result_for(input_c.get_item(0), selected)
+        let next = Self::result_for_in(&self.world.recipe_lookup(), input_c.get_item(0), selected)
             .map_or_else(ItemStack::empty, |(stack, _)| stack);
         result_c.set_item(0, next);
     }
@@ -144,9 +139,13 @@ impl ResultHandler for StonecutterResultHandler {
     ) -> Option<ItemStack> {
         let selected = self.selected.load(Ordering::Relaxed);
         if let Some(input_c) = guard.get(ContainerId::from_arc(&self.input))
-            && let Some((_, recipe_key)) = Self::result_for(input_c.get_item(0), selected)
+            && let Some((_, recipe_key)) =
+                Self::result_for_in(&self.world.recipe_lookup(), input_c.get_item(0), selected)
         {
-            let _ = player.recipe_book.lock().add(&recipe_key);
+            let _ = player
+                .recipe_book
+                .lock()
+                .add_in(&player.data_resources().recipes, &recipe_key);
         }
 
         if let Some(input_c) = guard.get_mut(ContainerId::from_arc(&self.input)) {
@@ -175,7 +174,7 @@ impl ResultHandler for StonecutterResultHandler {
             return false;
         };
         let selected = self.selected.load(Ordering::Relaxed);
-        Self::result_for(input_c.get_item(0), selected).is_some()
+        Self::result_for_in(&self.world.recipe_lookup(), input_c.get_item(0), selected).is_some()
     }
 }
 
@@ -223,8 +222,12 @@ impl MenuKind for StonecutterKind {
             let selected = self.selected.load(Ordering::Relaxed);
             self.selected_slot
                 .set(behavior, i16::try_from(selected).unwrap_or(-1));
-            let next = StonecutterResultHandler::result_for(input, selected)
-                .map_or_else(ItemStack::empty, |(stack, _)| stack);
+            let next = StonecutterResultHandler::result_for_in(
+                &self.world.recipe_lookup(),
+                input,
+                selected,
+            )
+            .map_or_else(ItemStack::empty, |(stack, _)| stack);
             result_c.set_item(0, next);
         } else {
             // Vanilla `StonecutterMenu.slotsChanged`: only reset selection when
@@ -256,9 +259,11 @@ impl MenuKind for StonecutterKind {
         ]) else {
             return false;
         };
-        if let Some((stack, _)) =
-            StonecutterResultHandler::result_for(input_c.get_item(0), button_id)
-        {
+        if let Some((stack, _)) = StonecutterResultHandler::result_for_in(
+            &self.world.recipe_lookup(),
+            input_c.get_item(0),
+            button_id,
+        ) {
             self.selected.store(button_id, Ordering::Relaxed);
             self.selected_slot
                 .set(behavior, i16::try_from(button_id).unwrap_or(-1));
@@ -317,16 +322,14 @@ pub fn stonecutter(
 // Smithing Table (`Vanilla SmithingMenu`)
 // ---------------------------------------------------------------------------
 
-fn assemble_smithing(
+fn assemble_smithing_in(
+    recipes: &RecipeLookup,
     template: &ItemStack,
     base: &ItemStack,
     addition: &ItemStack,
 ) -> Option<(ItemStack, steel_utils::Identifier)> {
     let recipe_input = SmithingRecipeInput::new(template.clone(), base.clone(), addition.clone());
-    let recipe = REGISTRY
-        .recipes
-        .matching(&vanilla_recipe_types::SMITHING, &recipe_input)
-        .next()?;
+    let recipe = recipes.find_match(&vanilla_recipe_types::SMITHING, &recipe_input)?;
 
     let result = match recipe.data() {
         SmithingRecipe::Transform(transform) => transform
@@ -348,6 +351,15 @@ fn assemble_smithing(
     (!result.is_empty()).then(|| (result, recipe.key().clone()))
 }
 
+#[cfg(test)]
+fn assemble_smithing(
+    template: &ItemStack,
+    base: &ItemStack,
+    addition: &ItemStack,
+) -> Option<(ItemStack, steel_utils::Identifier)> {
+    assemble_smithing_in(&RecipeLookup::Baked, template, base, addition)
+}
+
 struct SmithingResultHandler {
     input: Shared<SimpleContainer>,
     result: Shared<ResultContainer>,
@@ -364,7 +376,8 @@ impl SmithingResultHandler {
         ]) else {
             return;
         };
-        let assembled = assemble_smithing(
+        let assembled = assemble_smithing_in(
+            &self.world.recipe_lookup(),
             input_c.get_item(0),
             input_c.get_item(1),
             input_c.get_item(2),
@@ -399,7 +412,10 @@ impl ResultHandler for SmithingResultHandler {
     ) -> Option<ItemStack> {
         let last_recipe = self.last_recipe.lock().take();
         if let Some(key) = last_recipe {
-            let _ = player.recipe_book.lock().add(&key);
+            let _ = player
+                .recipe_book
+                .lock()
+                .add_in(&player.data_resources().recipes, &key);
         }
         if let Some(input_c) = guard.get_mut(ContainerId::from_arc(&self.input)) {
             let _ = input_c.remove_item(0, 1);
@@ -416,7 +432,8 @@ impl ResultHandler for SmithingResultHandler {
         let Some(input_c) = guard.get(ContainerId::from_arc(&self.input)) else {
             return false;
         };
-        assemble_smithing(
+        assemble_smithing_in(
+            &self.world.recipe_lookup(),
             input_c.get_item(0),
             input_c.get_item(1),
             input_c.get_item(2),

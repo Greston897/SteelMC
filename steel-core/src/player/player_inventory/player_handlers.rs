@@ -789,6 +789,7 @@ impl Player {
         mut menu: Menu,
         mount: Option<MountScreen>,
     ) {
+        menu.install_recipe_generation(&self.data_resources().recipes);
         loop {
             {
                 let mut open_menu = self.open_menu.lock();

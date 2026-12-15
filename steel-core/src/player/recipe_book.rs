@@ -17,8 +17,8 @@ use steel_protocol::packets::game::{
 };
 use steel_registry::items::ItemRef;
 use steel_registry::recipe::{
-    BrewingRecipe, CookingRecipe, Ingredient, SmithingRecipe, StonecuttingRecipe, UntypedRecipeRef,
-    display_for_recipe,
+    BrewingRecipe, CookingRecipe, Ingredient, RecipeRegistry, SmithingRecipe, StonecuttingRecipe,
+    UntypedRecipeRef, display_for_recipe,
 };
 use steel_registry::slot_display::{RecipeDisplay, SlotDisplay};
 use steel_registry::{REGISTRY, RegistryEntry as _};
@@ -179,6 +179,7 @@ impl ServerRecipeBook {
     pub fn clear(&mut self) {
         self.displays.clear();
         self.entries.clear();
+        self.highlighted.clear();
         self.group_ids.clear();
     }
 
@@ -187,10 +188,15 @@ impl ServerRecipeBook {
     /// Returns `None` when the key is already known or the registry has no
     /// display for it, so the caller can decide whether to send a packet.
     pub fn add(&mut self, key: &Identifier) -> Option<i32> {
+        self.add_in(&REGISTRY.recipes, key)
+    }
+
+    /// Unlocks a recipe from one specific server resource generation.
+    pub fn add_in(&mut self, recipes: &RecipeRegistry, key: &Identifier) -> Option<i32> {
         if self.entries.contains_key(key) {
             return None;
         }
-        let recipe = REGISTRY.recipes.by_key(key)?;
+        let recipe = recipes.by_key(key)?;
         let display = display_for_recipe(recipe)?;
 
         let index = i32::try_from(self.displays.len()).ok()?;
@@ -215,18 +221,92 @@ impl ServerRecipeBook {
     /// that grants everything, and a knowledge book with a full recipe list ends
     /// up with the same contents. Recipes Steel has no display for are skipped.
     pub fn add_all_registered(&mut self) -> usize {
-        let keys: Vec<Identifier> = REGISTRY
-            .recipes
-            .iter()
-            .map(|recipe| recipe.key().clone())
-            .collect();
+        self.add_all_registered_in(&REGISTRY.recipes)
+    }
+
+    /// Unlocks every renderable recipe in the supplied generation.
+    pub fn add_all_registered_in(&mut self, recipes: &RecipeRegistry) -> usize {
+        let keys: Vec<Identifier> = recipes.iter().map(|recipe| recipe.key().clone()).collect();
         let mut added = 0;
         for key in keys {
-            if self.add(&key).is_some() {
+            if self.add_in(recipes, &key).is_some() {
                 added += 1;
             }
         }
         added
+    }
+
+    /// Builds a delta packet for newly unlocked recipe keys.
+    #[must_use]
+    pub fn added_packet_in(
+        &self,
+        recipes: &RecipeRegistry,
+        keys: &[Identifier],
+    ) -> Option<CRecipeBookAdd> {
+        let entries = keys
+            .iter()
+            .filter_map(|key| self.add_entry_in(recipes, key))
+            .collect::<Vec<_>>();
+        (!entries.is_empty()).then_some(CRecipeBookAdd {
+            entries,
+            replace: false,
+        })
+    }
+
+    fn add_entry_in(
+        &self,
+        recipes: &RecipeRegistry,
+        key: &Identifier,
+    ) -> Option<RecipeBookAddEntry> {
+        let entry = self.entries.get(key)?;
+        let recipe = recipes.by_key(key)?;
+        let display = display_for_recipe(recipe)?;
+        Some(RecipeBookAddEntry {
+            id: entry.display_index,
+            display,
+            group: entry
+                .group
+                .as_ref()
+                .and_then(|group| self.group_ids.get(group).copied()),
+            category: entry.category,
+            requirements: entry.requirements.clone(),
+            flags: u8::from(self.highlighted.contains(key)) << 1,
+        })
+    }
+
+    /// Reconciles unlocks and compact display ids with a newly published recipe generation.
+    ///
+    /// The returned `replace` packet refreshes changed displays and drops deleted ones;
+    /// sending only `CUpdateRecipes` would leave stale client recipe-book entries.
+    pub fn reconcile_in(&mut self, recipes: &RecipeRegistry) -> RecipeBookPackets {
+        let old_keys = std::mem::take(&mut self.displays);
+        self.entries.clear();
+        self.group_ids.clear();
+        for key in old_keys {
+            let Some(recipe) = recipes.by_key(&key) else {
+                self.highlighted.remove(&key);
+                continue;
+            };
+            let Some(display) = display_for_recipe(recipe) else {
+                self.highlighted.remove(&key);
+                continue;
+            };
+            let display_index = i32::try_from(self.displays.len()).unwrap_or(i32::MAX);
+            self.entries.insert(
+                key.clone(),
+                RecipeBookEntry {
+                    key: key.clone(),
+                    group: None,
+                    category: 0,
+                    requirements: requirements_of(&display),
+                    display_index,
+                },
+            );
+            self.displays.push(key);
+        }
+        self.highlighted
+            .retain(|key| self.entries.contains_key(key));
+        self.join_packets_in(recipes)
     }
 
     /// Locks one recipe again.
@@ -234,6 +314,7 @@ impl ServerRecipeBook {
     /// The display index stays allocated so the client's numbering does not shift.
     pub fn remove(&mut self, key: &Identifier) -> Option<i32> {
         let entry = self.entries.remove(key)?;
+        self.highlighted.remove(key);
         Some(entry.display_index)
     }
 
@@ -243,30 +324,17 @@ impl ServerRecipeBook {
     /// the displays first, then the lookup tables that the stonecutter menu needs.
     #[must_use]
     pub fn join_packets(&self) -> RecipeBookPackets {
-        let mut entries = Vec::with_capacity(self.entries.len());
-        for key in &self.displays {
-            let Some(entry) = self.entries.get(key) else {
-                continue;
-            };
-            let Some(recipe) = REGISTRY.recipes.by_key(key) else {
-                continue;
-            };
-            let Some(display) = display_for_recipe(recipe) else {
-                continue;
-            };
-            entries.push(RecipeBookAddEntry {
-                id: entry.display_index,
-                display,
-                group: entry
-                    .group
-                    .as_ref()
-                    .and_then(|group| self.group_ids.get(group).copied()),
-                category: entry.category,
-                requirements: entry.requirements.clone(),
-                // Vanilla `RecipeBookAdd.Entry`: `0x01` notification, `0x02` highlight.
-                flags: u8::from(self.highlighted.contains(key)) << 1,
-            });
-        }
+        self.join_packets_in(&REGISTRY.recipes)
+    }
+
+    /// Builds join packets from the active server resource generation.
+    #[must_use]
+    pub fn join_packets_in(&self, recipes: &RecipeRegistry) -> RecipeBookPackets {
+        let entries = self
+            .displays
+            .iter()
+            .filter_map(|key| self.add_entry_in(recipes, key))
+            .collect();
 
         RecipeBookPackets {
             settings: self.settings_packet(),
@@ -274,7 +342,7 @@ impl ServerRecipeBook {
                 entries,
                 replace: true,
             },
-            update: update_recipes_packet(),
+            update: update_recipes_packet_from(recipes),
         }
     }
 
@@ -309,6 +377,14 @@ impl ServerRecipeBook {
             blast_furnace: self.settings(RecipeBookType::BlastFurnace).into(),
             smoker: self.settings(RecipeBookType::Smoker).into(),
         }
+    }
+
+    /// Allocated display indices for all currently unlocked recipes.
+    pub(crate) fn display_indices(&self) -> Vec<i32> {
+        self.entries
+            .values()
+            .map(|entry| entry.display_index)
+            .collect()
     }
 
     /// Builds a removal packet for the given displays.
@@ -348,8 +424,14 @@ impl RecipeBookPackets {
 /// which is the only source the client has for that menu.
 #[must_use]
 pub fn update_recipes_packet() -> CUpdateRecipes {
+    update_recipes_packet_from(&REGISTRY.recipes)
+}
+
+/// Builds lookup tables from one immutable server recipe generation.
+#[must_use]
+pub fn update_recipes_packet_from(recipes: &RecipeRegistry) -> CUpdateRecipes {
     let mut stonecutter = Vec::new();
-    for recipe in REGISTRY.recipes.iter() {
+    for recipe in recipes.iter() {
         if recipe.recipe_type().key.path.as_ref() != "stonecutting" {
             continue;
         }
@@ -363,13 +445,13 @@ pub fn update_recipes_packet() -> CUpdateRecipes {
     }
 
     CUpdateRecipes {
-        property_sets: property_sets(),
+        property_sets: property_sets_from(recipes),
         stonecutter,
     }
 }
 
 /// Item sets the client uses to filter menu inputs (`RecipePropertySet`).
-fn property_sets() -> Vec<(Identifier, Vec<i32>)> {
+fn property_sets_from(recipes: &RecipeRegistry) -> Vec<(Identifier, Vec<i32>)> {
     let mut smithing_base = BTreeSet::new();
     let mut smithing_template = BTreeSet::new();
     let mut smithing_addition = BTreeSet::new();
@@ -380,7 +462,7 @@ fn property_sets() -> Vec<(Identifier, Vec<i32>)> {
     let mut brewing_input = BTreeSet::new();
     let mut brewing_reagent = BTreeSet::new();
 
-    for recipe in REGISTRY.recipes.iter() {
+    for recipe in recipes.iter() {
         match recipe.recipe_type().key.path.as_ref() {
             "smelting" => insert_cooking_input(&mut furnace_input, recipe),
             "blasting" => insert_cooking_input(&mut blast_furnace_input, recipe),
@@ -774,7 +856,7 @@ mod tests {
     #[test]
     fn brewing_property_sets_come_from_all_registered_recipes() {
         init_vanilla_registry();
-        let sets = property_sets();
+        let sets = property_sets_from(&REGISTRY.recipes);
         let inputs = &sets
             .iter()
             .find(|(key, _)| key.path.as_ref() == "brewing_input")

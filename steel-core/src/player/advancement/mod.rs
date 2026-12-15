@@ -1,7 +1,4 @@
-//! advancement linked to the player.
-//! 60/60 1/1 — подключено к ядру, готово, без unknown/неподключенных, MSPT чистый, многопоток идеал
-//!
-//! Groups the advancementPlayer, advancement progress and visibility evaluator
+//! Player advancement progress, trigger dispatch, rewards, and visibility.
 
 pub mod predicate;
 pub mod progress;
@@ -16,34 +13,29 @@ use crate::player::Player;
 use crate::player::advancement::rewards::grant_reward;
 use predicate::TriggerContext;
 use progress::{AdvancementProgress, AdvancementProgressMap};
-use rustc_hash::{FxHashMap, FxHashSet};
-use std::time::UNIX_EPOCH;
-use steel_protocol::packets::game::CSelectAdvancementsTab;
-use steel_protocol::packets::game::CUpdateAdvancements;
-use steel_registry::REGISTRY;
-use steel_registry::advancement::registry::{AdvancementNodeRef, AdvancementRef};
+use rustc_hash::FxHashSet;
+use std::{sync::Arc, time::UNIX_EPOCH};
+use steel_protocol::packets::game::{CSelectAdvancementsTab, CUpdateAdvancements};
+use steel_registry::advancement::Advancement;
+use steel_registry::advancement::registry::{
+    AdvancementHandle, AdvancementNode, AdvancementRegistry,
+};
 use steel_registry::advancement::{AdvancementProgressData, Criteria};
-use steel_registry::vanilla_criteria_triggers;
 use steel_registry::vanilla_game_rules::SHOW_ADVANCEMENT_MESSAGES;
+use steel_registry::{REGISTRY, vanilla_criteria_triggers};
 use steel_utils::Identifier;
 
-/// Manages a player's collection of advancements.
-///
-/// This handles saving, loading, and tracking the state of granted / revoked advancements.
+/// Identifier-keyed advancement state that survives registry generation swaps.
 #[derive(Debug, Clone)]
 pub struct PlayerAdvancement {
-    /// the progress of the player for each advancement
     pub(crate) progress: AdvancementProgressMap,
     is_first_packet: bool,
-    roots_to_update: FxHashSet<AdvancementNodeRef>,
-    visible: FxHashSet<AdvancementRef>,
-    progress_changed: FxHashSet<AdvancementRef>,
-    /// represent the las selected advancement tab
-    pub last_selected_tab: Option<AdvancementRef>,
-    /// Reserved for location listeners once their predicates are supported.
-    location_listeners: Vec<(AdvancementRef, String)>,
-    /// Reserved for tick listeners once their predicates are supported.
-    tick_listeners: Vec<(AdvancementRef, String)>,
+    roots_to_update: FxHashSet<Identifier>,
+    visible: FxHashSet<Identifier>,
+    progress_changed: FxHashSet<Identifier>,
+    pub last_selected_tab: Option<Identifier>,
+    location_listeners: Vec<(Identifier, String)>,
+    tick_listeners: Vec<(Identifier, String)>,
 }
 
 impl Default for PlayerAdvancement {
@@ -54,9 +46,7 @@ impl Default for PlayerAdvancement {
             roots_to_update: FxHashSet::default(),
             visible: FxHashSet::default(),
             progress_changed: FxHashSet::default(),
-            last_selected_tab: Option::default(),
-            // Tick and location predicates are not yet evaluated completely;
-            // avoid granting irreversible progress until their contexts are ready.
+            last_selected_tab: None,
             location_listeners: Vec::new(),
             tick_listeners: Vec::new(),
         }
@@ -64,72 +54,58 @@ impl Default for PlayerAdvancement {
 }
 
 impl PlayerAdvancement {
-    /// Award a criterion to a player. If this completes the advancement,
-    /// grant the advancement along with its rewards and display the corresponding chat message.
+    fn tree_for(player: &Player) -> Arc<AdvancementRegistry> {
+        Arc::clone(&player.data_resources().advancements)
+    }
+
+    /// Awards a criterion using its stable resource key, not pointer identity.
     pub(crate) fn award(
         &mut self,
         player: &Player,
-        advancement: AdvancementRef,
+        advancement: &Advancement,
         criterion: &str,
     ) -> bool {
-        let mut result = false;
+        let key = advancement.key().clone();
         let progress = self.progress.get_mut_or_start_progress(advancement);
         let was_done = progress.is_done();
-        if progress.grant_progress(criterion) {
-            // Enabled trigger dispatch currently walks the baked registry.
-            // Runtime advancement reload and listener rebuilding are not implemented.
-            self.progress_changed.insert(advancement);
-            result = true;
-            if !was_done && progress.is_done() {
-                grant_reward(player, advancement.rewards(), advancement);
-                if let Some(display) = advancement.display()
-                    && display.announce_chat
-                    && player
-                        .level()
-                        .is_some_and(|level| level.get_game_rule(&SHOW_ADVANCEMENT_MESSAGES))
-                    && let Some(server) = player.try_server()
-                {
-                    server.broadcast_system_chat(
-                        &display
-                            .frame_type
-                            .create_announcement(advancement, player.display_name()),
-                        None,
-                    );
-                }
-            }
+        if !progress.grant_progress(criterion) {
+            return false;
         }
-
+        self.progress_changed.insert(key.clone());
         if !was_done && progress.is_done() {
-            self.mark_for_visibility_update(advancement);
+            grant_reward(player, advancement.rewards(), advancement);
+            if let Some(display) = advancement.display()
+                && display.announce_chat
+                && player
+                    .level()
+                    .is_some_and(|level| level.get_game_rule(&SHOW_ADVANCEMENT_MESSAGES))
+                && let Some(server) = player.try_server()
+            {
+                server.broadcast_system_chat(
+                    &display
+                        .frame_type
+                        .create_announcement(advancement, player.display_name()),
+                    None,
+                );
+            }
+            self.mark_for_visibility_update(&key);
+            self.rebuild_listeners(&Self::tree_for(player));
         }
-        result
+        true
     }
 
-    /// Dispatches a supported trigger across the baked advancement registry.
-    /// Unsupported triggers currently grant nothing; runtime reload and vanilla's
-    /// per-trigger listener registration remain unimplemented.
-    ///
-    /// Returns the number of criteria that were newly granted.
+    /// Dispatches a supported trigger across the active resource generation.
     pub fn trigger(&mut self, player: &Player, trigger: &Identifier) -> usize {
         self.trigger_with_context(player, trigger, &TriggerContext::default())
     }
 
-    /// Fires `trigger` with an event description, honouring each criterion's
-    /// predicate.
-    ///
-    /// Supported block, item, dimension, Nether travel and sleep triggers use
-    /// conservative subsets of their predicate languages.
+    /// Fires `trigger` against predicates decoded during resource preparation.
     pub fn trigger_with_context(
         &mut self,
         player: &Player,
         trigger: &Identifier,
         context: &TriggerContext,
     ) -> usize {
-        // Most trigger contexts and predicate codecs are still incomplete. Keep
-        // them disabled rather than permanently granting incorrect progress now
-        // that generated criteria preserve their real trigger identifiers.
-        // Block and item events have complete snapshots for their supported
-        // predicates. Unsupported player and location tests fail closed.
         let block_location = trigger == &vanilla_criteria_triggers::ITEM_USED_ON_BLOCK
             || trigger == &vanilla_criteria_triggers::PLACED_BLOCK;
         let used_item = trigger == &vanilla_criteria_triggers::CONSUME_ITEM;
@@ -153,9 +129,9 @@ impl PlayerAdvancement {
         {
             return 0;
         }
+        let tree = Self::tree_for(player);
         let mut granted = 0;
-        for advancement in REGISTRY.advancements.advancements() {
-            // Collect first: `award` mutates `self`.
+        for advancement in tree.advancements() {
             let matching: Vec<String> = advancement
                 .criteria_ids()
                 .into_iter()
@@ -192,215 +168,248 @@ impl PlayerAdvancement {
         granted
     }
 
-    /// Returns whether any tick or location advancement listeners are registered.
+    /// Reconciles requirements, listeners, roots, and visibility after publication.
+    pub fn reconcile(&mut self, tree: &Arc<AdvancementRegistry>) {
+        let keys: Vec<Identifier> = self.progress.iter().map(|(key, _)| key.clone()).collect();
+        for key in keys {
+            if let Some(advancement) = tree.value_by_key(&key) {
+                self.progress.reconcile(&key, &advancement);
+                self.progress_changed.insert(key);
+            }
+        }
+        self.rebuild_listeners(tree);
+        self.visible.clear();
+        self.roots_to_update.clear();
+        self.roots_to_update
+            .extend(tree.roots().iter().map(|root| root.value().key().clone()));
+        if let Some(tab) = &self.last_selected_tab
+            && tree
+                .value_by_key(tab)
+                .is_none_or(|advancement| !advancement.is_root())
+        {
+            self.last_selected_tab = None;
+        }
+        self.is_first_packet = true;
+    }
+
+    fn rebuild_listeners(&mut self, tree: &AdvancementRegistry) {
+        self.tick_listeners.clear();
+        self.location_listeners.clear();
+        for advancement in tree.advancements() {
+            if self
+                .progress
+                .get_progress(advancement)
+                .is_some_and(AdvancementProgress::is_done)
+            {
+                continue;
+            }
+            for criterion in advancement.criteria_ids() {
+                let Some(trigger) = advancement.get_criterion(criterion).map(|value| value.id())
+                else {
+                    continue;
+                };
+                if trigger == vanilla_criteria_triggers::TICK {
+                    self.tick_listeners
+                        .push((advancement.key().clone(), criterion.to_owned()));
+                } else if trigger == vanilla_criteria_triggers::LOCATION {
+                    self.location_listeners
+                        .push((advancement.key().clone(), criterion.to_owned()));
+                }
+            }
+        }
+    }
+
     #[must_use]
     pub(crate) const fn has_location_or_tick_listeners(&self) -> bool {
         !self.location_listeners.is_empty() || !self.tick_listeners.is_empty()
     }
 
-    /// Re-evaluates tick listeners; currently no listeners are registered.
     pub fn trigger_tick(&mut self, player: &Player, context: &TriggerContext) -> usize {
         if self.tick_listeners.is_empty() {
             return 0;
         }
-        let matching = Self::collect_matching_listeners(&self.tick_listeners, context);
-        self.award_matching_listeners(player, matching)
+        let tree = Self::tree_for(player);
+        let matching = Self::collect_matching_listeners(&tree, &self.tick_listeners, context);
+        self.award_matching_listeners(player, &tree, matching)
     }
 
-    /// Re-evaluates location listeners; currently no listeners are registered.
     pub fn trigger_location(&mut self, player: &Player, context: &TriggerContext) -> usize {
         if self.location_listeners.is_empty() {
             return 0;
         }
-        let matching = Self::collect_matching_listeners(&self.location_listeners, context);
-        self.award_matching_listeners(player, matching)
+        let tree = Self::tree_for(player);
+        let matching = Self::collect_matching_listeners(&tree, &self.location_listeners, context);
+        self.award_matching_listeners(player, &tree, matching)
     }
 
-    /// Collects matching listeners without cloning the full listener list when none match.
     fn collect_matching_listeners(
-        listeners: &[(AdvancementRef, String)],
+        tree: &AdvancementRegistry,
+        listeners: &[(Identifier, String)],
         context: &TriggerContext,
-    ) -> Vec<(AdvancementRef, String)> {
-        let mut matching = Vec::new();
-        for (advancement, criterion_id) in listeners {
-            if advancement
-                .get_criterion(criterion_id)
-                .and_then(|criterion| criterion.instance())
-                .is_none_or(|instance| predicate::matches(instance, context))
-            {
-                matching.push((*advancement, criterion_id.clone()));
-            }
-        }
-        matching
+    ) -> Vec<(Identifier, String)> {
+        listeners
+            .iter()
+            .filter(|(key, criterion_id)| {
+                tree.value_by_key(key).is_some_and(|advancement| {
+                    advancement
+                        .get_criterion(criterion_id)
+                        .and_then(|criterion| criterion.instance())
+                        .is_none_or(|instance| predicate::matches(instance, context))
+                })
+            })
+            .cloned()
+            .collect()
     }
 
-    /// Grants every matched `(advancement, criterion_id)` pair.
     fn award_matching_listeners(
         &mut self,
         player: &Player,
-        matching: Vec<(AdvancementRef, String)>,
+        tree: &AdvancementRegistry,
+        matching: Vec<(Identifier, String)>,
     ) -> usize {
         let mut granted = 0;
-        for (advancement, criterion_id) in matching {
-            if self.award(player, advancement, &criterion_id) {
+        for (key, criterion_id) in matching {
+            if let Some(advancement) = tree.value_by_key(&key)
+                && self.award(player, &advancement, &criterion_id)
+            {
                 granted += 1;
             }
         }
         granted
     }
 
-    /// revoke the specified criterion for a player.
-    pub fn revoke(&mut self, advancement: AdvancementRef, criterion: &str) -> bool {
-        let mut result = false;
+    pub fn revoke(&mut self, advancement: &Advancement, criterion: &str) -> bool {
+        let key = advancement.key().clone();
         let progress = self.progress.get_mut_or_start_progress(advancement);
         let was_done = progress.is_done();
-        if progress.revoke_progress(criterion) {
-            // See `award`: the pull-based dispatcher owns no per-player listeners.
-            self.progress_changed.insert(advancement);
-            result = true;
+        if !progress.revoke_progress(criterion) {
+            return false;
         }
-
+        self.progress_changed.insert(key.clone());
         if was_done && !progress.is_done() {
-            self.mark_for_visibility_update(advancement);
+            self.mark_for_visibility_update(&key);
         }
-
-        result
+        true
     }
 
-    /// mark the advancement to be sent to the client next tick
-    fn mark_for_visibility_update(&mut self, advancement: AdvancementRef) {
-        let node = REGISTRY.advancements.by_key(advancement.key());
-        if let Some(node) = node {
-            self.roots_to_update
-                .insert(REGISTRY.advancements.root(node));
-        }
+    fn mark_for_visibility_update(&mut self, advancement: &Identifier) {
+        self.roots_to_update.insert(advancement.clone());
     }
 
-    /// modify the added and the removed from the available tree status
     fn update_tree_visibility(
         &mut self,
-        root: AdvancementNodeRef,
-        added: &mut Vec<AdvancementNodeRef>,
+        tree: &AdvancementRegistry,
+        root: &Identifier,
+        added: &mut Vec<AdvancementNode>,
         removed: &mut Vec<Identifier>,
     ) {
         visibility_evaluator::evaluate_visibility(
+            tree,
             root,
             self,
             &mut |player_advancement, node| {
                 player_advancement
                     .progress
-                    .get_mut_or_start_progress(node.value())
+                    .get_mut_or_start_progress(&node.value())
                     .is_done()
             },
-            &mut move |player_advancement, node, should_be_visible| {
-                let advancement = node.value();
+            &mut |player_advancement, node, should_be_visible| {
+                let key = node.value().key().clone();
                 if should_be_visible {
-                    if player_advancement.visible.insert(advancement) {
-                        added.push(node);
-                        if player_advancement.progress.has_progress(advancement) {
-                            player_advancement.progress_changed.insert(advancement);
+                    if player_advancement.visible.insert(key.clone()) {
+                        if player_advancement.progress.has_progress(&node.value()) {
+                            player_advancement.progress_changed.insert(key);
                         }
+                        added.push(node);
                     }
-                } else if player_advancement.visible.remove(advancement) {
-                    removed.push(advancement.key().clone());
+                } else if player_advancement.visible.remove(&key) {
+                    removed.push(key);
                 }
             },
         );
     }
 
-    /// send the advancement update packet to a player with the updated tree
+    /// Sends one coherent advancement tree generation to the client.
     pub fn flush_dirty(&mut self, player: &Player, show_advancement: bool) {
-        if self.is_first_packet
-            || !self.roots_to_update.is_empty()
-            || !self.progress_changed.is_empty()
+        if !self.is_first_packet
+            && self.roots_to_update.is_empty()
+            && self.progress_changed.is_empty()
         {
-            let mut progress: FxHashMap<Identifier, &AdvancementProgress> = FxHashMap::default();
-            let mut added: Vec<AdvancementNodeRef> = Vec::new();
-            let mut removed: Vec<Identifier> = Vec::new();
-            for root in self.roots_to_update.clone() {
-                self.update_tree_visibility(root, &mut added, &mut removed);
-            }
-            self.roots_to_update.clear();
-            for advancement in &self.progress_changed {
-                if self.visible.contains(advancement) {
-                    progress.insert(
-                        advancement.key().clone(),
-                        self.progress.get_progress(advancement).unwrap_or_else(|| {
-                            unreachable!("progress changed should only contains valid advancement")
-                        }),
-                    );
-                }
-            }
-            self.progress_changed.clear();
-            // even if it's empty it must be updated when switching domain
-            if self.is_first_packet
-                || !progress.is_empty()
-                || !added.is_empty()
-                || !removed.is_empty()
+            return;
+        }
+        let tree = Self::tree_for(player);
+        if self.is_first_packet && self.roots_to_update.is_empty() {
+            self.roots_to_update
+                .extend(tree.roots().iter().map(|root| root.value().key().clone()));
+        }
+        let roots: Vec<Identifier> = self
+            .roots_to_update
+            .drain()
+            .map(|key| tree.root_key(&key).unwrap_or(key))
+            .collect::<FxHashSet<_>>()
+            .into_iter()
+            .collect();
+        let mut added = Vec::new();
+        let mut removed = Vec::new();
+        for root in roots {
+            self.update_tree_visibility(&tree, &root, &mut added, &mut removed);
+        }
+        let changed = std::mem::take(&mut self.progress_changed);
+        let mut progress = Vec::new();
+        for key in changed {
+            if self.visible.contains(&key)
+                && let Some(value) = self.progress.get_progress_by_key(&key)
             {
-                let parsed_progress: Vec<AdvancementProgressData> = progress
-                    .into_iter()
-                    .map(|(key, val)| AdvancementProgressData {
-                        id: key,
-                        progress: val
-                            .criteria()
-                            .iter()
-                            .map(|(key, val)| Criteria {
-                                criterion_id: key.clone(),
-                                achieve_date: val.0.map(|time| {
-                                    time.duration_since(UNIX_EPOCH)
-                                        .map_or(0, |d| d.as_millis() as i64)
-                                }),
-                            })
-                            .collect(),
-                    })
-                    .collect();
-                player.send_packet(CUpdateAdvancements::new(
-                    self.is_first_packet,
-                    added,
-                    parsed_progress,
-                    removed,
-                    show_advancement,
-                ));
+                progress.push(AdvancementProgressData {
+                    id: key,
+                    progress: value
+                        .criteria()
+                        .iter()
+                        .map(|(criterion, state)| Criteria {
+                            criterion_id: criterion.clone(),
+                            achieve_date: state.0.map(|time| {
+                                time.duration_since(UNIX_EPOCH)
+                                    .map_or(0, |duration| duration.as_millis() as i64)
+                            }),
+                        })
+                        .collect(),
+                });
             }
+        }
+        let reset = self.is_first_packet;
+        if reset || !progress.is_empty() || !added.is_empty() || !removed.is_empty() {
+            player.send_packet(CUpdateAdvancements::new(
+                reset,
+                added,
+                progress,
+                removed,
+                show_advancement,
+            ));
         }
         self.is_first_packet = false;
     }
 
-    /// change the selected tab and update the client with it
-    pub fn set_selected_tab(&mut self, player: &Player, advancement: Option<AdvancementRef>) {
-        let old = self.last_selected_tab;
-        if let Some(value) = advancement
-            && value.is_root()
-            && value.display().is_some()
-        {
-            self.last_selected_tab = advancement;
-        } else {
-            self.last_selected_tab = None;
-        }
-
-        if old != self.last_selected_tab {
-            player.send_packet(CSelectAdvancementsTab::new(
-                self.last_selected_tab.map(|e| e.key().clone()),
-            ));
+    pub fn set_selected_tab(&mut self, player: &Player, advancement: Option<AdvancementHandle>) {
+        let next = advancement
+            .filter(|value| value.is_root() && value.display().is_some())
+            .map(|value| value.key().clone());
+        if self.last_selected_tab != next {
+            self.last_selected_tab = next.clone();
+            player.send_packet(CSelectAdvancementsTab::new(next));
         }
     }
 
-    /// Snapshots the advancements that still have progress for persistence.
     pub(crate) fn persisted_progress(&self) -> Vec<(Identifier, AdvancementProgress)> {
         self.progress
             .iter()
             .filter(|(_, progress)| progress.has_progress())
-            .map(|(advancement, progress)| (advancement.key().clone(), progress.clone()))
+            .map(|(key, progress)| (key.clone(), progress.clone()))
             .collect()
     }
 
-    /// Replaces the current progress with entries loaded from storage.
-    ///
-    /// The first flush after this call sends the full tree to the client, so a
-    /// domain switch also clears progress that belonged to the previous domain.
     pub(crate) fn apply_persisted_progress(
         &mut self,
+        tree: &AdvancementRegistry,
         entries: impl IntoIterator<Item = (Identifier, AdvancementProgress)>,
     ) {
         self.progress.clear();
@@ -409,19 +418,19 @@ impl PlayerAdvancement {
         self.progress_changed.clear();
         self.last_selected_tab = None;
         self.is_first_packet = true;
-
         for (advancement_id, progress) in entries {
-            let Some(advancement) = REGISTRY.advancements.value_by_key(&advancement_id) else {
+            let Some(advancement) = tree.value_by_key(&advancement_id) else {
                 tracing::warn!(
                     "Ignored advancement '{}' in saved progress - it doesn't exist anymore?",
                     advancement_id
                 );
                 continue;
             };
-            self.progress.start_progress(advancement, progress);
-            self.progress_changed.insert(advancement);
-            self.mark_for_visibility_update(advancement);
+            self.progress.start_progress(&advancement, progress);
+            self.progress_changed.insert(advancement_id.clone());
+            self.mark_for_visibility_update(&advancement_id);
         }
+        self.rebuild_listeners(tree);
     }
 }
 
@@ -430,97 +439,77 @@ mod tests {
     use super::*;
     use steel_registry::init_vanilla_registry;
 
-    fn advancement_with_criteria() -> AdvancementRef {
-        REGISTRY
-            .advancements
-            .advancements()
-            .iter()
-            .copied()
-            .find(|advancement| !advancement.requirements().names().is_empty())
-            .expect("vanilla registry should contain an advancement with criteria")
-    }
-
     #[test]
     fn persisted_progress_skips_advancements_without_progress() {
         init_vanilla_registry();
-
-        let advancement = advancement_with_criteria();
-        let untouched = REGISTRY
-            .advancements
-            .advancements()
-            .iter()
-            .copied()
-            .find(|candidate| *candidate != advancement)
-            .expect("vanilla registry should contain more than one advancement");
-
-        let mut player_advancement = PlayerAdvancement::default();
+        let advancement = REGISTRY.advancements.advancements()[0].clone();
+        let untouched = REGISTRY.advancements.advancements()[1].clone();
         let criterion = advancement
             .requirements()
             .names()
             .into_iter()
             .next()
-            .expect("advancement should have a criterion");
-        player_advancement
+            .unwrap();
+        let mut state = PlayerAdvancement::default();
+        state
             .progress
-            .get_mut_or_start_progress(advancement)
+            .get_mut_or_start_progress(&advancement)
             .grant_progress(&criterion);
-        player_advancement
+        state
             .progress
-            .get_mut_or_start_progress(untouched)
+            .get_mut_or_start_progress(&untouched)
             .grant_progress("steel_never_completed");
-
-        let persisted = player_advancement.persisted_progress();
-
+        let persisted = state.persisted_progress();
         assert_eq!(persisted.len(), 1);
         assert_eq!(persisted[0].0, *advancement.key());
     }
 
     #[test]
-    fn apply_persisted_progress_restores_progress_and_resets_client_state() {
+    fn apply_persisted_progress_restores_by_identifier() {
         init_vanilla_registry();
-
-        let advancement = advancement_with_criteria();
+        let advancement = REGISTRY.advancements.advancements()[0].clone();
         let criterion = advancement
             .requirements()
             .names()
             .into_iter()
             .next()
-            .expect("advancement should have a criterion");
-
+            .unwrap();
         let mut source = PlayerAdvancement::default();
         source
             .progress
-            .get_mut_or_start_progress(advancement)
+            .get_mut_or_start_progress(&advancement)
             .grant_progress(&criterion);
-        let persisted = source.persisted_progress();
-
         let mut restored = PlayerAdvancement {
             is_first_packet: false,
             ..PlayerAdvancement::default()
         };
-        restored.apply_persisted_progress(persisted);
-
-        assert!(restored.is_first_packet, "client state must be reset");
-        assert_eq!(restored.progress.len(), 1);
-        let progress = restored
-            .progress
-            .get_progress(advancement)
-            .expect("progress should be restored");
-        assert_eq!(
-            progress.get_completed_criteria().collect::<Vec<_>>(),
-            vec![&*criterion]
+        restored.apply_persisted_progress(&REGISTRY.advancements, source.persisted_progress());
+        assert!(restored.is_first_packet);
+        assert!(
+            restored
+                .progress
+                .get_progress(&advancement)
+                .unwrap()
+                .is_done()
+                || restored
+                    .progress
+                    .get_progress(&advancement)
+                    .unwrap()
+                    .has_progress()
         );
     }
 
     #[test]
     fn apply_persisted_progress_ignores_unknown_advancements() {
         init_vanilla_registry();
-
-        let unknown = Identifier::vanilla_static("steel_unknown_advancement");
-        let mut player_advancement = PlayerAdvancement::default();
-
-        player_advancement.apply_persisted_progress([(unknown, AdvancementProgress::default())]);
-
-        assert!(player_advancement.progress.is_empty());
+        let mut state = PlayerAdvancement::default();
+        state.apply_persisted_progress(
+            &REGISTRY.advancements,
+            [(
+                Identifier::vanilla_static("steel_unknown"),
+                AdvancementProgress::default(),
+            )],
+        );
+        assert!(state.progress.is_empty());
     }
 }

@@ -67,15 +67,20 @@ impl CraftingHandler {
     ///
     /// Every recipe that matches the current grid and that the player does not
     /// know yet is added to the recipe book. Returns how many were unlocked.
-    fn unlock_new_recipes(&self, guard: &ContainerLockGuard, player: &Player) -> usize {
+    fn unlock_new_recipes(
+        &self,
+        guard: &ContainerLockGuard,
+        player: &Player,
+    ) -> Vec<steel_utils::Identifier> {
         let Some(grid) = guard.get_typed::<CraftingContainer>(self.crafting_id()) else {
-            return 0;
+            return Vec::new();
         };
-        let mut unlocked = 0;
+        let resources = player.data_resources();
+        let mut unlocked = Vec::new();
         let mut book = player.recipe_book.lock();
         for recipe in recipe_manager::matching_recipes_for(grid) {
-            if book.add(recipe.key()).is_some() {
-                unlocked += 1;
+            if book.add_in(&resources.recipes, recipe.key()).is_some() {
+                unlocked.push(recipe.key().clone());
             }
         }
         unlocked
@@ -193,10 +198,24 @@ impl ResultHandler for CraftingHandler {
 
         // Vanilla fires the triggers after the grid was consumed, so a failed craft
         // never unlocks anything.
-        let _ = unlocked;
-        if let Some(recipe) = crafted_recipe {
-            guard.run_unlocked(|| player.trigger_recipe_crafted(&recipe));
-        }
+        guard.run_unlocked(|| {
+            if !unlocked.is_empty() {
+                let resources = player.data_resources();
+                if let Some(packet) = player
+                    .recipe_book
+                    .lock()
+                    .added_packet_in(&resources.recipes, &unlocked)
+                {
+                    player.send_packet(packet);
+                }
+                for key in &unlocked {
+                    player.trigger_recipe_unlocked(key);
+                }
+            }
+            if let Some(recipe) = crafted_recipe {
+                player.trigger_recipe_crafted(&recipe);
+            }
+        });
 
         for remainder in remainder_overflow {
             player.add_item_or_drop_with_guard(guard, remainder, Prediction::Predicted);

@@ -977,6 +977,20 @@ impl World {
     pub fn server(&self) -> Option<Arc<Server>> {
         self.server.get().and_then(Weak::upgrade)
     }
+    /// Returns this domain's coherent data-pack resource generation, when attached.
+    #[must_use]
+    pub fn data_resources(&self) -> Option<Arc<crate::server::datapacks::DataResourceSnapshot>> {
+        self.server().map(|server| server.data_resources())
+    }
+
+    /// Recipe namespace for stations that do not own a crafting container.
+    #[must_use]
+    pub(crate) fn recipe_lookup(&self) -> steel_registry::recipe::RecipeLookup {
+        self.data_resources()
+            .map_or(steel_registry::recipe::RecipeLookup::Baked, |resources| {
+                steel_registry::recipe::RecipeLookup::Snapshot(resources.recipes.clone())
+            })
+    }
 
     /// Returns the scoreboard for this world's domain, if a server is attached.
     ///

@@ -106,11 +106,13 @@ impl DispenserBlockEntity {
         if !self.loot.lock().has_loot_table() {
             return false;
         }
-        let world_seed = self.get_level().map_or(0, |world| world.seed());
+        let Some(world) = self.get_level() else {
+            return false;
+        };
         // Lock order matches the save path: container first, loot state second.
         let mut container = self.container.lock();
         let mut loot = self.loot.lock();
-        loot.unpack_loot_table(&mut container.items, world_seed)
+        loot.unpack_loot_table(&mut container.items, &world)
     }
 }
 

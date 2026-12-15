@@ -87,10 +87,12 @@ impl ChestMinecartEntity {
         if !self.loot.lock().has_loot_table() {
             return false;
         }
-        let world_seed = self.level().map_or(0, |world| world.seed());
+        let Some(world) = self.level() else {
+            return false;
+        };
         let mut container = self.inventory.lock();
         let mut loot = self.loot.lock();
-        loot.unpack_loot_table(container.items_mut(), world_seed)
+        loot.unpack_loot_table(container.items_mut(), &world)
     }
 
     /// Shared handle to the 27-slot inventory container.

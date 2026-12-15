@@ -108,6 +108,25 @@ impl Menu {
         self.kind.as_mut()
     }
 
+    /// Pins every crafting grid in this menu to one server recipe generation.
+    pub(crate) fn install_recipe_generation(
+        &mut self,
+        recipes: &Arc<steel_registry::recipe::RecipeRegistry>,
+    ) {
+        let ids: Vec<_> = self
+            .behavior
+            .containers()
+            .iter()
+            .map(crate::inventory::lock::ContainerRef::container_id)
+            .collect();
+        let mut guard = self.behavior.lock_all_containers();
+        for id in ids {
+            if let Some(crafting) = guard.get_typed_mut::<CraftingContainer>(id) {
+                crafting.set_recipes(Arc::clone(recipes));
+            }
+        }
+    }
+
     /// Runs `kind.handle_placement` against this menu's own behavior.
     ///
     /// Both halves live in the same struct, so the split borrow has to happen

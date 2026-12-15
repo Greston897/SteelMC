@@ -1,9 +1,10 @@
 //! Crafting containers and related types.
 
+use std::sync::Arc;
 use steel_registry::vanilla_items::FILLED_MAP;
 use steel_registry::{
     item_stack::ItemStack,
-    recipe::{CraftingInput, MapRecipeData, PositionedCraftingInput},
+    recipe::{CraftingInput, MapRecipeData, PositionedCraftingInput, RecipeLookup, RecipeRegistry},
 };
 use steel_utils::{DowncastType, DowncastTypeKey};
 
@@ -17,6 +18,7 @@ pub struct CraftingContainer {
     width: usize,
     height: usize,
     items: Vec<ItemStack>,
+    recipes: RecipeLookup,
 }
 
 // SAFETY: This key is owned by Steel and uniquely identifies `CraftingContainer`.
@@ -33,7 +35,19 @@ impl CraftingContainer {
             width,
             height,
             items: vec![ItemStack::empty(); size],
+            recipes: RecipeLookup::Baked,
         }
+    }
+
+    /// Pins this grid to a server recipe generation while a menu is open.
+    pub fn set_recipes(&mut self, recipes: Arc<RecipeRegistry>) {
+        self.recipes = RecipeLookup::Snapshot(recipes);
+    }
+
+    /// Recipe namespace captured by this crafting menu.
+    #[must_use]
+    pub const fn recipes(&self) -> &RecipeLookup {
+        &self.recipes
     }
 
     /// Returns the width of the crafting grid.

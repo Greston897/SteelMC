@@ -1,5 +1,5 @@
 use crate::ItemStackTemplate;
-use crate::advancement::registry::AdvancementRef;
+use crate::advancement::Advancement;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use steel_utils::Identifier;
@@ -52,6 +52,7 @@ impl WriteTo for DisplayInfo {
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum AdvancementType {
     #[default]
     Task,
@@ -81,7 +82,7 @@ impl AdvancementType {
     #[must_use]
     pub fn create_announcement(
         &self,
-        advancement: AdvancementRef,
+        advancement: &Advancement,
         player_name: TextComponent,
     ) -> TextComponent {
         TextComponent::translated(

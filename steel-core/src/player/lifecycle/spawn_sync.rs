@@ -317,7 +317,9 @@ impl Player {
     /// replace whatever the client had, and `update_recipes` fills the lookup
     /// tables, without which the stonecutter and furnace menus stay empty.
     fn send_recipe_book(&self) {
-        let packets = self.recipe_book.lock().join_packets();
+        let resources = self.data_resources();
+        self.install_recipe_generation(&resources.recipes);
+        let packets = self.recipe_book.lock().join_packets_in(&resources.recipes);
         self.send_packet(packets.settings);
         self.send_packet(packets.add);
         self.send_packet(packets.update);

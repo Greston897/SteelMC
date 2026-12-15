@@ -190,7 +190,7 @@ macro_rules! impl_tagged_registry {
             fn get_tag(&self, tag: &steel_utils::Identifier) -> Option<Vec<&'static Self::Entry>> {
                 self.tags.iter_keys(tag).map(|entry_keys| {
                     entry_keys
-                        .filter_map(|key| $crate::RegistryExt::by_key(self, key))
+                        .filter_map(|key| $crate::RegistryExt::by_key(self, key.as_ref()))
                         .collect()
                 })
             }
@@ -202,7 +202,7 @@ macro_rules! impl_tagged_registry {
                 // `iter_keys` resolves the data-pack overlay and yields the baked
                 // slice as a borrowed iterator, so the common case does not copy.
                 self.tags.iter_keys(tag).into_iter().flat_map(|entry_keys| {
-                    entry_keys.filter_map(|key| $crate::RegistryExt::by_key(self, key))
+                    entry_keys.filter_map(|key| $crate::RegistryExt::by_key(self, key.as_ref()))
                 })
             }
 

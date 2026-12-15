@@ -65,23 +65,29 @@ fn apply(
 }
 
 fn give_recipes(target: &Arc<Player>, key: Option<&Identifier>) -> i32 {
-    let newly_unlocked: Vec<Identifier> = {
+    let resources = target.data_resources();
+    let (newly_unlocked, packet) = {
         let mut book = target.recipe_book.lock();
-        if let Some(key) = key {
-            if book.add(key).is_some() {
+        let newly_unlocked: Vec<Identifier> = if let Some(key) = key {
+            if book.add_in(&resources.recipes, key).is_some() {
                 vec![key.clone()]
             } else {
                 Vec::new()
             }
         } else {
             let before: rustc_hash::FxHashSet<Identifier> = book.keys().cloned().collect();
-            book.add_all_registered();
+            book.add_all_registered_in(&resources.recipes);
             book.keys()
                 .filter(|key| !before.contains(key))
                 .cloned()
                 .collect()
-        }
+        };
+        let packet = book.added_packet_in(&resources.recipes, &newly_unlocked);
+        (newly_unlocked, packet)
     };
+    if let Some(packet) = packet {
+        target.send_packet(packet);
+    }
     // Vanilla `ServerPlayer.awardRecipes` fires `recipe_unlocked` per new recipe.
     for key in &newly_unlocked {
         target.trigger_recipe_unlocked(key);
@@ -90,14 +96,24 @@ fn give_recipes(target: &Arc<Player>, key: Option<&Identifier>) -> i32 {
 }
 
 fn take_recipes(target: &Arc<Player>, key: Option<&Identifier>) -> i32 {
-    let mut book = target.recipe_book.lock();
-    if let Some(key) = key {
-        i32::from(book.remove(key).is_some())
-    } else {
-        let count = i32::try_from(book.len()).unwrap_or(i32::MAX);
-        book.clear();
-        count
+    let (removed, count) = {
+        let mut book = target.recipe_book.lock();
+        if let Some(key) = key {
+            match book.remove(key) {
+                Some(index) => (vec![index], 1),
+                None => (Vec::new(), 0),
+            }
+        } else {
+            let removed = book.display_indices();
+            let count = i32::try_from(removed.len()).unwrap_or(i32::MAX);
+            book.clear();
+            (removed, count)
+        }
+    };
+    if !removed.is_empty() {
+        target.send_packet(ServerRecipeBook::remove_packet(removed));
     }
+    count
 }
 
 #[cfg(test)]

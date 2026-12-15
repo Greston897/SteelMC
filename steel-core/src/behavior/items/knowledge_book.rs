@@ -35,9 +35,10 @@ impl ItemBehavior for KnowledgeBookItem {
 
         // Vanilla resolves every key against the recipe manager and jumps to the
         // next one when it is unknown; whatever resolves is granted in full.
+        let resources = context.player.data_resources();
         let items: Vec<ItemStack> = keys
             .iter()
-            .filter_map(|key| REGISTRY.recipes.by_key(key))
+            .filter_map(|key| resources.recipes.by_key(key))
             .filter_map(recipe_result)
             .collect();
 

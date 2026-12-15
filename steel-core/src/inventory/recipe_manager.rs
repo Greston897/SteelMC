@@ -37,8 +37,8 @@ pub fn slot_changed_crafting_grid<R: Container>(crafting: &CraftingContainer, re
 #[must_use]
 pub fn find_recipe(crafting: &CraftingContainer) -> Option<CraftingRecipeRef> {
     let positioned = crafting.as_positioned_input();
-    REGISTRY
-        .recipes
+    crafting
+        .recipes()
         .find_match(&vanilla_recipe_types::CRAFTING, &positioned.input)
 }
 
@@ -52,10 +52,9 @@ pub fn matching_recipes_for(crafting: &CraftingContainer) -> Vec<CraftingRecipeR
     if positioned.input.is_empty() {
         return Vec::new();
     }
-    REGISTRY
-        .recipes
+    crafting
+        .recipes()
         .matching(&vanilla_recipe_types::CRAFTING, &positioned.input)
-        .collect()
 }
 
 /// Finds and interprets the output for the current crafting container.

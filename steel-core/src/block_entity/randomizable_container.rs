@@ -19,7 +19,7 @@ use steel_registry::REGISTRY;
 use steel_registry::item_stack::ItemStack;
 use steel_registry::loot_table::LootContext;
 use steel_registry::loot_table::LootRngSeed;
-use steel_registry::loot_table::LootTableRef;
+use steel_registry::loot_table::LootTable;
 use steel_registry::loot_table::LootTableRegistry;
 use steel_utils::Identifier;
 use steel_utils::locks::SyncMutex;
@@ -132,8 +132,18 @@ impl RandomizableContainer {
 }
 
 /// Rolls `table` with `rng` and places the result into `items`.
-fn roll_into<R: Rng>(items: &mut [ItemStack], table: LootTableRef, rng: &mut R) {
+fn roll_into<R: Rng>(
+    items: &mut [ItemStack],
+    table: &LootTable,
+    rng: &mut R,
+    resources: Option<&Arc<crate::server::datapacks::DataResourceSnapshot>>,
+) {
     let mut ctx = LootContext::new(rng);
+    if let Some(resources) = resources {
+        ctx = ctx
+            .with_loot_tables(Arc::clone(&resources.loot_tables))
+            .with_recipes(Arc::clone(&resources.recipes));
+    }
     let loot = table.get_random_items(&mut ctx);
     fill_from_loot(items, loot, rng);
 }

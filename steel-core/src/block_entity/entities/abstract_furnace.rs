@@ -132,14 +132,17 @@ impl FurnaceContainer {
         ]
     }
 
-    fn recipe_for_input(&mut self) -> Option<TypedRecipeRef<CookingRecipe, SingleItemRecipeInput>> {
+    fn recipe_for_input(
+        &mut self,
+        recipes: &steel_registry::recipe::RecipeRegistry,
+    ) -> Option<TypedRecipeRef<CookingRecipe, SingleItemRecipeInput>> {
         let input = SingleItemRecipeInput::new(self.items[SLOT_INPUT].clone());
-        self.quick_check.find_match(&REGISTRY.recipes, &input)
+        self.quick_check.find_match(recipes, &input)
     }
 
-    fn reset_cooking_for_input(&mut self) {
+    fn reset_cooking_for_input(&mut self, recipes: &steel_registry::recipe::RecipeRegistry) {
         let recipe_time = self
-            .recipe_for_input()
+            .recipe_for_input(recipes)
             .map_or(DEFAULT_COOKING_TIME, |recipe| recipe.data().cooking_time);
         self.cooking_total_time = self.kind.cooking_time(recipe_time);
         self.cooking_timer = 0;
@@ -184,7 +187,7 @@ impl FurnaceContainer {
         *self.recipes_used.entry(recipe.key().clone()).or_default() += 1;
     }
 
-    fn tick(&mut self) -> FurnaceTickResult {
+    fn tick(&mut self, recipes: &steel_registry::recipe::RecipeRegistry) -> FurnaceTickResult {
         let was_lit = self.lit_time_remaining > 0;
         if was_lit {
             self.lit_time_remaining -= 1;
@@ -195,7 +198,7 @@ impl FurnaceContainer {
         let has_fuel = !self.items[SLOT_FUEL].is_empty();
 
         if is_lit || (has_fuel && has_ingredient) {
-            if let Some(recipe) = self.recipe_for_input() {
+            if let Some(recipe) = self.recipe_for_input(recipes) {
                 let result = recipe.data().result.create();
                 if self.can_burn(&result) {
                     if !is_lit {
@@ -272,7 +275,7 @@ impl Container for FurnaceContainer {
         }
         self.items[slot] = stack;
         if slot == SLOT_INPUT && !same_input {
-            self.reset_cooking_for_input();
+            self.reset_cooking_for_input(recipes);
         }
     }
 
@@ -346,7 +349,13 @@ impl AbstractFurnaceBlockEntity {
     }
 
     fn server_tick(&self, world: &Arc<World>) {
-        let result = self.container.lock().tick();
+        let resources = world.data_resources();
+        let mut container = self.container.lock();
+        let result = resources.as_ref().map_or_else(
+            || container.tick(&REGISTRY.recipes),
+            |resources| container.tick(&resources.recipes),
+        );
+        drop(container);
 
         if result.lit_changed {
             let state = self.base.block_state().set_value(LIT, result.is_lit);
@@ -430,8 +439,12 @@ pub(crate) fn pop_furnace_experience(
     position: DVec3,
     recipes: FxHashMap<Identifier, i32>,
 ) {
+    let resources = world.data_resources();
+    let registry = resources
+        .as_ref()
+        .map_or(&REGISTRY.recipes, |resources| &resources.recipes);
     for (key, amount) in recipes {
-        let Some(recipe) = REGISTRY.recipes.by_key(&key) else {
+        let Some(recipe) = registry.by_key(&key) else {
             continue;
         };
         let Some(cooking) = recipe.downcast_data::<CookingRecipe>() else {
@@ -540,7 +553,7 @@ mod tests {
         furnace.set_item(SLOT_FUEL, ItemStack::new(&vanilla_items::COAL));
 
         for _ in 0..expected_ticks {
-            furnace.tick();
+            furnace.tick(&REGISTRY.recipes);
         }
 
         assert!(furnace.items[SLOT_INPUT].is_empty());

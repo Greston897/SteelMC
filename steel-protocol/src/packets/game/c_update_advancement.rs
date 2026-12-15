@@ -1,6 +1,6 @@
 use steel_macros::{ClientPacket, WriteTo};
 use steel_registry::advancement::AdvancementProgressData;
-use steel_registry::advancement::registry::AdvancementNodeRef;
+use steel_registry::advancement::registry::AdvancementNode;
 use steel_registry::packets::play::C_UPDATE_ADVANCEMENTS;
 use steel_utils::Identifier;
 
@@ -11,7 +11,7 @@ pub struct CUpdateAdvancements {
     /// Whether the client should clear its existing advancement tree before applying this update.
     pub reset: bool,
     /// Newly visible advancement nodes to add.
-    pub added: Vec<AdvancementNodeRef>,
+    pub added: Vec<AdvancementNode>,
     /// Advancement identifiers to remove from the client.
     pub removed: Vec<Identifier>,
     /// Updated criterion progress entries.
@@ -23,9 +23,9 @@ pub struct CUpdateAdvancements {
 impl CUpdateAdvancements {
     /// Creates a new update advancement packet.
     #[must_use]
-    pub const fn new(
+    pub fn new(
         reset: bool,
-        added: Vec<AdvancementNodeRef>,
+        added: Vec<AdvancementNode>,
         progress: Vec<AdvancementProgressData>,
         removed: Vec<Identifier>,
         show_advancements: bool,
@@ -101,7 +101,7 @@ mod tests {
 
         let packet = CUpdateAdvancements::new(
             true,
-            vec![end_root_node, hidden_node],
+            vec![end_root_node.clone(), hidden_node.clone()],
             vec![AdvancementProgressData {
                 id: Identifier::vanilla_static("end/root"),
                 progress: vec![Criteria {

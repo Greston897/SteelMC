@@ -111,12 +111,24 @@ impl TrialSpawnerBlockEntity {
 
     fn drop_loot_key(world: &Arc<World>, pos: BlockPos, state: BlockStateId, key: &str) -> usize {
         let identifier = parse_id(key);
-        let Some(table) = REGISTRY.loot_tables.by_key(&identifier) else {
+        let resources = world.data_resources();
+        let table = resources.as_ref().map_or_else(
+            || REGISTRY.loot_tables.by_key(&identifier),
+            |resources| resources.loot_tables.by_key(&identifier),
+        );
+        let Some(table) = table else {
             return 0;
         };
         let mut random = rand::rng();
-        let items =
-            drop_from_block_interact_loot_table(table, state, None, None, None, &mut random);
+        let items = drop_from_block_interact_loot_table(
+            world,
+            &table,
+            state,
+            None,
+            None,
+            None,
+            &mut random,
+        );
         let dropped = items.len();
         for item in items {
             world.drop_item_stack(pos, item);

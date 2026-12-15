@@ -8,7 +8,7 @@ mod tags;
 pub use holder::{RegistryHolder, RegistryHolderEntry};
 pub use holder_set::{RegistryHolderSet, RegistryHolderSetEntry};
 pub use reference::{RegistryReference, RegistryReferenceEntry};
-pub use tags::{RegistryTagOverlay, RegistryTags, TagKeyIter, intern_tag_key};
+pub use tags::{RegistryTagOverlay, RegistryTags, TagKey, TagKeyIter};
 
 use crate::advancement::registry::AdvancementRegistry;
 use crate::context_provider::{

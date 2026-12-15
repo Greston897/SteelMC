@@ -163,7 +163,12 @@ fn drop_loot(transform: &BlockTransformData, context: &UseOnContext, old_state: 
         return;
     };
 
-    let Some(table) = REGISTRY.loot_tables.by_key(loot) else {
+    let resources = context.world.data_resources();
+    let table = resources.as_ref().map_or_else(
+        || REGISTRY.loot_tables.by_key(loot),
+        |resources| resources.loot_tables.by_key(loot),
+    );
+    let Some(table) = table else {
         return;
     };
 
@@ -172,7 +177,8 @@ fn drop_loot(transform: &BlockTransformData, context: &UseOnContext, old_state: 
 
     let player: &Player = context.player;
     let drops = drop_from_block_interact_loot_table(
-        table,
+        context.world,
+        &table,
         old_state,
         context.world.get_block_entity(pos),
         Some(&tool),

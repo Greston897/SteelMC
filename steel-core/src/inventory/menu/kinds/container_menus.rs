@@ -76,6 +76,7 @@ pub fn brewing_stand(
     inventory: Shared<PlayerInventory>,
     container_id: u8,
     container: impl Into<ContainerRef>,
+    world: &Arc<World>,
 ) -> Menu {
     let container = container.into();
     let mut builder = MenuBuilder::new(&vanilla_menu_types::BREWING_STAND, container_id);
@@ -86,10 +87,19 @@ pub fn brewing_stand(
             Box::new(BrewingPotionSlot::new(container.clone(), index))
         }),
     );
+    let weak_world = Arc::downgrade(world);
     let ingredient = builder.section_at(
         container.clone(),
         [3],
-        SectionKind::restricted(|_, stack| REGISTRY.recipes.is_brewing_reagent(stack)),
+        SectionKind::restricted(move |_, stack| {
+            weak_world
+                .upgrade()
+                .and_then(|world| world.data_resources())
+                .map_or_else(
+                    || REGISTRY.recipes.is_brewing_reagent(stack),
+                    |resources| resources.recipes.is_brewing_reagent(stack),
+                )
+        }),
     );
     let fuel_slot = builder.section_at(
         container.clone(),
@@ -209,6 +219,7 @@ impl MenuKind for BrewingStandMenuKind {
             return Some(ItemStack::empty());
         }
         let mut remaining = clicked.clone();
+        let is_reagent = player.data_resources().recipes.is_brewing_reagent(&clicked);
         let from_stand = self.bottles.contains(slot_index)
             || self.ingredient.contains(slot_index)
             || self.fuel_slot.contains(slot_index);
@@ -246,7 +257,7 @@ impl MenuKind for BrewingStandMenuKind {
                 *behavior.slots()[slot_index].get_item_mut(guard) = remaining;
                 return Some(ItemStack::empty());
             }
-            if !REGISTRY.recipes.is_brewing_reagent(&clicked) {
+            if !is_reagent {
                 return Some(ItemStack::empty());
             }
             move_to(
@@ -262,7 +273,7 @@ impl MenuKind for BrewingStandMenuKind {
                 self.player.all(),
                 FillDirection::Backward,
             )
-        } else if REGISTRY.recipes.is_brewing_reagent(&clicked) {
+        } else if is_reagent {
             move_to(
                 guard,
                 &mut remaining,
@@ -374,7 +385,7 @@ mod tests {
         let world = fresh_test_world(name);
         let player = TestPlayerBuilder::new(Arc::clone(&world.world), "Brewer", 1).build();
         let container = SimpleContainer::new(5).into_shared();
-        let menu = brewing_stand(Arc::clone(&player.inventory), 1, container);
+        let menu = brewing_stand(Arc::clone(&player.inventory), 1, container, &world.world);
         (world, player, menu)
     }
 

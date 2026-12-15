@@ -26,7 +26,7 @@ use steel_registry::enchantment_effect::EnchantmentEffectComponent;
 use steel_registry::entity_type::EntityTypeRef;
 use steel_registry::fluid::{FluidRef, FluidState};
 use steel_registry::item_stack::ItemStack;
-use steel_registry::loot_table::{BlockEntityRef, LootContext, LootTableRef};
+use steel_registry::loot_table::{BlockEntityRef, LootContext, LootTable};
 use steel_registry::sound_event::SoundEventRef;
 use steel_registry::vanilla_block_tags::BlockTag;
 use steel_registry::vanilla_entities;
@@ -136,7 +136,8 @@ impl BlockEntityLootSnapshot {
 /// each item from it in a [`Vec`].
 #[must_use]
 pub(crate) fn drop_from_block_interact_loot_table(
-    key: LootTableRef,
+    world: &Arc<World>,
+    key: &LootTable,
     interacted_block_state: BlockStateId,
     interacted_block_entity: Option<SharedBlockEntity>,
     tool: Option<&ItemStack>,
@@ -148,7 +149,13 @@ pub(crate) fn drop_from_block_interact_loot_table(
     let snapshot = interacted_block_entity
         .as_deref()
         .map(|block_entity| BlockEntityLootSnapshot::new(block_entity, true));
+    let resources = world.data_resources();
     let mut ctx = LootContext::new(rng).with_block_state(interacted_block_state);
+    if let Some(resources) = resources {
+        ctx = ctx
+            .with_loot_tables(Arc::clone(&resources.loot_tables))
+            .with_recipes(Arc::clone(&resources.recipes));
+    }
     if let Some(snapshot) = snapshot.as_ref() {
         ctx = ctx.with_block_entity(snapshot.as_loot_ref());
     }

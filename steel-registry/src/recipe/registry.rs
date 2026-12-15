@@ -1,5 +1,6 @@
 //! Heterogeneous recipe storage with typed per-type views.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{marker::PhantomData, sync::Arc};
 
 use rustc_hash::FxHashMap;
@@ -146,6 +147,7 @@ impl<D: RecipeMatches<I> + DowncastType, I: RecipeInput> std::fmt::Debug for Typ
 pub struct CachedRecipeCheck<D: RecipeMatches<I> + DowncastType, I: RecipeInput> {
     recipe_type: &'static RecipeType<D, I>,
     last_recipe: Option<TypedRecipeRef<D, I>>,
+    last_generation: u64,
 }
 
 impl<D: RecipeMatches<I> + DowncastType, I: RecipeInput> CachedRecipeCheck<D, I> {
@@ -155,6 +157,7 @@ impl<D: RecipeMatches<I> + DowncastType, I: RecipeInput> CachedRecipeCheck<D, I>
         Self {
             recipe_type,
             last_recipe: None,
+            last_generation: u64::MAX,
         }
     }
 
@@ -167,13 +170,15 @@ impl<D: RecipeMatches<I> + DowncastType, I: RecipeInput> CachedRecipeCheck<D, I>
         if input.is_empty() {
             return None;
         }
-        if let Some(recipe) = &self.last_recipe
+        if self.last_generation == registry.generation()
+            && let Some(recipe) = &self.last_recipe
             && recipe.data().matches(input)
         {
             return Some(recipe.clone());
         }
         let recipe = registry.find_match(self.recipe_type, input)?;
         self.last_recipe = Some(recipe.clone());
+        self.last_generation = registry.generation();
         Some(recipe)
     }
 }
@@ -250,6 +255,7 @@ impl RecipeLookup {
 /// Central storage for recipes of every registered concrete type.
 #[derive(Clone)]
 pub struct RecipeRegistry {
+    generation: u64,
     recipes: Vec<UntypedRecipeRef>,
     by_key: FxHashMap<Identifier, usize>,
     by_type: FxHashMap<Identifier, Vec<usize>>,
@@ -259,7 +265,9 @@ pub struct RecipeRegistry {
 impl RecipeRegistry {
     #[must_use]
     pub fn new() -> Self {
+        static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
         Self {
+            generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
             recipes: Vec::new(),
             by_key: FxHashMap::default(),
             by_type: FxHashMap::default(),
@@ -286,7 +294,7 @@ impl RecipeRegistry {
         self.recipes.push(erased);
         self.by_key.insert(recipe.key().clone(), index);
         self.by_type
-            .entry(recipe.recipe_type().key.clone())
+            .entry(recipe.recipe_type().key().clone())
             .or_default()
             .push(index);
     }
@@ -307,7 +315,7 @@ impl RecipeRegistry {
             indices.retain(|stored| *stored != index);
         }
         self.by_type
-            .entry(recipe.recipe_type().key.clone())
+            .entry(recipe.recipe_type().key().clone())
             .or_default()
             .push(index);
         Some(previous)
@@ -346,6 +354,12 @@ impl RecipeRegistry {
         }
     }
 
+    /// Identity of this immutable recipe generation, used to invalidate quick-check caches.
+    #[must_use]
+    pub const fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// Starts a mutable reload generation from the immutable baked recipes.
     #[must_use]
     pub fn prepare_overlay(&self) -> Self {
@@ -362,7 +376,7 @@ impl RecipeRegistry {
             overlay.by_key.insert(recipe.key().clone(), index);
             overlay
                 .by_type
-                .entry(recipe.recipe_type().key.clone())
+                .entry(recipe.recipe_type().key().clone())
                 .or_default()
                 .push(index);
             overlay.recipes.push(recipe);
@@ -403,7 +417,7 @@ impl RecipeRegistry {
         for (index, recipe) in self.recipes.iter().cloned().enumerate() {
             self.by_key.insert(recipe.key().clone(), index);
             self.by_type
-                .entry(recipe.recipe_type().key.clone())
+                .entry(recipe.recipe_type().key().clone())
                 .or_default()
                 .push(index);
         }

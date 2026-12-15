@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use glam::DVec3;
 use steel_registry::item_stack::ItemStack;
-use steel_registry::loot_table::LootTableRef;
+use steel_registry::loot_table::LootTableHandle;
 use steel_registry::{REGISTRY, vanilla_entities};
 use steel_utils::{BlockPos, Identifier};
 use text_components::TextComponent;
@@ -91,18 +91,25 @@ fn command() -> Builder {
 
 fn loot_table_of(
     context: &SteelCommandContext<CommandSource>,
-) -> Result<LootTableRef, CommandSyntaxError> {
+) -> Result<LootTableHandle, CommandSyntaxError> {
     let key = context.identifier("loot_table")?;
-    REGISTRY
+    context
+        .source()
+        .server()
+        .data_resources()
         .loot_tables
         .by_key(key)
         .ok_or_else(|| CommandSyntaxError::dynamic(format!("Unknown loot table '{key}'")))
 }
 
-fn roll(table: LootTableRef, world: &Arc<World>, pos: BlockPos) -> Vec<ItemStack> {
+fn roll(
+    table: &steel_registry::loot_table::LootTable,
+    world: &Arc<World>,
+    pos: BlockPos,
+) -> Vec<ItemStack> {
     let state = world.get_block_state(pos);
     let mut random = rand::rng();
-    drop_from_block_interact_loot_table(table, state, None, None, None, &mut random)
+    drop_from_block_interact_loot_table(world, table, state, None, None, None, &mut random)
 }
 
 fn dispatch(
@@ -168,7 +175,7 @@ fn dispatch(
     };
 
     let mut total = 0;
-    for item in roll(table, world, block_position) {
+    for item in roll(&table, world, block_position) {
         match destination {
             Destination::Give => {
                 if let Some(targets) = targets.as_ref() {

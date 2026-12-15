@@ -112,6 +112,7 @@ pub struct BrewingStandBlockEntity {
 
 pub(crate) struct BrewingStandContainer {
     items: Vec<ItemStack>,
+    level: Weak<World>,
 }
 
 // SAFETY: This key is owned by Steel and uniquely identifies `BrewingStandBlockEntity`.
@@ -125,18 +126,28 @@ unsafe impl DowncastType for BrewingStandContainer {
     const TYPE_KEY: DowncastTypeKey = DowncastTypeKey::new("steel:container/brewing_stand");
 }
 
+impl BrewingStandContainer {
+    fn recipes(&self) -> Option<Arc<steel_registry::recipe::RecipeRegistry>> {
+        self.level
+            .upgrade()?
+            .data_resources()
+            .map(|resources| Arc::clone(&resources.recipes))
+    }
+}
+
 impl BrewingStandBlockEntity {
     /// Creates a new brewing stand block entity.
     #[must_use]
     pub fn new(level: Weak<World>, pos: BlockPos, state: BlockStateId) -> Self {
         let base = Arc::new(BlockEntityBase::new(
             &vanilla_block_entity_types::BREWING_STAND,
-            level,
+            level.clone(),
             pos,
             state,
         ));
         let container = Arc::new(SyncMutex::new(BrewingStandContainer {
             items: vec![ItemStack::empty(); BREWING_STAND_SLOTS],
+            level,
         }));
         let shared_container: SharedContainer =
             Arc::<SyncMutex<BrewingStandContainer>>::clone(&container);
@@ -341,8 +352,10 @@ impl BrewingStandBlockEntity {
     /// least one nonempty bottle slot with an exact matching brewing recipe.
     fn can_brew(&self) -> bool {
         let container = self.container.lock();
+        let snapshot = container.recipes();
+        let recipes = snapshot.as_ref().map_or(&REGISTRY.recipes, Arc::as_ref);
         let reagent = &container.items[INGREDIENT_SLOT];
-        if reagent.is_empty() || !REGISTRY.recipes.is_brewing_reagent(reagent) {
+        if reagent.is_empty() || !recipes.is_brewing_reagent(reagent) {
             return false;
         }
         let mut recipe_check = self.recipe_check.lock();
@@ -351,10 +364,7 @@ impl BrewingStandBlockEntity {
             .filter(|stack| !stack.is_empty())
             .any(|stack| {
                 recipe_check
-                    .find_match(
-                        &REGISTRY.recipes,
-                        &BrewingInput::new(stack.clone(), reagent.clone()),
-                    )
+                    .find_match(recipes, &BrewingInput::new(stack.clone(), reagent.clone()))
                     .is_some()
             })
     }
@@ -447,6 +457,10 @@ impl BrewingStandBlockEntity {
     /// templates, consumes one reagent (including its crafting remainder), and
     /// emits the brewing event. The caller has already established brewability.
     fn brew(&self, world: &Arc<World>, pos: BlockPos) {
+        let resources = world.data_resources();
+        let recipes = resources
+            .as_ref()
+            .map_or(&REGISTRY.recipes, |resources| resources.recipes.as_ref());
         let dropped_remainder = {
             let mut container = self.container.lock();
             let reagent = container.items[INGREDIENT_SLOT].clone();
@@ -456,7 +470,7 @@ impl BrewingStandBlockEntity {
             let mut recipe_check = self.recipe_check.lock();
             for bottle in container.items.iter_mut().take(POTION_SLOTS) {
                 let input = BrewingInput::new(bottle.clone(), reagent.clone());
-                if let Some(recipe) = recipe_check.find_match(&REGISTRY.recipes, &input) {
+                if let Some(recipe) = recipe_check.find_match(recipes, &input) {
                     *bottle = recipe.data().assemble();
                 }
             }
@@ -520,9 +534,11 @@ impl Container for BrewingStandContainer {
     /// Fuel requires `minecraft:brewing_fuel`; reagents use the recipe property
     /// set; bottle slots accept potion inputs only while empty.
     fn can_place_item(&self, slot: usize, stack: &ItemStack) -> bool {
+        let snapshot = self.recipes();
+        let recipes = snapshot.as_ref().map_or(&REGISTRY.recipes, Arc::as_ref);
         match slot {
             FUEL_SLOT => stack.get(vanilla_components::BREWING_FUEL).is_some(),
-            INGREDIENT_SLOT => REGISTRY.recipes.is_brewing_reagent(stack),
+            INGREDIENT_SLOT => recipes.is_brewing_reagent(stack),
             0..=2 => self.items[slot].is_empty() && PotionIngredient::is_potion_input(stack),
             _ => false,
         }

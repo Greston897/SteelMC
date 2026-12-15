@@ -653,6 +653,16 @@ impl Drop for GameTickTaskGuard {
     }
 }
 
+fn prepared_resources_summary(resources: &datapacks::DataResourceSnapshot) -> String {
+    format!(
+        "{} recipes, {} loot tables ({} runtime), {} advancements",
+        resources.recipes.len(),
+        resources.loot_tables.len(),
+        resources.loot_tables.overlay_len(),
+        resources.advancements.advancements().len(),
+    )
+}
+
 impl Server {
     /// The worker pool used for chunk encoding and persistence.
     ///
@@ -778,11 +788,26 @@ impl Server {
         // every connected client (`ClientboundUpdateTagsPacket`), because a
         // tag the client already resolved (tool tiers, enchantment lists) would
         // otherwise stay stale until the next reconfiguration.
+        let resources = prepared_functions
+            .as_ref()
+            .map(|prepared| prepared_resources_summary(&prepared.resources));
         let functions =
-            prepared_functions.map_or(0, |snapshot| self.function_packs.publish(snapshot));
+            prepared_functions.map_or(0, |prepared| self.function_packs.publish_prepared(prepared));
+        if let Some(resources) = resources {
+            reloaded.push(resources);
+        }
+        let resources = self.data_resources();
+        let advancements = Arc::clone(&resources.advancements);
         let tags_packet = self.registry_cache.reload_tags_packet();
         self.online_players.iter_players(|_, player| {
             player.connection.send_encoded((*tags_packet).clone());
+            player.advancements.lock().reconcile(&advancements);
+            player.install_recipe_generation(&resources.recipes);
+            let recipe_packets = player.recipe_book.lock().reconcile_in(&resources.recipes);
+            let (add, update, settings) = recipe_packets.in_order();
+            player.send_packet(add.clone());
+            player.send_packet(update.clone());
+            player.send_packet(settings.clone());
             true
         });
         // Vanilla writes the selected pack ids back into the primary level data
@@ -790,29 +815,6 @@ impl Server {
         self.persist_pack_selection(&self.function_packs.selection());
         reloaded.push(format!(
             "{functions} data-pack function(s) and function tags"
-        ));
-        // Runtime registries are swapped atomically; the tick thread never
-        // blocks and always sees a complete registry. Data-pack-driven
-        // population of recipes, loot tables, advancements, and tags is
-        // handled by the swap methods on `FunctionPacks`.
-        reloaded.push(format!(
-            "{} runtime registry snapshot(s) ready for atomic swap",
-            self.function_packs.registries.recipes.load().entries.len()
-                + self
-                    .function_packs
-                    .registries
-                    .loot_tables
-                    .load()
-                    .entries
-                    .len()
-                + self
-                    .function_packs
-                    .registries
-                    .advancements
-                    .load()
-                    .entries
-                    .len()
-                + self.function_packs.registries.tags.load().entries.len()
         ));
         let mut changed_rules = 0_usize;
         for (world, rules) in prepared {
@@ -833,10 +835,13 @@ impl Server {
             "registry tags pushed to {} client(s)",
             self.online_players.len()
         ));
-        Ok(format!(
-            "Reloaded: {}; recipes, loot tables and advancements stay baked (no runtime overlay yet)",
-            reloaded.join(", ")
-        ))
+        Ok(format!("Reloaded: {}", reloaded.join(", ")))
+    }
+
+    /// Loads one coherent generation of typed recipes, loot tables, and advancements.
+    #[must_use]
+    pub fn data_resources(&self) -> Arc<datapacks::DataResourceSnapshot> {
+        self.function_packs.data_resources()
     }
 
     /// The names of every registered top-level command, sorted.

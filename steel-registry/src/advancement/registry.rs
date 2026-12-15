@@ -1,25 +1,84 @@
 use crate::advancement::{Advancement, positioner};
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::BTreeMap;
 use std::fmt::{Debug, Display};
 use std::hash::{Hash, Hasher};
 use std::io::Write;
+use std::ops::Deref;
+use std::sync::Arc;
 use steel_utils::Identifier;
 use steel_utils::serial::WriteTo;
 
 pub type AdvancementRef = &'static Advancement;
 
-#[derive(Debug)]
+/// Baked or reload-owned advancement value.
+#[derive(Clone)]
+pub enum AdvancementHandle {
+    /// Process-lifetime compiled advancement.
+    Static(AdvancementRef),
+    /// Runtime generation reclaimed after its last reader/player drops it.
+    Shared(Arc<Advancement>),
+}
+
+impl AdvancementHandle {
+    /// Wraps a compiled advancement.
+    #[must_use]
+    pub const fn from_static(value: AdvancementRef) -> Self {
+        Self::Static(value)
+    }
+
+    /// Wraps a validated runtime advancement without leaking it.
+    #[must_use]
+    pub fn shared(value: Advancement) -> Self {
+        Self::Shared(Arc::new(value))
+    }
+}
+
+impl From<AdvancementRef> for AdvancementHandle {
+    fn from(value: AdvancementRef) -> Self {
+        Self::Static(value)
+    }
+}
+
+impl Deref for AdvancementHandle {
+    type Target = Advancement;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Static(value) => value,
+            Self::Shared(value) => value,
+        }
+    }
+}
+
+impl Debug for AdvancementHandle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.key().fmt(formatter)
+    }
+}
+impl PartialEq for AdvancementHandle {
+    fn eq(&self, other: &Self) -> bool {
+        self.key() == other.key()
+    }
+}
+impl Eq for AdvancementHandle {}
+impl Hash for AdvancementHandle {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.key().hash(state);
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct AdvancementNode {
     children: Vec<usize>,
     parent: Option<usize>,
-    value: AdvancementRef,
+    value: AdvancementHandle,
     x: f32,
     y: f32,
 }
 
 pub type AdvancementNodeRef = &'static AdvancementNode;
 
-impl WriteTo for AdvancementNodeRef {
+impl WriteTo for AdvancementNode {
     /// Serializes this node using MC 26.3's `PositionedAdvancement.STREAM_CODEC`:
     /// `AdvancementHolder` followed by `x: f32` and `y: f32`.
     fn write(&self, writer: &mut impl Write) -> std::io::Result<()> {
@@ -35,7 +94,7 @@ impl AdvancementNode {
     }
 
     #[must_use]
-    pub const fn new(value: AdvancementRef, parent: Option<usize>) -> Self {
+    pub const fn new(value: AdvancementHandle, parent: Option<usize>) -> Self {
         Self {
             value,
             parent,
@@ -65,8 +124,8 @@ impl AdvancementNode {
 
     #[must_use]
     #[inline]
-    pub const fn value(&self) -> AdvancementRef {
-        self.value
+    pub fn value(&self) -> AdvancementHandle {
+        self.value.clone()
     }
 
     #[must_use]
@@ -103,15 +162,13 @@ impl Hash for AdvancementNode {
 
 /// Equivalent of the `AdvancementTree` of the Minecraft source code.
 ///
-/// Holds `'static` handles, so runtime-registered advancements are leaked once by
-/// [`AdvancementRegistry::register_owned`]. Vanilla never unloads an advancement
-/// tree either: `/reload` builds a fresh `ServerAdvancementManager` and swaps it in,
-/// which this registry models with [`AdvancementRegistry::reload`].
-#[derive(Default, Debug)]
+/// Owns one immutable tree generation. Runtime handles use `Arc`, so replacing a
+/// reload generation never leaks and old in-flight readers remain valid.
+#[derive(Default, Debug, Clone)]
 pub struct AdvancementRegistry {
-    pub(crate) advancements: Vec<AdvancementRef>,
+    pub(crate) advancements: Vec<AdvancementHandle>,
     pub(crate) adv_nodes: Vec<AdvancementNode>,
-    pub(crate) unloaded_advancement: FxHashSet<AdvancementRef>,
+    pub(crate) unloaded_advancement: FxHashSet<AdvancementHandle>,
     pub(crate) by_key: FxHashMap<Identifier, usize>,
     pub(crate) roots: Vec<usize>,
     pub(crate) tasks: Vec<usize>,
@@ -125,7 +182,7 @@ impl AdvancementRegistry {
     }
 
     #[must_use]
-    pub fn advancements(&self) -> &[AdvancementRef] {
+    pub fn advancements(&self) -> &[AdvancementHandle] {
         &self.advancements
     }
 
@@ -134,7 +191,7 @@ impl AdvancementRegistry {
         &self.adv_nodes
     }
 
-    fn register_with_parent(&mut self, advancement: AdvancementRef, parent_idx: Option<usize>) {
+    fn register_with_parent(&mut self, advancement: AdvancementHandle, parent_idx: Option<usize>) {
         let id = advancement.key.clone();
         let node_idx = self.adv_nodes.len();
         self.adv_nodes
@@ -153,7 +210,7 @@ impl AdvancementRegistry {
         }
     }
 
-    fn try_register(&mut self, advancement: AdvancementRef) -> Option<AdvancementRef> {
+    fn try_register(&mut self, advancement: AdvancementHandle) -> Option<AdvancementHandle> {
         let parent_id = &advancement.parent;
         let parent_idx: Option<usize> = match parent_id {
             Some(id) => match self.by_key.get(id) {
@@ -166,7 +223,7 @@ impl AdvancementRegistry {
         None
     }
 
-    fn register_all(&mut self, mut advancements_to_add: Vec<AdvancementRef>) {
+    fn register_all(&mut self, mut advancements_to_add: Vec<AdvancementHandle>) {
         while !advancements_to_add.is_empty() {
             let len_before = advancements_to_add.len();
 
@@ -194,55 +251,118 @@ impl AdvancementRegistry {
     /// Registers a statically known advancement in the registry. Returns true if the advancement
     /// was added to the unloaded advancements set, false if it was already present.
     pub fn register(&mut self, advancement: AdvancementRef) -> bool {
-        self.unloaded_advancement.insert(advancement)
+        self.unloaded_advancement
+            .insert(AdvancementHandle::Static(advancement))
     }
 
-    /// Registers a runtime-built advancement (a data pack loaded at run time).
-    ///
-    /// `AdvancementRef` is `&'static`, so the value is leaked exactly once, which is
-    /// what vanilla does implicitly by keeping the manager alive for the server's
-    /// lifetime. Returns `true` when the key was previously unknown.
+    /// Registers a runtime-built advancement without extending process lifetime.
     pub fn register_owned(&mut self, advancement: Advancement) -> bool {
         let key = advancement.key.clone();
         if self.by_key.contains_key(&key)
             || self
                 .unloaded_advancement
                 .iter()
-                .any(|existing| existing.key == key)
+                .any(|existing| existing.key() == &key)
         {
             return false;
         }
-        let leaked: AdvancementRef = Box::leak(Box::new(advancement));
-        self.unloaded_advancement.insert(leaked)
+        self.unloaded_advancement
+            .insert(AdvancementHandle::shared(advancement))
     }
 
-    /// Drops every tree and re-registers the supplied set, mirroring the
-    /// `ServerAdvancementManager` rebuild that `/reload` performs.
-    ///
-    /// Earlier `'static` handles stay valid (they are leaked by construction), so
-    /// player progress that references them keeps working.
-    pub fn reload(&mut self, advancements: Vec<AdvancementRef>) {
+    /// Rebuilds this tree from one prepared handle generation.
+    pub fn reload(&mut self, advancements: Vec<AdvancementHandle>) {
         self.advancements.clear();
         self.adv_nodes.clear();
         self.by_key.clear();
         self.roots.clear();
         self.tasks.clear();
         self.unloaded_advancement.clear();
-        for advancement in advancements {
-            self.unloaded_advancement.insert(advancement);
-        }
+        self.unloaded_advancement.extend(advancements);
         self.update_tree();
+    }
+
+    /// Validates and builds an effective baked-plus-runtime tree.
+    ///
+    /// Every parent must resolve, cycles are rejected, and every root must have
+    /// display data for client tab positioning. Failure returns the old tree
+    /// untouched to the caller.
+    pub fn try_with_overlay(&self, overlay: Vec<Advancement>) -> Result<Self, String> {
+        let mut effective: BTreeMap<Identifier, AdvancementHandle> = self
+            .advancements
+            .iter()
+            .filter(|advancement| matches!(advancement, AdvancementHandle::Static(_)))
+            .cloned()
+            .map(|advancement| (advancement.key().clone(), advancement))
+            .collect();
+        for advancement in overlay {
+            if advancement.parent.is_none() && advancement.display.is_none() {
+                return Err(format!(
+                    "advancement {}: root requires display",
+                    advancement.key
+                ));
+            }
+            effective.insert(
+                advancement.key.clone(),
+                AdvancementHandle::shared(advancement),
+            );
+        }
+        for (key, advancement) in &effective {
+            let mut cursor = Some(key);
+            let mut visited = FxHashSet::default();
+            while let Some(current) = cursor {
+                if !visited.insert(current) {
+                    return Err(format!("advancement {key}: cyclic parent chain"));
+                }
+                let node = &effective[current];
+                cursor = match &node.parent {
+                    Some(parent) => Some(
+                        effective
+                            .contains_key(parent)
+                            .then_some(parent)
+                            .ok_or_else(|| {
+                                format!("advancement {current}: missing parent {parent}")
+                            })?,
+                    ),
+                    None => None,
+                };
+            }
+        }
+        let expected = effective.len();
+        let mut next = Self::default();
+        next.reload(effective.into_values().collect());
+        if next.advancements.len() != expected {
+            return Err("advancement tree rejected one or more nodes".to_owned());
+        }
+        Ok(next)
+    }
+
+    /// Builds the effective baked-plus-runtime tree in deterministic key order.
+    /// Missing-parent and cyclic subtrees are rejected without modifying `self`.
+    #[must_use]
+    pub fn with_overlay(&self, overlay: Vec<Advancement>) -> Self {
+        self.try_with_overlay(overlay)
+            .expect("validated advancement overlay")
     }
 
     #[cfg(test)]
     pub fn register_without_load(&mut self, advancements: &[AdvancementRef]) {
-        self.register_all(advancements.to_vec());
+        self.register_all(
+            advancements
+                .iter()
+                .copied()
+                .map(AdvancementHandle::Static)
+                .collect(),
+        );
     }
 
     #[must_use]
     #[inline]
-    pub fn value_by_key(&self, key: &Identifier) -> Option<AdvancementRef> {
-        self.by_key.get(key).map(|idx| self.advancements[*idx])
+    pub fn value_by_key(&self, key: &Identifier) -> Option<AdvancementHandle> {
+        self.by_key
+            .get(key)
+            .and_then(|idx| self.adv_nodes.get(*idx))
+            .map(AdvancementNode::value)
     }
 
     #[must_use]
@@ -257,6 +377,15 @@ impl AdvancementRegistry {
     #[inline]
     pub fn get_by_idx(&self, idx: usize) -> Option<&AdvancementNode> {
         self.adv_nodes.get(idx)
+    }
+
+    /// Root nodes of this immutable tree generation.
+    #[must_use]
+    pub fn roots(&self) -> Vec<&AdvancementNode> {
+        self.roots
+            .iter()
+            .filter_map(|&index| self.adv_nodes.get(index))
+            .collect()
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (usize, &AdvancementNode)> + '_ {
@@ -283,12 +412,19 @@ impl AdvancementRegistry {
     }
 
     #[must_use]
-    pub fn root(&'static self, advancement_node: AdvancementNodeRef) -> AdvancementNodeRef {
+    pub fn root(&self, advancement_node: &AdvancementNode) -> &AdvancementNode {
         let mut advancement_node = advancement_node;
         while let Some(parent) = &advancement_node.parent {
             advancement_node = &self.adv_nodes[*parent];
         }
         advancement_node
+    }
+
+    /// Returns the root key for an advancement already present in this tree.
+    #[must_use]
+    pub fn root_key(&self, key: &Identifier) -> Option<Identifier> {
+        self.by_key(key)
+            .map(|node| self.root(node).value.key().clone())
     }
 
     pub fn remove_unloaded_advancement(&mut self, advancement: &Identifier) {

@@ -177,6 +177,15 @@ impl OpenMenuState {
     pub(super) fn put_menu(&mut self, menu: Menu) {
         self.menu = Some(menu);
     }
+
+    pub(super) fn install_recipe_generation(
+        &mut self,
+        recipes: &Arc<steel_registry::recipe::RecipeRegistry>,
+    ) {
+        if let Some(menu) = &mut self.menu {
+            menu.install_recipe_generation(recipes);
+        }
+    }
 }
 
 #[cfg(test)]

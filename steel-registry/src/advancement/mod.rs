@@ -1,6 +1,6 @@
 use crate::advancement::criterion::AnyCriterion;
 use crate::advancement::display::DisplayInfo;
-use crate::loot_table::LootTableRef;
+use crate::loot_table::LootTableHandle;
 use crate::recipe::UntypedRecipeRef;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -17,6 +17,7 @@ use text_components::interactivity::HoverEvent;
 use text_components::{Modifier, TextComponent};
 
 pub mod criterion;
+pub mod datapack;
 pub mod display;
 pub mod positioner;
 pub mod registry;
@@ -214,7 +215,7 @@ impl WriteTo for AdvancementRequirement {
 #[derive(Debug, Clone, Default)]
 pub struct AdvancementRewards {
     pub experience: i32,
-    pub loots: Vec<LootTableRef>,
+    pub loots: Vec<LootTableHandle>,
     pub recipes: Vec<UntypedRecipeRef>,
     pub function: Option<Identifier>,
 }
