@@ -1,16 +1,35 @@
-use std::borrow::Cow;
 use super::{
     BlockStateExt, DamageSourceInfo, DyeColor, EntityEquipmentRef, EntityRef, EntityRefFlags,
     Identifier, ItemStack, LootContext, LootContextEntity, NumberProvider, NumberProviderRange,
     REGISTRY, RegistryExt, RngExt, TaggedRegistryExt,
 };
 use crate::equipment::EquipmentSlot;
+use std::borrow::Cow;
 
 /// A property check for block state conditions.
 #[derive(Debug, Clone)]
 pub struct PropertyCheck {
     pub name: Cow<'static, str>,
     pub value: Cow<'static, str>,
+}
+
+/// Indirect condition node: static promotion for baked data, owned box for reloads.
+#[derive(Debug, Clone)]
+pub enum ConditionNode {
+    /// Process-lifetime compiled condition.
+    Static(&'static LootCondition),
+    /// Runtime condition reclaimed with its table generation.
+    Owned(Box<LootCondition>),
+}
+
+impl std::ops::Deref for ConditionNode {
+    type Target = LootCondition;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Static(condition) => condition,
+            Self::Owned(condition) => condition,
+        }
+    }
 }
 
 /// A condition that must be met for a loot entry or pool to apply.
@@ -239,7 +258,7 @@ impl LootCondition {
                     }
                     // Check all properties match
                     for prop in properties.iter() {
-                        if let Some(value) = state.get_property_str(prop.name) {
+                        if let Some(value) = state.get_property_str(&prop.name) {
                             if value != prop.value {
                                 return false;
                             }
@@ -318,7 +337,7 @@ impl LootCondition {
                 {
                     return false;
                 }
-                for (name, value) in required.state {
+                for (name, value) in required.state.iter() {
                     if state.get_property_str(name) != Some(*value) {
                         return false;
                     }

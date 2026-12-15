@@ -1,11 +1,11 @@
-use std::borrow::Cow;
-use text_components::TextComponent;
-use crate::data_components::DataComponentPatch;
 use super::{
     DyeColor, EquipmentSlotGroup, Identifier, InstrumentRef, ItemPredicate, ItemStack,
     LootCondition, LootContext, LootContextEntity, LootEntry, NumberProvider, REGISTRY, RngExt,
     TaggedRegistryExt, context::math_round,
 };
+use crate::data_components::DataComponentPatch;
+use std::borrow::Cow;
+use text_components::TextComponent;
 
 /// Options for selecting enchantments - either a tag reference or explicit list.
 #[derive(Debug, Clone)]
@@ -37,6 +37,24 @@ impl InstrumentOptions {
                 let index = rng.random_range(0..instruments.len());
                 instruments[index]
             }),
+        }
+    }
+}
+
+/// Indirect nested function used by `minecraft:filtered`.
+#[derive(Debug, Clone)]
+pub enum FunctionNode {
+    /// Process-lifetime compiled branch.
+    Static(&'static ConditionalLootFunction),
+    /// Owned runtime branch.
+    Owned(Box<ConditionalLootFunction>),
+}
+impl std::ops::Deref for FunctionNode {
+    type Target = ConditionalLootFunction;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Static(function) => function,
+            Self::Owned(function) => function,
         }
     }
 }
@@ -206,8 +224,8 @@ pub enum LootFunction {
     /// Apply `on_pass`/`on_fail` depending on whether the item matches `item_filter`.
     Filtered {
         item_filter: ItemPredicate,
-        on_pass: Option<Cow<'static, ConditionalLootFunction>>,
-        on_fail: Option<Cow<'static, ConditionalLootFunction>>,
+        on_pass: Option<FunctionNode>,
+        on_fail: Option<FunctionNode>,
     },
 }
 
@@ -508,7 +526,7 @@ impl LootFunction {
                 author,
                 generation,
             } => {
-                item.set_book_cover(*title, *author, *generation);
+                item.set_book_cover(title.as_deref(), author.as_deref(), *generation);
             }
             LootFunction::SetWrittenBookPages { pages, mode } => {
                 item.set_written_book_pages(pages, *mode);

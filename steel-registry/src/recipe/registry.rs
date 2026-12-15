@@ -16,7 +16,7 @@ use super::{
 /// retain an `Arc`, so a player recipe book or an in-progress craft may finish
 /// using its old generation without leaking every `/reload` generation.
 #[derive(Clone)]
-pub struct UntypedRecipeRef(RecipeHandle);
+pub struct UntypedRecipeRef(pub(crate) RecipeHandle);
 
 #[derive(Clone)]
 pub(crate) enum RecipeHandle {
@@ -93,11 +93,20 @@ impl std::fmt::Debug for UntypedRecipeRef {
 }
 
 /// Recipe handle with its concrete data and input types restored.
-#[derive(Clone)]
 pub struct TypedRecipeRef<D: RecipeMatches<I> + DowncastType, I: RecipeInput> {
     recipe: UntypedRecipeRef,
     recipe_type: &'static RecipeType<D, I>,
     _marker: PhantomData<fn() -> (D, I)>,
+}
+
+impl<D: RecipeMatches<I> + DowncastType, I: RecipeInput> Clone for TypedRecipeRef<D, I> {
+    fn clone(&self) -> Self {
+        Self {
+            recipe: self.recipe.clone(),
+            recipe_type: self.recipe_type,
+            _marker: PhantomData,
+        }
+    }
 }
 
 impl<D: RecipeMatches<I> + DowncastType, I: RecipeInput> TypedRecipeRef<D, I> {
@@ -208,6 +217,22 @@ pub enum RecipeLookup {
 }
 
 impl RecipeLookup {
+    /// Collects all matches from one coherent namespace.
+    #[must_use]
+    pub fn matching<D: RecipeMatches<I> + DowncastType, I: RecipeInput>(
+        &self,
+        recipe_type: &'static RecipeType<D, I>,
+        input: &I,
+    ) -> Vec<TypedRecipeRef<D, I>> {
+        match self {
+            Self::Baked => crate::REGISTRY
+                .recipes
+                .matching(recipe_type, input)
+                .collect(),
+            Self::Snapshot(registry) => registry.matching(recipe_type, input).collect(),
+        }
+    }
+
     /// Finds a match without consulting a different reload generation.
     #[must_use]
     pub fn find_match<D: RecipeMatches<I> + DowncastType, I: RecipeInput>(
@@ -324,8 +349,24 @@ impl RecipeRegistry {
     /// Starts a mutable reload generation from the immutable baked recipes.
     #[must_use]
     pub fn prepare_overlay(&self) -> Self {
-        let mut overlay = self.clone();
-        overlay.allows_registering = true;
+        // Always rebuild from compiled entries. Cloning an active overlay would
+        // retain deleted datapack recipes and their `Arc` allocations forever.
+        let mut overlay = Self::new();
+        for recipe in self
+            .recipes
+            .iter()
+            .filter(|recipe| matches!(recipe.0, RecipeHandle::Static(_)))
+            .cloned()
+        {
+            let index = overlay.recipes.len();
+            overlay.by_key.insert(recipe.key().clone(), index);
+            overlay
+                .by_type
+                .entry(recipe.recipe_type().key().clone())
+                .or_default()
+                .push(index);
+            overlay.recipes.push(recipe);
+        }
         overlay
     }
 
@@ -747,6 +788,7 @@ mod tests {
         assert_eq!(
             cache
                 .find_match(&recipes, &CacheInput(7))
+                .as_ref()
                 .map(super::TypedRecipeRef::key),
             Some(CACHE_MATCH.key())
         );
@@ -755,6 +797,7 @@ mod tests {
         assert_eq!(
             cache
                 .find_match(&recipes, &CacheInput(7))
+                .as_ref()
                 .map(super::TypedRecipeRef::key),
             Some(CACHE_MATCH.key())
         );
@@ -765,6 +808,7 @@ mod tests {
         assert_eq!(
             cache
                 .find_match(&recipes, &CacheInput(7))
+                .as_ref()
                 .map(super::TypedRecipeRef::key),
             Some(CACHE_MATCH.key())
         );

@@ -232,3 +232,13 @@ crate::impl_registry!(
     tables_by_key,
     loot_tables
 );
+
+impl std::fmt::Debug for LootTableRegistry {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LootTableRegistry")
+            .field("baked", &self.tables_by_id.len())
+            .field("runtime", &self.overlay.len())
+            .finish()
+    }
+}

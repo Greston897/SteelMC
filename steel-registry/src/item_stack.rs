@@ -925,10 +925,10 @@ impl ItemStack {
     ///
     /// Vanilla `CopyBlockStateFunction` only runs when the loot context carries a
     /// block state of the same block, and only stores the requested properties.
-    pub fn copy_block_state<R: rand::Rng>(
+    pub fn copy_block_state<R: rand::Rng, S: AsRef<str>>(
         &mut self,
         block: &Identifier,
-        properties: &[&str],
+        properties: &[S],
         ctx: &crate::loot_table::LootContext<'_, R>,
     ) {
         let Some(state) = ctx.block_state else {
@@ -943,8 +943,8 @@ impl ItemStack {
 
         let mut copied = std::collections::BTreeMap::new();
         for property in properties {
-            if let Some(value) = REGISTRY.blocks.get_property_str(state, property) {
-                copied.insert((*property).to_owned(), value.to_owned());
+            if let Some(value) = REGISTRY.blocks.get_property_str(state, property.as_ref()) {
+                copied.insert(property.as_ref().to_owned(), value.to_owned());
             }
         }
         if copied.is_empty() {
@@ -1066,7 +1066,8 @@ impl ItemStack {
         use_input_count: bool,
     ) {
         let input = crate::recipe::SingleItemRecipeInput::new(self.copy_with_count(self.count()));
-        let Some(recipe) = recipes.find_match(&crate::recipe::vanilla_recipe_types::SMELTING, &input)
+        let Some(recipe) =
+            recipes.find_match(&crate::recipe::vanilla_recipe_types::SMELTING, &input)
         else {
             return;
         };
@@ -1210,12 +1211,12 @@ impl ItemStack {
     /// Vanilla `SetLoreFunction` applies the list operation to the existing
     /// `lore` component, then rewrites it; an empty result removes the
     /// component so the item shows no lore.
-    pub fn set_lore(&mut self, lore: &[&str], mode: crate::loot_table::ListOperation) {
+    pub fn set_lore<S: AsRef<str>>(&mut self, lore: &[S], mode: crate::loot_table::ListOperation) {
         let mut lines: Vec<TextComponent> = self
             .get(LORE)
             .map_or_else(Vec::new, |existing| existing.lines().to_vec());
         apply_list_operation(&mut lines, lore, mode, |line| {
-            TextComponent::plain((*line).to_owned())
+            TextComponent::plain(line.as_ref().to_owned())
         });
         if lines.is_empty() {
             self.remove(LORE);
@@ -1413,14 +1414,14 @@ impl ItemStack {
             });
 
         for operation in operations {
-            let Some(value) = nbt_path_get(data, operation.source_path) else {
+            let Some(value) = nbt_path_get(data, &operation.source_path) else {
                 continue;
             };
             match operation.op {
                 // Vanilla distinguishes replace/append/merge only for list and
                 // compound targets; a scalar path is always overwritten.
                 CopyDataOp::Replace | CopyDataOp::Append | CopyDataOp::Merge => {
-                    nbt_path_set(&mut target, operation.target_path, value.clone());
+                    nbt_path_set(&mut target, &operation.target_path, value.clone());
                 }
             }
         }
@@ -1532,9 +1533,9 @@ impl ItemStack {
     /// Vanilla `SetWrittenBookPagesFunction` applies the list operation to the
     /// existing pages, then clears the `resolved` flag so clients re-resolve
     /// the changed text.
-    pub fn set_written_book_pages(
+    pub fn set_written_book_pages<S: AsRef<str>>(
         &mut self,
-        pages: &[&str],
+        pages: &[S],
         mode: crate::loot_table::ListOperation,
     ) {
         use crate::data_components::components::{Filterable, WrittenBookContent};
@@ -1543,7 +1544,7 @@ impl ItemStack {
         let mut current: Vec<Filterable<TextComponent>> =
             existing.map_or_else(Vec::new, |content| content.pages().to_vec());
         apply_list_operation(&mut current, pages, mode, |page| {
-            Filterable::pass_through(TextComponent::plain((*page).to_owned()))
+            Filterable::pass_through(TextComponent::plain(page.as_ref().to_owned()))
         });
 
         let title = existing.map_or_else(
@@ -1561,9 +1562,9 @@ impl ItemStack {
     ///
     /// Vanilla `SetWritableBookPagesFunction` applies the list operation to the
     /// existing pages and stores them without filtering.
-    pub fn set_writable_book_pages(
+    pub fn set_writable_book_pages<S: AsRef<str>>(
         &mut self,
-        pages: &[&str],
+        pages: &[S],
         mode: crate::loot_table::ListOperation,
     ) {
         use crate::data_components::components::{Filterable, WritableBookContent};
@@ -1572,7 +1573,7 @@ impl ItemStack {
             .get(WRITABLE_BOOK_CONTENT)
             .map_or_else(Vec::new, |content| content.pages().to_vec());
         apply_list_operation(&mut existing, pages, mode, |page| {
-            Filterable::pass_through((*page).to_owned())
+            Filterable::pass_through(page.as_ref().to_owned())
         });
         if let Ok(content) = WritableBookContent::new(existing) {
             self.set(WRITABLE_BOOK_CONTENT, content);
@@ -2010,14 +2011,14 @@ fn convert_firework_explosion(
 
 /// Applies a vanilla `ListOperation` to `existing`, mapping each new value with
 /// `convert`. Shared by the `lore` loot function.
-fn apply_list_operation<T>(
+fn apply_list_operation<T, S: AsRef<str>>(
     existing: &mut Vec<T>,
-    values: &[&str],
+    values: &[S],
     mode: crate::loot_table::ListOperation,
     convert: impl Fn(&str) -> T,
 ) {
     use crate::loot_table::ListOperation;
-    let new_values: Vec<T> = values.iter().map(|value| convert(value)).collect();
+    let new_values: Vec<T> = values.iter().map(|value| convert(value.as_ref())).collect();
     match mode {
         ListOperation::ReplaceAll => *existing = new_values,
         ListOperation::Append => existing.extend(new_values),

@@ -204,8 +204,8 @@ impl DecodeContext<'_> {
                     raw.strip_prefix('#')
                         .ok_or_else(|| "tag entry items must start with '#'".to_owned())?,
                 )?;
-                let items = tags(&name)
-                    .ok_or_else(|| format!("unknown required item tag #{name}"))?;
+                let items =
+                    tags(&name).ok_or_else(|| format!("unknown required item tag #{name}"))?;
                 Ok(LootEntry::ResolvedTag {
                     name,
                     items: Arc::from(items),
@@ -228,9 +228,18 @@ impl DecodeContext<'_> {
                 );
                 let conditions = Cow::Owned(conditions()?);
                 Ok(match kind.path.as_ref() {
-                    "alternatives" => LootEntry::Alternatives { children, conditions },
-                    "group" => LootEntry::Group { children, conditions },
-                    _ => LootEntry::Sequence { children, conditions },
+                    "alternatives" => LootEntry::Alternatives {
+                        children,
+                        conditions,
+                    },
+                    "group" => LootEntry::Group {
+                        children,
+                        conditions,
+                    },
+                    _ => LootEntry::Sequence {
+                        children,
+                        conditions,
+                    },
                 })
             }
             "empty" => Ok(LootEntry::Empty {
@@ -408,7 +417,9 @@ impl DecodeContext<'_> {
             "entity_properties" => {
                 let predicate = match &json.predicate {
                     Some(PredicateJson::Entity(predicate)) => entity_predicate(predicate)?,
-                    Some(_) => return Err("entity_properties has a non-entity predicate".to_owned()),
+                    Some(_) => {
+                        return Err("entity_properties has a non-entity predicate".to_owned());
+                    }
                     None => empty_entity_predicate(),
                 };
                 Ok(LootCondition::EntityProperties {
@@ -518,19 +529,12 @@ impl DecodeContext<'_> {
                     &REGISTRY.enchantments,
                 )?,
                 count: json.count.as_ref().map_or_else(
-                    || {
-                        Ok(NumberProvider::Uniform {
-                            min: 0.0,
-                            max: 1.0,
-                        })
-                    },
+                    || Ok(NumberProvider::Uniform { min: 0.0, max: 1.0 }),
                     number_provider,
                 )?,
                 limit: match &json.limit {
                     Some(LimitJson::Integer(value)) => *value,
-                    Some(LimitJson::Object { max, .. }) => {
-                        max.map_or(0, |value| math_round(value))
-                    }
+                    Some(LimitJson::Object { max, .. }) => max.map_or(0, |value| math_round(value)),
                     None => 0,
                 },
             },
@@ -599,9 +603,7 @@ impl DecodeContext<'_> {
                         .as_deref()
                         .unwrap_or("minecraft:buried_treasure"),
                 )?,
-                decoration: identifier(
-                    json.decoration.as_deref().unwrap_or("minecraft:red_x"),
-                )?,
+                decoration: identifier(json.decoration.as_deref().unwrap_or("minecraft:red_x"))?,
                 zoom: json.zoom.unwrap_or(2),
                 skip_existing_chunks: json.skip_existing_chunks.unwrap_or(true),
             },
@@ -618,10 +620,10 @@ impl DecodeContext<'_> {
                 },
             },
             "set_ominous_bottle_amplifier" => LootFunction::SetOminousBottleAmplifier {
-                amplifier: json.amplifier.as_ref().map_or_else(
-                    || Ok(NumberProvider::Constant(0.0)),
-                    number_provider,
-                )?,
+                amplifier: json
+                    .amplifier
+                    .as_ref()
+                    .map_or_else(|| Ok(NumberProvider::Constant(0.0)), number_provider)?,
             },
             "set_potion" => LootFunction::SetPotion {
                 id: registry_identifier(
@@ -674,12 +676,18 @@ impl DecodeContext<'_> {
                 on_pass: json
                     .on_pass
                     .as_deref()
-                    .map(|function| self.function(function).map(Cow::Owned))
+                    .map(|function| {
+                        self.function(function)
+                            .map(|f| FunctionNode::Owned(Box::new(f)))
+                    })
                     .transpose()?,
                 on_fail: json
                     .on_fail
                     .as_deref()
-                    .map(|function| self.function(function).map(Cow::Owned))
+                    .map(|function| {
+                        self.function(function)
+                            .map(|f| FunctionNode::Owned(Box::new(f)))
+                    })
                     .transpose()?,
             },
             _ => return Err(format!("unsupported loot function {kind}")),
@@ -693,7 +701,9 @@ impl DecodeContext<'_> {
 
 fn number_provider(json: &NumberProviderJson) -> Result<NumberProvider, String> {
     match json {
-        NumberProviderJson::Constant(value) => Ok(NumberProvider::Constant(finite(*value, "number")?)),
+        NumberProviderJson::Constant(value) => {
+            Ok(NumberProvider::Constant(finite(*value, "number")?))
+        }
         NumberProviderJson::Object {
             provider_type,
             value,
@@ -819,9 +829,9 @@ fn enchantment_options(
     options: &Option<EnchantmentOptionsJson>,
 ) -> Result<EnchantmentOptions, String> {
     match options {
-        Some(EnchantmentOptionsJson::Tag(raw)) if raw.starts_with('#') => {
-            Ok(EnchantmentOptions::Tag(identifier(raw.trim_start_matches('#'))?))
-        }
+        Some(EnchantmentOptionsJson::Tag(raw)) if raw.starts_with('#') => Ok(
+            EnchantmentOptions::Tag(identifier(raw.trim_start_matches('#'))?),
+        ),
         Some(EnchantmentOptionsJson::Tag(raw)) => Ok(EnchantmentOptions::List(Cow::Owned(vec![
             registry_identifier(raw, &REGISTRY.enchantments)?,
         ]))),
@@ -928,7 +938,7 @@ fn entity_predicate(json: &EntityPredicateJson) -> Result<EntityPredicate, Strin
                     slot_tool_predicate(slot.items.as_deref(), slot.predicates.as_ref()).map(Some)
                 })
             };
-            Ok(EntityEquipment {
+            Ok::<EntityEquipment, String>(EntityEquipment {
                 mainhand: slot(&equipment.mainhand)?,
                 offhand: slot(&equipment.offhand)?,
                 head: slot(&equipment.head)?,
@@ -981,8 +991,16 @@ fn damage_source_predicate(
                 })
                 .collect::<Result<Vec<_>, String>>()?,
         ),
-        source_entity: json.source_entity.as_ref().map(entity_predicate).transpose()?,
-        direct_entity: json.direct_entity.as_ref().map(entity_predicate).transpose()?,
+        source_entity: json
+            .source_entity
+            .as_ref()
+            .map(entity_predicate)
+            .transpose()?,
+        direct_entity: json
+            .direct_entity
+            .as_ref()
+            .map(entity_predicate)
+            .transpose()?,
         is_direct: json.is_direct,
     })
 }
@@ -998,7 +1016,10 @@ fn location_predicate(json: &LocationPredicateJson) -> Result<LocationPredicate,
                     .iter()
                     .flatten()
                     .map(|(name, value)| {
-                        (Cow::Owned(name.clone()), Cow::Owned(value.clone()))
+                        (
+                            Cow::<str>::Owned(name.clone()),
+                            Cow::<str>::Owned(value.clone()),
+                        )
                     })
                     .collect::<Vec<_>>();
                 state.sort_by(|left, right| left.0.cmp(&right.0));
@@ -1045,7 +1066,10 @@ fn registry_identifier<T>(
 }
 
 fn finite(value: f32, name: &str) -> Result<f32, String> {
-    value.is_finite().then_some(value).ok_or_else(|| format!("{name} must be finite"))
+    value
+        .is_finite()
+        .then_some(value)
+        .ok_or_else(|| format!("{name} must be finite"))
 }
 
 fn probability(value: f32) -> Result<f32, String> {
@@ -1063,8 +1087,9 @@ fn math_round(value: f32) -> i32 {
 fn validate_acyclic(registry: &LootTableRegistry) -> Result<(), String> {
     fn visit_entry(entry: &LootEntry, edges: &mut Vec<Identifier>) {
         match entry {
-            LootEntry::LootTableRef { name, .. }
-            | LootEntry::IndexedLootTableRef { name, .. } => edges.push(name.clone()),
+            LootEntry::LootTableRef { name, .. } | LootEntry::IndexedLootTableRef { name, .. } => {
+                edges.push(name.clone())
+            }
             LootEntry::InlineLootTable { pools, .. } => {
                 for pool in pools.iter() {
                     for entry in pool.entries.iter() {
@@ -1114,13 +1139,7 @@ fn validate_acyclic(registry: &LootTableRegistry) -> Result<(), String> {
 
     let mut done = FxHashSet::default();
     for key in registry.overlay.keys() {
-        visit(
-            key,
-            registry,
-            &mut BTreeSet::new(),
-            &mut done,
-            0,
-        )?;
+        visit(key, registry, &mut BTreeSet::new(), &mut done, 0)?;
     }
     Ok(())
 }

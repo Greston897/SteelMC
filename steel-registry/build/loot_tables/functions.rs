@@ -168,10 +168,13 @@ pub(super) fn generate_function(function: &LootFunctionJson) -> TokenStream {
             let block = function.block.as_deref().unwrap_or("minecraft:air");
             let block = block.strip_prefix("minecraft:").unwrap_or(block);
 
-            let properties: Vec<TokenStream> = function
-                .properties
-                .as_ref()
-                .map_or_default(|props| props.iter().map(|p| quote! { std::borrow::Cow::Borrowed(#p) }).collect());
+            let properties: Vec<TokenStream> =
+                function.properties.as_ref().map_or_default(|props| {
+                    props
+                        .iter()
+                        .map(|p| quote! { std::borrow::Cow::Borrowed(#p) })
+                        .collect()
+                });
 
             quote! {
                 LootFunction::CopyState {
@@ -379,7 +382,7 @@ fn generate_optional_nested_function(function: Option<&LootFunctionJson>) -> Tok
         || quote! { None },
         |f| {
             let inner = generate_function(f);
-            quote! { Some(std::borrow::Cow::Borrowed(&#inner)) }
+            quote! { Some(crate::loot_table::FunctionNode::Static(&#inner)) }
         },
     )
 }

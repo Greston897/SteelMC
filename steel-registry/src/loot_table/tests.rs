@@ -140,7 +140,7 @@ fn shearing_sheep_table_parses_the_flat_type_specific_sheep_key() {
     };
 
     let mut checked = 0;
-    for child in *children {
+    for child in children.iter() {
         let LootEntry::LootTableRef { conditions, .. } = child else {
             continue;
         };
@@ -515,7 +515,7 @@ fn test_explosion_decay_function() {
     // explosion_decay reduces count based on 1/radius probability per item
     let cond_func = ConditionalLootFunction {
         function: LootFunction::ExplosionDecay,
-        conditions: &[],
+        conditions: std::borrow::Cow::Borrowed(&[]),
     };
 
     let mut total_survived = 0;

@@ -1,10 +1,9 @@
-use std::{borrow::Cow, sync::Arc};
-use crate::items::ItemRef;
 use super::{
-    ConditionalLootFunction, Identifier, ItemStack, LootCondition, LootContext, LootType,
-    LootTableLink, NumberProvider, REGISTRY, RegistryExt, RngExt, TaggedRegistryExt,
-
+    ConditionalLootFunction, Identifier, ItemStack, LootCondition, LootContext, LootTableLink,
+    LootType, NumberProvider, REGISTRY, RegistryExt, RngExt, TaggedRegistryExt,
 };
+use crate::items::ItemRef;
+use std::{borrow::Cow, sync::Arc};
 
 /// A loot table entry that can generate items.
 #[derive(Debug, Clone)]
@@ -433,7 +432,11 @@ impl LootEntry {
             } => {
                 let mut item = ItemStack::new(item);
                 for cond_func in functions.iter() {
-                    if cond_func.conditions.iter().all(|condition| condition.test(ctx)) {
+                    if cond_func
+                        .conditions
+                        .iter()
+                        .all(|condition| condition.test(ctx))
+                    {
                         cond_func.function.apply(&mut item, ctx);
                     }
                 }
@@ -449,7 +452,11 @@ impl LootEntry {
                     let mut items = table.get_random_items(ctx);
                     for item in &mut items {
                         for cond_func in functions.iter() {
-                            if cond_func.conditions.iter().all(|condition| condition.test(ctx)) {
+                            if cond_func
+                                .conditions
+                                .iter()
+                                .all(|condition| condition.test(ctx))
+                            {
                                 cond_func.function.apply(item, ctx);
                             }
                         }
@@ -469,7 +476,11 @@ impl LootEntry {
                         let index = ctx.rng.random_range(0..items.len());
                         let mut item = ItemStack::new(items[index]);
                         for cond_func in functions.iter() {
-                            if cond_func.conditions.iter().all(|condition| condition.test(ctx)) {
+                            if cond_func
+                                .conditions
+                                .iter()
+                                .all(|condition| condition.test(ctx))
+                            {
                                 cond_func.function.apply(&mut item, ctx);
                             }
                         }
@@ -481,7 +492,11 @@ impl LootEntry {
                     for item_ref in items.iter() {
                         let mut item = ItemStack::new(item_ref);
                         for cond_func in functions.iter() {
-                            if cond_func.conditions.iter().all(|condition| condition.test(ctx)) {
+                            if cond_func
+                                .conditions
+                                .iter()
+                                .all(|condition| condition.test(ctx))
+                            {
                                 cond_func.function.apply(&mut item, ctx);
                             }
                         }
@@ -582,7 +597,7 @@ impl LootEntry {
             LootEntry::Group { children, .. } => {
                 // Vanilla's single-child optimization delegates directly to
                 // that child; zero or multiple children always succeed.
-                if let [child] = *children {
+                if let [child] = children.as_ref() {
                     return child.expand(ctx, result);
                 }
                 for child in children.iter() {
@@ -633,8 +648,8 @@ impl LootEntry {
                 // only exist for entity inventories, which Steel has no loot-context
                 // access to yet.
                 let (first, last) = match *slots {
-                    SlotRange::Single(slot) => (*slot, *slot),
-                    SlotRange::Range { min, max } => (*min, *max),
+                    SlotRange::Single(slot) => (slot, slot),
+                    SlotRange::Range { min, max } => (min, max),
                     SlotRange::Contents => (0, inventory.len() as i32 - 1),
                     SlotRange::Named(_) => return true,
                 };
@@ -704,48 +719,46 @@ impl LootRngSeed {
 
 #[cfg(test)]
 mod composite_tests {
+    use super::*;
     use rand::SeedableRng as _;
 
-    use super::*;
-
     const NO_CONDITIONS: &[LootCondition] = &[];
-    const NEVER: &[LootCondition] = &[LootCondition::AnyOf(&[])];
+    const NEVER: &[LootCondition] = &[LootCondition::AnyOf(Cow::Borrowed(&[]))];
 
     fn item(path: &'static str, conditions: &'static [LootCondition]) -> LootEntry {
         LootEntry::Item {
             name: Identifier::vanilla_static(path),
             weight: 1,
             quality: 0,
-            conditions,
-            functions: &[],
+            conditions: Cow::Borrowed(conditions),
+            functions: Cow::Borrowed(&[]),
         }
     }
-
     fn empty(conditions: &'static [LootCondition]) -> LootEntry {
         LootEntry::Empty {
             weight: 1,
-            conditions,
+            conditions: Cow::Borrowed(conditions),
         }
     }
-
+    fn group(children: Vec<LootEntry>) -> LootEntry {
+        LootEntry::Group {
+            children: Cow::Owned(children),
+            conditions: Cow::Borrowed(NO_CONDITIONS),
+        }
+    }
     fn evaluate(entry: LootEntry) -> Vec<ItemStack> {
         crate::init_vanilla_registry();
-        let entries = Box::leak(vec![entry].into_boxed_slice());
-        let pools = Box::leak(
-            vec![LootPool {
-                rolls: NumberProvider::Constant(1.0),
-                bonus_rolls: 0.0,
-                entries,
-                conditions: NO_CONDITIONS,
-                functions: &[],
-            }]
-            .into_boxed_slice(),
-        );
         let table = LootTable {
             key: Identifier::vanilla_static("test/composite"),
             loot_type: LootType::Block,
-            pools,
-            functions: &[],
+            pools: Cow::Owned(vec![LootPool {
+                rolls: NumberProvider::Constant(1.0),
+                bonus_rolls: 0.0,
+                entries: Cow::Owned(vec![entry]),
+                conditions: Cow::Borrowed(NO_CONDITIONS),
+                functions: Cow::Borrowed(&[]),
+            }]),
+            functions: Cow::Borrowed(&[]),
             random_sequence: None,
         };
         let mut rng = rand::rngs::StdRng::seed_from_u64(7);
@@ -755,38 +768,27 @@ mod composite_tests {
     #[test]
     fn alternatives_leaf_succeeds_without_emitting_a_stack() {
         let drops = evaluate(LootEntry::Alternatives {
-            children: Box::leak(
-                vec![
-                    LootEntry::Dynamic {
-                        name: Identifier::vanilla_static("sherds"),
-                        conditions: NO_CONDITIONS,
-                    },
-                    item("diamond", NO_CONDITIONS),
-                ]
-                .into_boxed_slice(),
-            ),
-            conditions: NO_CONDITIONS,
+            children: Cow::Owned(vec![
+                LootEntry::Dynamic {
+                    name: Identifier::vanilla_static("sherds"),
+                    conditions: Cow::Borrowed(NO_CONDITIONS),
+                },
+                item("diamond", NO_CONDITIONS),
+            ]),
+            conditions: Cow::Borrowed(NO_CONDITIONS),
         });
         assert_eq!(drops, Vec::new());
     }
 
     #[test]
     fn alternatives_propagates_single_group_and_sequence_failure() {
-        let failing_sequence = LootEntry::Sequence {
-            children: Box::leak(
-                vec![empty(NO_CONDITIONS), item("diamond", NEVER)].into_boxed_slice(),
-            ),
-            conditions: NO_CONDITIONS,
-        };
-        let single_group = LootEntry::Group {
-            children: Box::leak(vec![failing_sequence].into_boxed_slice()),
-            conditions: NO_CONDITIONS,
+        let failing = LootEntry::Sequence {
+            children: Cow::Owned(vec![empty(NO_CONDITIONS), item("diamond", NEVER)]),
+            conditions: Cow::Borrowed(NO_CONDITIONS),
         };
         let drops = evaluate(LootEntry::Alternatives {
-            children: Box::leak(
-                vec![single_group, item("emerald", NO_CONDITIONS)].into_boxed_slice(),
-            ),
-            conditions: NO_CONDITIONS,
+            children: Cow::Owned(vec![group(vec![failing]), item("emerald", NO_CONDITIONS)]),
+            conditions: Cow::Borrowed(NO_CONDITIONS),
         });
         assert_eq!(drops.len(), 1);
         assert!(drops[0].is(&crate::vanilla_items::EMERALD));
@@ -794,13 +796,12 @@ mod composite_tests {
 
     #[test]
     fn alternatives_multi_child_group_succeeds_despite_failed_children() {
-        let group = LootEntry::Group {
-            children: Box::leak(vec![item("diamond", NEVER), empty(NEVER)].into_boxed_slice()),
-            conditions: NO_CONDITIONS,
-        };
         let drops = evaluate(LootEntry::Alternatives {
-            children: Box::leak(vec![group, item("emerald", NO_CONDITIONS)].into_boxed_slice()),
-            conditions: NO_CONDITIONS,
+            children: Cow::Owned(vec![
+                group(vec![item("diamond", NEVER), empty(NEVER)]),
+                item("emerald", NO_CONDITIONS),
+            ]),
+            conditions: Cow::Borrowed(NO_CONDITIONS),
         });
         assert_eq!(drops, Vec::new());
     }
@@ -816,8 +817,8 @@ mod seed_tests {
         LootTable {
             key: Identifier::vanilla_static("test/table"),
             loot_type: LootType::Chest,
-            pools: &[],
-            functions: &[],
+            pools: Cow::Borrowed(&[]),
+            functions: Cow::Borrowed(&[]),
             random_sequence: random_sequence.map(Identifier::vanilla_static),
         }
     }

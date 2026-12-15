@@ -8,11 +8,9 @@ use std::str::FromStr;
 use serde::{Deserialize as _, de::DeserializeOwned};
 use serde_json::{Map, Value};
 use steel_utils::{Identifier, nbt::json_to_nbt};
-use text_components::TextComponent;
+use text_components::{Modifier as _, TextComponent};
 
-use crate::{
-    ItemStackTemplate, REGISTRY, RegistryExt as _, data_components::DataComponentPatch,
-};
+use crate::{ItemStackTemplate, REGISTRY, RegistryExt as _, data_components::DataComponentPatch};
 
 /// Decodes a Mojang text component (string, array, primitive, or object).
 pub fn decode_text_component(value: &Value) -> Result<TextComponent, String> {
@@ -74,7 +72,9 @@ pub fn decode_component_patch_map(
             .read_nbt_owned(&tag)
             .ok_or_else(|| format!("{component_key} does not match its persistent codec"))?;
         if !patch.set_raw(component_key.clone(), component) {
-            return Err(format!("{component_key} decoded to the wrong component type"));
+            return Err(format!(
+                "{component_key} decoded to the wrong component type"
+            ));
         }
     }
     // Validates recursive stack limits and persistent component invariants now,
