@@ -442,12 +442,18 @@ fn build_version_constants(manifest_dir: &str) -> String {
          pub const RESOURCE_PACK_VERSION: &str = {resource_pack_version:?};\n\
          /// Vanilla `WorldVersion.packVersion(PackType.SERVER_DATA)`, formatted like `PackFormat::toString`.\n\
          pub const DATA_PACK_VERSION: &str = {data_pack_version:?};\n\
+         /// Major component of `WorldVersion.packVersion(PackType.SERVER_DATA)`.\n\
+         pub const DATA_PACK_VERSION_MAJOR: i32 = {data_pack_major};\n\
+         /// Minor component of `WorldVersion.packVersion(PackType.SERVER_DATA)`.\n\
+         pub const DATA_PACK_VERSION_MINOR: i32 = {data_pack_minor};\n\
          /// Vanilla `WorldVersion.stable`.\n\
          pub const STABLE: bool = {stable};\n",
         id = info.id,
         name = info.name,
         world_version = info.world_version,
         series_id = info.series_id,
+        data_pack_major = info.pack_version.data_major,
+        data_pack_minor = info.pack_version.data_minor,
         stable = info.stable,
     )
 }

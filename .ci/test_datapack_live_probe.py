@@ -62,6 +62,21 @@ class DatapackLiveProbeAccountingTests(unittest.TestCase):
             all(row["result"] == "matched_assertions" for row in report["results"])
         )
 
+    def test_compare_rejects_different_created_metadata_observations(self):
+        steel = _make_report(
+            "steel",
+            {"create_writes_26_3_metadata": {"detail": {"pack": {"min_format": 49}}}},
+        )
+        vanilla = _make_report(
+            "vanilla-26.3",
+            {"create_writes_26_3_metadata": {"detail": {"pack": {"min_format": 121}}}},
+        )
+        report = compare_mod.compare(steel, vanilla)
+        outcomes = {row["name"]: row["result"] for row in report["results"]}
+        self.assertEqual(
+            outcomes["create_writes_26_3_metadata"], "mismatched_observations"
+        )
+
     def test_compare_retains_blocked_and_failed_cases_distinctly(self):
         steel = _make_report(
             "steel",

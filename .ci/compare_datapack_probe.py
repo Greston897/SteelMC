@@ -32,7 +32,10 @@ def compare(steel, vanilla):
         if v['status'] != 'passed':
             outcome = 'invalid_reference' if v['status'] == 'failed' else 'blocked_reference'
         elif s['status'] == 'passed':
-            outcome = 'matched_assertions'
+            has_detail = 'detail' in s or 'detail' in v
+            outcome = ('matched_assertions'
+                       if not has_detail or s.get('detail') == v.get('detail')
+                       else 'mismatched_observations')
         elif s['status'] == 'failed':
             outcome = 'steel_failed'
         else:

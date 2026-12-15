@@ -22,7 +22,8 @@ spec.loader.exec_module(smoke)
 
 CASE_IDS = ('startup_directory_function', 'reload_modified_function',
             'disable_stops_function', 'enable_restores_function',
-            'disabled_selection_survives_restart')
+            'disabled_selection_survives_restart', 'create_writes_26_3_metadata',
+            'created_pack_enables_immediately')
 
 
 def write_pack(root):
@@ -144,11 +145,14 @@ def run(binary, vanilla_jar, root, output, timeout):
             results.append({'name': name, 'status': 'blocked', 'reason': 'prerequisite not passed'})
             return
         try:
-            fn()
-        except (AssertionError, OSError, EOFError, RuntimeError, TimeoutError) as error:
+            detail = fn()
+        except (AssertionError, OSError, EOFError, RuntimeError, TimeoutError, ValueError) as error:
             results.append({'name': name, 'status': 'failed', 'reason': str(error)})
         else:
-            results.append({'name': name, 'status': 'passed'})
+            row = {'name': name, 'status': 'passed'}
+            if detail is not None:
+                row['detail'] = detail
+            results.append(row)
 
     def initial():
         client.command('scoreboard objectives add ci dummy')
@@ -177,6 +181,35 @@ def run(binary, vanilla_jar, root, output, timeout):
         boot('restart')
         wait_for_disabled(client)
 
+    created_pack = pack.parent / 'created'
+
+    def create_metadata():
+        client.command('datapack create created {text:"Created probe",color:"gold"}')
+        if not (created_pack / 'data').is_dir():
+            raise AssertionError('created pack has no data directory')
+        metadata_path = created_pack / 'pack.mcmeta'
+        metadata = json.loads(metadata_path.read_text(encoding='utf-8'))
+        expected = {'pack': {
+            'description': {'text': 'Created probe', 'color': 'gold'},
+            'min_format': 121,
+            'max_format': 121,
+        }}
+        if metadata != expected:
+            raise AssertionError(f'created metadata mismatch: expected={expected!r} actual={metadata!r}')
+        (output / 'created-pack.mcmeta.json').write_text(
+            json.dumps(metadata, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+        function = created_pack / 'data/arena/function/created.mcfunction'
+        function.parent.mkdir(parents=True)
+        function.write_text('scoreboard players set probe ci 303\n', encoding='utf-8')
+        return metadata
+
+    def enable_created():
+        # Vanilla createPack does not refresh PackRepository; listPacks does.
+        client.command('datapack list')
+        client.command('scoreboard players set probe ci 0')
+        client.command('datapack enable "file/created"')
+        wait_for_function(client, 303)
+
     try:
         boot('first')
         case(CASE_IDS[0], initial)
@@ -184,6 +217,8 @@ def run(binary, vanilla_jar, root, output, timeout):
         case(CASE_IDS[2], disable, (CASE_IDS[1],))
         case(CASE_IDS[3], enable, (CASE_IDS[2],))
         case(CASE_IDS[4], restart_disabled, (CASE_IDS[3],))
+        case(CASE_IDS[5], create_metadata, (CASE_IDS[4],))
+        case(CASE_IDS[6], enable_created, (CASE_IDS[5],))
         if client is not None:
             stop()
     finally:

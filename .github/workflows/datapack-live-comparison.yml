@@ -8,6 +8,11 @@ on:
       - '.ci/datapack_live_probe.py'
       - '.ci/compare_datapack_probe.py'
       - '.ci/test_datapack_live_probe.py'
+      - 'steel-core/src/server/datapacks.rs'
+      - 'steel-core/src/server/datapacks/**'
+      - 'steel-core/src/command/builtins/datapack.rs'
+      - 'steel-core/src/command/execution/text.rs'
+      - 'steel-utils/build/build.rs'
 
 permissions:
   contents: write
@@ -39,7 +44,7 @@ jobs:
         run: python3 .ci/download_vanilla_server.py
       - name: Build Steel server
         if: matrix.engine == 'steel'
-        run: cargo build -p steel --profile evidence
+        run: cargo build --locked -p steel --profile evidence
       - name: Exercise real directory datapack lifecycle
         shell: bash
         timeout-minutes: 12

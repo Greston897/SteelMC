@@ -1,7 +1,7 @@
 //! `/datapack` — vanilla `DataPackCommand` selection over Steel's runtime packs.
 //!
 //! Implements `enable <name> [first|last|after <existing>|before <existing>]`,
-//! `disable <name>`, `list [available|enabled]`, `create <name>`, and `reload`.
+//! `disable <name>`, `list [available|enabled]`, `create <id> <description>`, and `reload`.
 //! Selection order, placement rules, refusal messages, and the chat links follow
 //! vanilla's `DataPackCommand`/`Pack.Position`/`PackLocationInfo`. `reload`
 //! delegates to the server's data-driven state reload (functions, function tags,
@@ -22,8 +22,8 @@ use super::super::{
     brigadier::{ArgumentType, CommandNodeBuilder, CommandSyntaxError},
     execution::{
         CommandPermissionSource, CommandResultSuspension, CommandResultSuspensionPoll,
-        CommandSource, CommandSuspensionOrder, SteelCommandContext, SteelCommandRuntime, argument,
-        literal,
+        CommandSource, CommandSuspensionOrder, CommandTextResolver, SteelArgumentType,
+        SteelCommandContext, SteelCommandRuntime, argument, literal,
     },
     registration::CommandRegistration,
 };
@@ -40,7 +40,12 @@ fn command() -> CommandNodeBuilder<CommandSource, SteelCommandRuntime> {
     literal("datapack")
         .then(literal("enable").then(enable_target()))
         .then(literal("disable").then(argument("name", ArgumentType::string()).executes(disable)))
-        .then(literal("create").then(argument("name", ArgumentType::string()).executes(create)))
+        .then(
+            literal("create")
+                .then(argument("id", ArgumentType::string()).then(
+                    argument("description", SteelArgumentType::component()).executes(create),
+                )),
+        )
         .then(literal("reload").executes_suspended(datapack_reload))
         .then(
             literal("list")
@@ -99,7 +104,7 @@ fn pack_info(infos: &[PackInfo], id: &str) -> PackInfo {
         .unwrap_or_else(|| PackInfo {
             id: id.to_owned(),
             title: id.to_owned(),
-            description: String::new(),
+            description: TextComponent::new(),
             source_label: "world",
             pack_format: None,
             incompatible: false,
@@ -116,10 +121,9 @@ fn chat_link(info: &PackInfo, enabled: bool) -> TextComponent {
         .add_child(TextComponent::plain(info.decorated_id()).color(Color::Gray))
         .add_child(TextComponent::plain("]").color(color))
         .insertion(info.id.clone())
-        .hover_event(HoverEvent::show_text(TextComponent::plain(format!(
-            "{}\n{}",
-            info.title, info.description
-        ))))
+        .hover_event(HoverEvent::show_text(
+            TextComponent::plain(format!("{}\n", info.title)).add_child(info.description.clone()),
+        ))
 }
 
 /// Joins chat links the way vanilla's `ComponentUtils.formatList` does.
@@ -178,23 +182,29 @@ fn disable(context: &SteelCommandContext<CommandSource>) -> Result<i32, CommandS
 }
 
 fn create(context: &SteelCommandContext<CommandSource>) -> Result<i32, CommandSyntaxError> {
-    let name = context.string("name")?.to_owned();
+    let name = context.string("id")?.to_owned();
+    let description = context.text_component("description")?;
+    let description = if let Some(entity) = context.source().entity() {
+        description.try_resolve(&CommandTextResolver::with_entity_override(
+            context.source(),
+            entity.as_ref(),
+        ))?
+    } else {
+        description.try_resolve(&CommandTextResolver::new(context.source()))?
+    };
     let server = context.source().server();
-    let available = server
+    server
         .function_packs
-        .create(&name)
+        .create(&name, &description)
         .map_err(|error| creation_error(&error))?;
     server.persist_pack_selection(&server.function_packs.selection());
-    let id = format!("file/{name}");
-    let info = pack_info(&server.function_packs.pack_infos(), &id);
-    let link = chat_link(&info, false);
     let message = translated(
         "commands.datapack.create.success",
-        format!("Created data pack [{}]", info.decorated_id()),
-        vec![link],
+        format!("Created new empty pack with name '{name}'"),
+        vec![TextComponent::plain(name)],
     );
     context.source().send_success(&message, true);
-    Ok(available.len() as i32)
+    Ok(1)
 }
 
 /// `/datapack reload` — delegates to the server's data-driven state reload.
@@ -418,14 +428,32 @@ fn selection_error(error: &PackSelectionError) -> CommandSyntaxError {
 fn creation_error(error: &PackCreationError) -> CommandSyntaxError {
     let (key, fallback, args) = match error {
         PackCreationError::AlreadyExists(id) => (
-            "commands.datapack.create.failed.already_exists",
-            format!("Data pack '{id}' already exists"),
+            "commands.datapack.create.already_exists",
+            format!("Pack with name '{id}' already exists"),
             vec![TextComponent::plain(id.clone())],
         ),
         PackCreationError::InvalidName(name) => (
-            "commands.datapack.create.failed.invalid_name",
-            format!("Invalid data pack name '{name}'"),
+            "commands.datapack.create.invalid_name",
+            format!("Invalid characters in new pack name '{name}'"),
             vec![TextComponent::plain(name.clone())],
+        ),
+        PackCreationError::InvalidFullName(name) => (
+            "commands.datapack.create.invalid_full_name",
+            format!("Invalid new pack name '{name}'"),
+            vec![TextComponent::plain(name.clone())],
+        ),
+        PackCreationError::MetadataEncode { id, error } => (
+            "commands.datapack.create.metadata_encode_failure",
+            format!("Failed to encode metadata for pack with name '{id}': {error}"),
+            vec![
+                TextComponent::plain(id.clone()),
+                TextComponent::plain(error.clone()),
+            ],
+        ),
+        PackCreationError::IoFailure(id) => (
+            "commands.datapack.create.io_failure",
+            format!("Can't create pack with name '{id}'. Check logs"),
+            vec![TextComponent::plain(id.clone())],
         ),
     };
     CommandSyntaxError::dynamic(translated(key, fallback, args))

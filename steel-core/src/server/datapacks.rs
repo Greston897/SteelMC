@@ -50,20 +50,22 @@ use std::{
 };
 use steel_utils::Identifier;
 use steel_utils::locks::SyncMutex;
+use text_components::TextComponent;
 use tokio::task::spawn_blocking;
 use zip::{ZipArchive, result::ZipError};
 
 use crate::level_data::{DataPackSelection, VANILLA_PACK};
+
+#[path = "datapacks/pack_format.rs"]
+mod pack_format;
+
+use self::pack_format::SupportedPackFormats;
 
 const MAX_RESOURCE_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Vanilla `CommandFunction.checkCommandLineLength` rejects lines longer than
 /// two million characters.
 const MAX_FUNCTION_LINE_BYTES: usize = 2_000_000;
-
-/// The current pack format version Steel understands. Packs declaring a higher
-/// version are loaded but flagged `incompatible`.
-const PACK_FORMAT_CURRENT: u32 = 49;
 
 /// Atomically replaceable runtime function resources.
 #[derive(Debug)]
@@ -210,21 +212,23 @@ impl Error for PackSelectionError {}
 /// A refused `/datapack create`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PackCreationError {
-    /// `commands.datapack.create.failed.already_exists`
     AlreadyExists(String),
-    /// `commands.datapack.create.failed.invalid_name`
     InvalidName(String),
+    InvalidFullName(String),
+    MetadataEncode { id: String, error: String },
+    IoFailure(String),
 }
 
 impl Display for PackCreationError {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
         match self {
-            PackCreationError::AlreadyExists(id) => {
-                write!(f, "Data pack '{id}' already exists")
+            Self::AlreadyExists(id) => write!(f, "Pack with name '{id}' already exists"),
+            Self::InvalidName(name) => write!(f, "Invalid characters in new pack name '{name}'"),
+            Self::InvalidFullName(name) => write!(f, "Invalid new pack name '{name}'"),
+            Self::MetadataEncode { id, error } => {
+                write!(f, "Failed to encode metadata for pack '{id}': {error}")
             }
-            PackCreationError::InvalidName(name) => {
-                write!(f, "Invalid data pack name '{name}'")
-            }
+            Self::IoFailure(id) => write!(f, "Can't create pack with name '{id}'"),
         }
     }
 }
@@ -240,14 +244,13 @@ pub struct PackInfo {
     pub id: String,
     /// Vanilla `PackLocationInfo.title`: the directory or archive name.
     pub title: String,
-    /// Plain-text form of `pack.mcmeta`'s `pack.description`.
-    pub description: String,
+    /// Decoded `pack.mcmeta` `pack.description`.
+    pub description: TextComponent,
     /// `pack.source.world` / `pack.source.builtin` suffix.
     pub source_label: &'static str,
-    /// `pack.mcmeta`'s `pack.pack_format`, if declared.
+    /// Legacy `pack.mcmeta` `pack.pack_format`, if declared.
     pub pack_format: Option<u32>,
-    /// `true` when `pack_format` is higher than `PACK_FORMAT_CURRENT`; the pack
-    /// is still loaded but listed as `(incompatible)`, matching vanilla.
+    /// Whether the supported format range excludes the current server format.
     pub incompatible: bool,
 }
 
@@ -429,9 +432,9 @@ impl AvailablePack {
             info: PackInfo {
                 id,
                 title,
-                description,
+                description: TextComponent::plain(description),
                 source_label,
-                pack_format: None,
+                pack_format: u32::try_from(steel_utils::version::DATA_PACK_VERSION_MAJOR).ok(),
                 incompatible: false,
             },
             resources: PackResources::default(),
@@ -806,65 +809,68 @@ fn read_bounded_text(reader: impl Read, source: &str) -> Result<String, String> 
     String::from_utf8(bytes).map_err(|error| format!("{source}: {error}"))
 }
 
-/// Reads `pack.mcmeta`, reporting whether the entry is a data pack and the plain
-/// text of its `pack.description`, plus `pack_format`, overlays, and filter.
-///
-/// Vanilla decodes a full text component; Steel reads the common shapes (a
-/// string, or an object with `text`/`translate`) and leaves anything richer
-/// empty rather than rendering a wrong description. A missing or unparseable
-/// `pack` section means the entry is not a data pack, matching
-/// `Pack.readMetaAndCreate` returning null.
-fn pack_metadata(
-    metadata: &str,
-    source: &str,
-) -> (
-    bool,
-    String,
-    Option<u32>,
-    Option<OverlayDef>,
-    Option<FilterDef>,
-) {
+struct PackMetadata {
+    description: TextComponent,
+    pack_format: Option<u32>,
+    incompatible: bool,
+    overlays: Option<OverlayDef>,
+    filter: Option<FilterDef>,
+}
+
+fn decode_description(value: &serde_json::Value) -> Result<TextComponent, String> {
+    if let Some(text) = value.as_str() {
+        return Ok(TextComponent::plain(text.to_owned()));
+    }
+    if let Some(values) = value.as_array() {
+        let (first, siblings) = values
+            .split_first()
+            .ok_or_else(|| "text component array must not be empty".to_owned())?;
+        let mut component = decode_description(first)?;
+        for sibling in siblings {
+            component = component.add_child(decode_description(sibling)?);
+        }
+        return Ok(component);
+    }
+    <TextComponent as serde::Deserialize>::deserialize(value).map_err(|error| error.to_string())
+}
+
+/// Decodes `pack.mcmeta`, including Vanilla's description-only fallback when
+/// the supported-format codec rejects the version fields.
+fn pack_metadata(metadata: &str, source: &str) -> Option<PackMetadata> {
     let value: serde_json::Value = match serde_json::from_str(metadata) {
         Ok(value) => value,
         Err(error) => {
             log::warn!("Couldn't read pack metadata {source}: {error}");
-            return (false, String::new(), None, None, None);
+            return None;
         }
     };
-    let Some(pack) = value.get("pack").filter(|pack| pack.is_object()) else {
-        return (false, String::new(), None, None, None);
+    let pack = value.get("pack")?.as_object()?;
+    let description = match pack.get("description").map(decode_description) {
+        Some(Ok(description)) => description,
+        Some(Err(error)) => {
+            log::warn!("Couldn't read pack description {source}: {error}");
+            return None;
+        }
+        None => return None,
     };
+    let formats = SupportedPackFormats::decode_or_unknown(pack);
     let pack_format = pack
         .get("pack_format")
         .and_then(serde_json::Value::as_u64)
-        .map(|v| v as u32);
+        .and_then(|value| u32::try_from(value).ok());
     let overlays = value
         .get("overlays")
-        .and_then(|o| serde_json::from_value::<OverlayDef>(o.clone()).ok());
+        .and_then(|value| serde_json::from_value::<OverlayDef>(value.clone()).ok());
     let filter = value
         .get("filter")
-        .and_then(|f| serde_json::from_value::<FilterDef>(f.clone()).ok());
-    let description = pack
-        .get("description")
-        .and_then(|description| {
-            description
-                .as_str()
-                .map(ToOwned::to_owned)
-                .or_else(|| {
-                    description
-                        .get("text")
-                        .and_then(serde_json::Value::as_str)
-                        .map(ToOwned::to_owned)
-                })
-                .or_else(|| {
-                    description
-                        .get("translate")
-                        .and_then(serde_json::Value::as_str)
-                        .map(ToOwned::to_owned)
-                })
-        })
-        .unwrap_or_default();
-    (true, description, pack_format, overlays, filter)
+        .and_then(|value| serde_json::from_value::<FilterDef>(value.clone()).ok());
+    Some(PackMetadata {
+        description,
+        pack_format,
+        incompatible: !formats.is_compatible_with_current(),
+        overlays,
+        filter,
+    })
 }
 
 /// Reads a resource file as UTF-8 text.
@@ -879,7 +885,7 @@ fn pack_metadata(
 fn load_zip(
     path: &Path,
     _allowed_symlinks: &[PathBuf],
-) -> Option<(PackResources, String, Option<u32>, bool)> {
+) -> Option<(PackResources, TextComponent, Option<u32>, bool)> {
     let source = path.display().to_string();
     let Some(mut archive) = fs::File::open(path)
         .ok()
@@ -903,12 +909,13 @@ fn load_zip(
             return None;
         }
     };
-    let (is_pack, description, pack_format, overlays, filter) =
-        pack_metadata(&metadata, &metadata_label);
-    if !is_pack {
-        return None;
-    }
-    let incompatible = pack_format.is_some_and(|pf| pf > PACK_FORMAT_CURRENT);
+    let PackMetadata {
+        description,
+        pack_format,
+        incompatible,
+        overlays,
+        filter,
+    } = pack_metadata(&metadata, &metadata_label)?;
 
     let mut resources = PackResources {
         overlays: overlays.map_or_default(|o| vec![o]),
@@ -1198,12 +1205,16 @@ impl FunctionPacks {
             let Some(metadata_text) = read_resource(&metadata_path) else {
                 continue;
             };
-            let (is_pack, description, pack_format, overlays, filter) =
-                pack_metadata(&metadata_text, &metadata_path.display().to_string());
-            if !is_pack {
+            let Some(PackMetadata {
+                description,
+                pack_format,
+                incompatible,
+                overlays,
+                filter,
+            }) = pack_metadata(&metadata_text, &metadata_path.display().to_string())
+            else {
                 continue;
-            }
-            let incompatible = pack_format.is_some_and(|pf| pf > PACK_FORMAT_CURRENT);
+            };
             let mut resources = PackResources {
                 overlays: overlays.map_or_default(|o| vec![o]),
                 filter,
@@ -1448,45 +1459,73 @@ impl FunctionPacks {
         Ok(persisted.enabled.clone())
     }
 
-    /// Vanilla `DataPackCommand.createPack`. Creates a new directory pack under
-    /// `<root>/datapacks/<name>/` with a minimal `pack.mcmeta`. The pack is
-    /// discovered but not enabled, matching vanilla's behaviour.
-    pub(crate) fn create(&self, name: &str) -> Result<Vec<String>, PackCreationError> {
-        // Vanilla rejects names that are not valid resource locations; Steel
-        // keeps it simpler: non-empty, no path separators, no `.` or `..`.
-        if name.is_empty()
-            || name.contains('/')
-            || name.contains('\\')
-            || name == "."
-            || name == ".."
-        {
+    fn is_valid_pack_name(name: &str) -> bool {
+        name != "."
+            && name != ".."
+            && !name.is_empty()
+            && name
+                .bytes()
+                .all(|byte| matches!(byte, b'-' | b'.' | b'_' | b'a'..=b'z' | b'0'..=b'9'))
+    }
+
+    fn is_portable_pack_name(name: &str) -> bool {
+        if name.ends_with('.') {
+            return false;
+        }
+        let stem = name.split('.').next().unwrap_or(name);
+        let stem = stem.to_ascii_uppercase();
+        !(matches!(
+            stem.as_str(),
+            "COM" | "CLOCK$" | "CON" | "PRN" | "AUX" | "NUL"
+        ) || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && matches!(stem.as_bytes()[3], b'1'..=b'9')))
+    }
+
+    /// Creates an empty 26.3 directory pack directly beneath the repository root.
+    pub(crate) fn create(
+        &self,
+        name: &str,
+        description: &TextComponent,
+    ) -> Result<(), PackCreationError> {
+        if !Self::is_valid_pack_name(name) {
             return Err(PackCreationError::InvalidName(name.to_owned()));
         }
-
-        let id = format!("file/{name}");
-        let index = self.index.load();
-        if index.get(&id).is_some() {
-            return Err(PackCreationError::AlreadyExists(id));
+        if !Self::is_portable_pack_name(name) {
+            return Err(PackCreationError::InvalidFullName(name.to_owned()));
         }
-
-        let Some(root) = self.root.clone() else {
-            return Err(PackCreationError::InvalidName(name.to_owned()));
-        };
-
-        let pack_dir = root.join("datapacks").join(name);
-        fs::create_dir_all(&pack_dir).map_err(|_| PackCreationError::AlreadyExists(id.clone()))?;
-
-        let mcmeta = pack_dir.join("pack.mcmeta");
-        let content =
-            "{\"pack\":{\"pack_format\":1,\"description\":\"Created by /datapack create\"}}";
-        fs::write(&mcmeta, content).map_err(|_| {
-            let _ = fs::remove_dir_all(&pack_dir);
-            PackCreationError::AlreadyExists(id.clone())
+        let metadata = SupportedPackFormats::encode_created(description).map_err(|error| {
+            PackCreationError::MetadataEncode {
+                id: name.to_owned(),
+                error: error.to_string(),
+            }
         })?;
+        let Some(root) = self.root.as_deref() else {
+            return Err(PackCreationError::IoFailure(name.to_owned()));
+        };
+        let pack_dir = root.join(name);
+        if pack_dir.exists() {
+            return Err(PackCreationError::AlreadyExists(name.to_owned()));
+        }
+        fs::create_dir_all(root).map_err(|_| PackCreationError::IoFailure(name.to_owned()))?;
+        fs::create_dir(&pack_dir).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                PackCreationError::AlreadyExists(name.to_owned())
+            } else {
+                PackCreationError::IoFailure(name.to_owned())
+            }
+        })?;
+        let write_result = fs::create_dir(pack_dir.join("data")).and_then(|()| {
+            let json = serde_json::to_string_pretty(&metadata).map_err(std::io::Error::other)?;
+            fs::write(pack_dir.join("pack.mcmeta"), format!("{json}\n"))
+        });
+        if write_result.is_err() {
+            let _ = fs::remove_dir_all(&pack_dir);
+            return Err(PackCreationError::IoFailure(name.to_owned()));
+        }
 
-        // Re-discover so the new pack appears in the repository.
         let _ = self.refresh_repository();
-        Ok(self.index.load().available_ids())
+        Ok(())
     }
 
     /// Resolves a pack anchor the way vanilla `PackRepository.getPack` does:
@@ -2092,7 +2131,7 @@ mod tests {
             fs::create_dir_all(root.join("test/data/minecraft/tags/function"))?;
             fs::write(
                 root.join("test/pack.mcmeta"),
-                r#"{"pack":{"description":"test","pack_format":1}}"#,
+                r#"{"pack":{"description":"test","min_format":[121,0],"max_format":[121,0]}}"#,
             )?;
             Ok(Self(root))
         }
@@ -2103,7 +2142,7 @@ mod tests {
             fs::create_dir_all(pack.join("data/example/function"))?;
             fs::write(
                 pack.join("pack.mcmeta"),
-                r#"{"pack":{"description":"second","pack_format":1}}"#,
+                r#"{"pack":{"description":"second","min_format":[121,0],"max_format":[121,0]}}"#,
             )?;
             let path = pack.join("data/example/function/hello.mcfunction");
             fs::write(&path, function)?;
@@ -2152,7 +2191,8 @@ mod tests {
         let fixture = Fixture::new()?;
         fs::write(fixture.function("test", "hello"), "return 1")?;
         let zip = fixture.0.join("z.zip");
-        let metadata = r#"{"pack":{"description":"test","pack_format":1}}"#;
+        let metadata =
+            r#"{"pack":{"description":"test","min_format":[121,0],"max_format":[121,0]}}"#;
         write_zip(
             &zip,
             &[
@@ -2340,7 +2380,7 @@ mod tests {
             .find(|info| info.id == "file/test")
             .expect("directory pack");
         assert_eq!(test.title, "test");
-        assert_eq!(test.description, "test");
+        assert_eq!(test.description, TextComponent::plain("test"));
         assert_eq!(test.source_label, "world");
         assert_eq!(test.decorated_id(), "file/test (world)");
         let vanilla = infos
@@ -2348,9 +2388,53 @@ mod tests {
             .find(|info| info.id == "vanilla")
             .expect("baked pack");
         assert_eq!(vanilla.title, "Default");
-        assert_eq!(vanilla.description, "The default data for Minecraft");
+        assert_eq!(
+            vanilla.description,
+            TextComponent::plain("The default data for Minecraft")
+        );
         assert_eq!(vanilla.source_label, "built-in");
         assert_eq!(vanilla.decorated_id(), "vanilla (built-in)");
+        Ok(())
+    }
+
+    #[test]
+    fn create_writes_a_discoverable_26_3_pack_at_the_repository_root() -> Result<(), Box<dyn Error>>
+    {
+        steel_registry::init_vanilla_registry();
+        let fixture = Fixture::new()?;
+        let root = fixture.0.join("new-repository");
+        let packs = FunctionPacks::from_root(&root, default_config());
+        let description =
+            TextComponent::plain("Описание").color(text_components::format::Color::Gold);
+        packs.create("probe", &description)?;
+
+        assert!(root.join("probe/data").is_dir());
+        assert!(!root.join("datapacks/probe").exists());
+        let metadata: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(root.join("probe/pack.mcmeta"))?)?;
+        assert_eq!(
+            metadata,
+            serde_json::json!({
+                "pack": {
+                    "description": {"text": "Описание", "color": "gold"},
+                    "min_format": 121,
+                    "max_format": 121,
+                }
+            })
+        );
+        let info = packs
+            .pack_infos()
+            .into_iter()
+            .find(|info| info.id == "file/probe")
+            .expect("created pack should be discovered");
+        assert_eq!(info.description, description);
+        assert!(!info.incompatible);
+        assert!(!packs.selected_packs().contains(&"file/probe".to_owned()));
+
+        for invalid in ["UPPER", "with space", "bad/name", "CON", "name."] {
+            assert!(packs.create(invalid, &description).is_err(), "{invalid}");
+            assert!(!root.join(invalid).exists(), "{invalid}");
+        }
         Ok(())
     }
 
