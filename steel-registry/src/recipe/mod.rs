@@ -2,6 +2,7 @@
 
 mod brewing;
 mod crafting;
+mod datapack;
 mod display;
 mod ingredient;
 mod properties;
@@ -17,6 +18,7 @@ pub use crafting::{
     MapExtendingRecipe, MapRecipeData, PositionedCraftingInput, RepairItemRecipe, ShapedRecipe,
     ShapelessRecipe, ShieldDecorationRecipe, TransmuteRecipe,
 };
+pub use datapack::load_data_pack_recipe;
 pub use display::display_for_recipe;
 pub use ingredient::Ingredient;
 pub use properties::{
@@ -25,7 +27,7 @@ pub use properties::{
     RecipeBookProperties, RecipeProperties, vanilla_recipe_book_categories,
 };
 pub use registry::{
-    CachedRecipeCheck, RecipeRegistry, TypedRecipeRef, TypedRecipeSet, UntypedRecipeRef,
+    CachedRecipeCheck, RecipeLookup, RecipeRegistry, TypedRecipeRef, TypedRecipeSet, UntypedRecipeRef,
 };
 pub use single_item::{CookingRecipe, SingleItemRecipeInput, StonecuttingRecipe};
 pub use smithing::{

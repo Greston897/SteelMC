@@ -1,3 +1,6 @@
+use std::borrow::Cow;
+use text_components::TextComponent;
+use crate::data_components::DataComponentPatch;
 use super::{
     DyeColor, EquipmentSlotGroup, Identifier, InstrumentRef, ItemPredicate, ItemStack,
     LootCondition, LootContext, LootContextEntity, LootEntry, NumberProvider, REGISTRY, RngExt,
@@ -10,14 +13,14 @@ pub enum EnchantmentOptions {
     /// Reference to an enchantment tag (e.g., "`on_random_loot`").
     Tag(Identifier),
     /// Explicit list of enchantment IDs.
-    List(&'static [Identifier]),
+    List(Cow<'static, [Identifier]>),
 }
 
 /// Options for selecting an instrument from a registry tag or explicit list.
 #[derive(Debug, Clone)]
 pub enum InstrumentOptions {
     Tag(Identifier),
-    Direct(&'static [InstrumentRef]),
+    Direct(Cow<'static, [InstrumentRef]>),
 }
 
 impl InstrumentOptions {
@@ -42,7 +45,7 @@ impl InstrumentOptions {
 #[derive(Debug, Clone)]
 pub struct ConditionalLootFunction {
     pub function: LootFunction,
-    pub conditions: &'static [LootCondition],
+    pub conditions: Cow<'static, [LootCondition]>,
 }
 
 /// A function that modifies loot items.
@@ -77,15 +80,17 @@ pub enum LootFunction {
     /// Copy components from the block entity to the item.
     CopyComponents {
         source: CopySource,
-        include: &'static [Identifier],
+        include: Cow<'static, [Identifier]>,
     },
     /// Copy block state properties to the item.
     CopyState {
         block: Identifier,
-        properties: &'static [&'static str],
+        properties: Cow<'static, [Cow<'static, str>]>,
     },
     /// Set components on the item.
-    SetComponents { components: &'static str },
+    SetComponents { components: Cow<'static, str> },
+    /// Predecoded data-pack component patch; applies without JSON on ticks.
+    SetResolvedComponents { patch: DataComponentPatch },
     /// Set custom NBT data on the item (merges with existing `custom_data`).
     SetCustomData {
         tag: fn() -> crate::data_components::CustomData,
@@ -101,7 +106,12 @@ pub enum LootFunction {
     },
     /// Set the custom name of the item.
     SetName {
-        name: &'static str,
+        name: Cow<'static, str>,
+        target: NameTarget,
+    },
+    /// Predecoded data-pack text component name.
+    SetResolvedName {
+        name: TextComponent,
         target: NameTarget,
     },
     /// Set the ominous bottle amplifier.
@@ -109,12 +119,12 @@ pub enum LootFunction {
     /// Set the potion type.
     SetPotion { id: Identifier },
     /// Set the suspicious stew effects.
-    SetStewEffect { effects: &'static [StewEffect] },
+    SetStewEffect { effects: Cow<'static, [StewEffect]> },
     /// Set the instrument for goat horns.
     SetInstrument { options: InstrumentOptions },
     /// Set enchantments on the item.
     SetEnchantments {
-        enchantments: &'static [(Identifier, NumberProvider)],
+        enchantments: Cow<'static, [(Identifier, NumberProvider)]>,
         add: bool,
     },
     /// Change the item type entirely.
@@ -123,17 +133,17 @@ pub enum LootFunction {
     CopyName { source: CopySource },
     /// Add lore lines to the item.
     SetLore {
-        lore: &'static [&'static str],
+        lore: Cow<'static, [Cow<'static, str>]>,
         mode: ListOperation,
     },
     /// Set container inventory contents.
     SetContents {
-        entries: &'static [LootEntry],
+        entries: Cow<'static, [LootEntry]>,
         component_type: Identifier,
     },
     /// Modify existing container contents.
     ModifyContents {
-        modifier: &'static [ConditionalLootFunction],
+        modifier: Cow<'static, [ConditionalLootFunction]>,
         component_type: Identifier,
     },
     /// Set container's loot table reference.
@@ -143,7 +153,7 @@ pub enum LootFunction {
     },
     /// Set attribute modifiers on the item.
     SetAttributes {
-        modifiers: &'static [AttributeModifier],
+        modifiers: Cow<'static, [AttributeModifier]>,
         replace: bool,
     },
     /// Fill player head with texture from entity.
@@ -151,39 +161,39 @@ pub enum LootFunction {
     /// Copy NBT/custom data from source.
     CopyCustomData {
         source: CopySource,
-        operations: &'static [CopyDataOperation],
+        operations: Cow<'static, [CopyDataOperation]>,
     },
     /// Set banner pattern layers.
     SetBannerPattern {
-        patterns: &'static [BannerPattern],
+        patterns: Cow<'static, [BannerPattern]>,
         append: bool,
     },
     /// Set firework rocket properties.
     SetFireworks {
-        explosions: Option<&'static [FireworkExplosion]>,
+        explosions: Option<Cow<'static, [FireworkExplosion]>>,
         flight_duration: Option<i32>,
     },
     /// Set firework star explosion properties.
     SetFireworkExplosion { explosion: FireworkExplosion },
     /// Set book cover (title/author for written books).
     SetBookCover {
-        title: Option<&'static str>,
-        author: Option<&'static str>,
+        title: Option<Cow<'static, str>>,
+        author: Option<Cow<'static, str>>,
         generation: Option<i32>,
     },
     /// Set written book page contents.
     SetWrittenBookPages {
-        pages: &'static [&'static str],
+        pages: Cow<'static, [Cow<'static, str>]>,
         mode: ListOperation,
     },
     /// Set writable book page contents.
     SetWritableBookPages {
-        pages: &'static [&'static str],
+        pages: Cow<'static, [Cow<'static, str>]>,
         mode: ListOperation,
     },
     /// Toggle tooltip visibility.
     ToggleTooltips {
-        toggles: &'static [(Identifier, bool)],
+        toggles: Cow<'static, [(Identifier, bool)]>,
     },
     /// Discard/delete the item entirely.
     Discard,
@@ -191,13 +201,13 @@ pub enum LootFunction {
     Reference(Identifier),
     /// Apply multiple functions in sequence.
     Sequence {
-        functions: &'static [ConditionalLootFunction],
+        functions: Cow<'static, [ConditionalLootFunction]>,
     },
     /// Apply `on_pass`/`on_fail` depending on whether the item matches `item_filter`.
     Filtered {
         item_filter: ItemPredicate,
-        on_pass: Option<&'static ConditionalLootFunction>,
-        on_fail: Option<&'static ConditionalLootFunction>,
+        on_pass: Option<Cow<'static, ConditionalLootFunction>>,
+        on_fail: Option<Cow<'static, ConditionalLootFunction>>,
     },
 }
 
@@ -238,8 +248,8 @@ pub enum AttributeOperation {
 /// Copy data operation for `CopyCustomData`.
 #[derive(Debug, Clone)]
 pub struct CopyDataOperation {
-    pub source_path: &'static str,
-    pub target_path: &'static str,
+    pub source_path: Cow<'static, str>,
+    pub target_path: Cow<'static, str>,
     pub op: CopyDataOp,
 }
 
@@ -262,8 +272,8 @@ pub struct BannerPattern {
 #[derive(Debug, Clone)]
 pub struct FireworkExplosion {
     pub shape: FireworkShape,
-    pub colors: &'static [i32],
-    pub fade_colors: &'static [i32],
+    pub colors: Cow<'static, [i32]>,
+    pub fade_colors: Cow<'static, [i32]>,
     pub has_trail: bool,
     pub has_twinkle: bool,
 }
@@ -395,11 +405,14 @@ impl LootFunction {
             LootFunction::SetComponents { components } => {
                 item.set_components_from_json(components);
             }
+            LootFunction::SetResolvedComponents { patch } => {
+                item.apply_component_patch(patch);
+            }
             LootFunction::SetCustomData { tag } => {
                 item.set_custom_data(&tag());
             }
             LootFunction::FurnaceSmelt { use_input_count } => {
-                item.apply_furnace_smelt(*use_input_count);
+                item.apply_furnace_smelt_with(&ctx.recipes, *use_input_count);
             }
             LootFunction::ExplorationMap {
                 destination,
@@ -411,6 +424,9 @@ impl LootFunction {
             }
             LootFunction::SetName { name, target } => {
                 item.set_name(name, *target);
+            }
+            LootFunction::SetResolvedName { name, target } => {
+                item.set_name_component(name.clone(), *target);
             }
             LootFunction::SetOminousBottleAmplifier { amplifier } => {
                 let amp = amplifier.get_int(ctx.rng).clamp(
@@ -514,7 +530,7 @@ impl LootFunction {
                 // runtime registry that nothing can populate.
             }
             LootFunction::Sequence { functions } => {
-                for cond_func in *functions {
+                for cond_func in functions.iter() {
                     if cond_func.conditions.iter().all(|c| c.test(ctx)) {
                         cond_func.function.apply(item, ctx);
                     }

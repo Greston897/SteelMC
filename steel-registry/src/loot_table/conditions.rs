@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use super::{
     BlockStateExt, DamageSourceInfo, DyeColor, EntityEquipmentRef, EntityRef, EntityRefFlags,
     Identifier, ItemStack, LootContext, LootContextEntity, NumberProvider, NumberProviderRange,
@@ -8,8 +9,8 @@ use crate::equipment::EquipmentSlot;
 /// A property check for block state conditions.
 #[derive(Debug, Clone)]
 pub struct PropertyCheck {
-    pub name: &'static str,
-    pub value: &'static str,
+    pub name: Cow<'static, str>,
+    pub value: Cow<'static, str>,
 }
 
 /// A condition that must be met for a loot entry or pool to apply.
@@ -22,7 +23,7 @@ pub enum LootCondition {
     /// Check the block (and its state properties) matches (vanilla `match_block`).
     MatchBlock {
         block: Identifier,
-        properties: &'static [PropertyCheck],
+        properties: Cow<'static, [PropertyCheck]>,
     },
     /// Simple random chance (0.0 to 1.0).
     RandomChance(f32),
@@ -40,14 +41,14 @@ pub enum LootCondition {
     /// The chances array is indexed by enchantment level (0 = no enchant, 1 = level 1, etc.)
     TableBonus {
         enchantment: Identifier,
-        chances: &'static [f32],
+        chances: Cow<'static, [f32]>,
     },
     /// Inverted condition - passes if the inner condition fails.
-    Inverted(&'static LootCondition),
+    Inverted(Cow<'static, LootCondition>),
     /// Any of the conditions pass (OR logic).
-    AnyOf(&'static [LootCondition]),
+    AnyOf(Cow<'static, [LootCondition]>),
     /// All of the conditions pass (AND logic).
-    AllOf(&'static [LootCondition]),
+    AllOf(Cow<'static, [LootCondition]>),
     /// Killed by player condition.
     KilledByPlayer,
     /// Entity properties condition - checks entity predicates.
@@ -87,7 +88,7 @@ pub enum LootCondition {
     /// Check entity scoreboard scores.
     EntityScores {
         entity: LootContextEntity,
-        scores: &'static [(&'static str, NumberProviderRange)],
+        scores: Cow<'static, [(Cow<'static, str>, NumberProviderRange)]>,
     },
     /// Reference to a named condition in the registry.
     Reference(Identifier),
@@ -127,7 +128,7 @@ pub enum ToolPredicate {
 pub struct ItemPredicate {
     pub count_min: Option<i32>,
     pub count_max: Option<i32>,
-    pub has_components: &'static [Identifier],
+    pub has_components: Cow<'static, [Identifier]>,
 }
 
 impl ItemPredicate {
@@ -159,7 +160,7 @@ pub struct LocationPredicate {
 #[derive(Debug, Clone)]
 pub struct BlockPredicate {
     pub blocks: Option<Identifier>,
-    pub state: &'static [(&'static str, &'static str)],
+    pub state: Cow<'static, [(Cow<'static, str>, Cow<'static, str>)]>,
 }
 
 /// Predicate for checking entity properties.
@@ -201,7 +202,7 @@ pub struct EntityEquipment {
 #[derive(Debug, Clone)]
 pub struct DamageSourcePredicate {
     /// Tags that must be present on the damage source.
-    pub tags: &'static [DamageTagPredicate],
+    pub tags: Cow<'static, [DamageTagPredicate]>,
     /// Source entity predicate (e.g., the player/mob that caused damage).
     pub source_entity: Option<EntityPredicate>,
     /// Direct entity predicate (e.g., the arrow/fireball).
@@ -237,7 +238,7 @@ impl LootCondition {
                         return false;
                     }
                     // Check all properties match
-                    for prop in *properties {
+                    for prop in properties.iter() {
                         if let Some(value) = state.get_property_str(prop.name) {
                             if value != prop.value {
                                 return false;
@@ -365,7 +366,7 @@ impl LootCondition {
                 let Some(holder) = entity.holder_name else {
                     return false;
                 };
-                for (objective, range) in *scores {
+                for (objective, range) in scores.iter() {
                     let Some(score) = resolver.score(holder, objective) else {
                         return false;
                     };
@@ -538,7 +539,7 @@ impl DamageSourcePredicate {
             return false;
         };
 
-        for tag in self.tags {
+        for tag in self.tags.iter() {
             if damage_source_has_tag(damage_source, &tag.id) != tag.expected {
                 return false;
             }

@@ -181,7 +181,7 @@ pub(super) fn generate_enchantment_options(
                     quote! { Identifier::vanilla_static(#s) }
                 })
                 .collect();
-            quote! { EnchantmentOptions::List(&[#(#enchants),*]) }
+            quote! { EnchantmentOptions::List(std::borrow::Cow::Borrowed(&[#(#enchants),*])) }
         }
         None => {
             quote! { EnchantmentOptions::Tag(Identifier::vanilla_static("on_random_loot")) }
@@ -215,11 +215,11 @@ pub(super) fn generate_instrument_options(options: &Option<EnchantmentOptionsJso
         }
         Some(EnchantmentOptionsJson::Tag(value)) => {
             let instrument = generate_instrument_ref(value);
-            quote! { InstrumentOptions::Direct(&[#instrument]) }
+            quote! { InstrumentOptions::Direct(std::borrow::Cow::Borrowed(&[#instrument])) }
         }
         Some(EnchantmentOptionsJson::List(values)) => {
             let instruments = values.iter().map(|value| generate_instrument_ref(value));
-            quote! { InstrumentOptions::Direct(&[#(#instruments),*]) }
+            quote! { InstrumentOptions::Direct(std::borrow::Cow::Borrowed(&[#(#instruments),*])) }
         }
         None => panic!("set_instrument function is missing its options holder set"),
     }
@@ -420,7 +420,7 @@ pub(super) fn generate_damage_source_predicate(
 
     quote! {
         DamageSourcePredicate {
-            tags: &[#(#tags),*],
+            tags: std::borrow::Cow::Borrowed(&[#(#tags),*]),
             source_entity: #source_entity,
             direct_entity: #direct_entity,
             is_direct: #is_direct,
@@ -440,7 +440,7 @@ pub(super) fn generate_block_predicate(predicate: &BlockPredicateJson) -> TokenS
         props
             .iter()
             .map(|(name, value)| {
-                quote! { (#name, #value) }
+                quote! { (std::borrow::Cow::Borrowed(#name), std::borrow::Cow::Borrowed(#value)) }
             })
             .collect()
     });
@@ -448,7 +448,7 @@ pub(super) fn generate_block_predicate(predicate: &BlockPredicateJson) -> TokenS
     quote! {
         BlockPredicate {
             blocks: #blocks,
-            state: &[#(#state),*],
+            state: std::borrow::Cow::Borrowed(&[#(#state),*]),
         }
     }
 }

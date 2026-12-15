@@ -1,5 +1,7 @@
 //! Heterogeneous recipe storage with typed per-type views.
 
+use std::{marker::PhantomData, sync::Arc};
+
 use rustc_hash::FxHashMap;
 use steel_utils::{Downcast as _, DowncastType, Identifier};
 
@@ -8,45 +10,73 @@ use super::{
     RecipeTypeRegistry, vanilla_recipe_types,
 };
 
-/// Type-erased recipe reference returned by all-recipe and key lookup APIs.
-#[derive(Clone, Copy)]
-pub struct UntypedRecipeRef {
-    pub(crate) recipe: &'static dyn ErasedRecipe,
+/// Type-erased recipe handle returned by all-recipe and key lookup APIs.
+///
+/// Baked recipes borrow their immutable static declaration. Data-pack recipes
+/// retain an `Arc`, so a player recipe book or an in-progress craft may finish
+/// using its old generation without leaking every `/reload` generation.
+#[derive(Clone)]
+pub struct UntypedRecipeRef(RecipeHandle);
+
+#[derive(Clone)]
+enum RecipeHandle {
+    Static(&'static dyn ErasedRecipe),
+    Shared(Arc<dyn ErasedRecipe>),
 }
 
 impl UntypedRecipeRef {
+    /// Wraps a compiled recipe without allocation.
     #[must_use]
-    pub fn key(self) -> &'static Identifier {
-        self.recipe.key()
+    pub fn from_static<D: RecipeMatches<I> + DowncastType, I: RecipeInput>(
+        recipe: &'static Recipe<D, I>,
+    ) -> Self {
+        Self(RecipeHandle::Static(recipe))
+    }
+
+    pub(crate) fn from_shared(recipe: Arc<dyn ErasedRecipe>) -> Self {
+        Self(RecipeHandle::Shared(recipe))
+    }
+
+    fn erased(&self) -> &dyn ErasedRecipe {
+        match &self.0 {
+            RecipeHandle::Static(recipe) => *recipe,
+            RecipeHandle::Shared(recipe) => recipe.as_ref(),
+        }
     }
 
     #[must_use]
-    pub fn recipe_type(self) -> RecipeTypeEntryRef {
-        self.recipe.recipe_type()
+    pub fn key(&self) -> &Identifier {
+        self.erased().key()
     }
 
     #[must_use]
-    pub fn data(self) -> &'static dyn RecipeData {
-        self.recipe.data()
+    pub fn recipe_type(&self) -> RecipeTypeEntryRef {
+        self.erased().recipe_type()
+    }
+
+    #[must_use]
+    pub fn data(&self) -> &dyn RecipeData {
+        self.erased().data()
     }
 
     /// Recovers concrete data after an untyped key or all-recipe lookup.
     #[must_use]
-    pub fn downcast_data<D: RecipeData + DowncastType>(self) -> Option<&'static D> {
-        self.recipe.data().downcast_ref::<D>()
+    pub fn downcast_data<D: RecipeData + DowncastType>(&self) -> Option<&D> {
+        self.erased().data().downcast_ref::<D>()
     }
 
     fn typed<D: RecipeMatches<I> + DowncastType, I: RecipeInput>(
-        self,
+        &self,
         recipe_type: &'static RecipeType<D, I>,
     ) -> Option<TypedRecipeRef<D, I>> {
-        if !std::ptr::eq(self.recipe.recipe_type(), recipe_type.entry()) {
+        if !std::ptr::eq(self.recipe_type(), recipe_type.entry()) {
             return None;
         }
+        self.downcast_data::<D>()?;
         Some(TypedRecipeRef {
-            key: self.recipe.key(),
-            data: self.recipe.data().downcast_ref::<D>()?,
+            recipe: self.clone(),
             recipe_type,
+            _marker: PhantomData,
         })
     }
 }
@@ -55,41 +85,36 @@ impl std::fmt::Debug for UntypedRecipeRef {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("UntypedRecipeRef")
-            .field("key", &self.recipe.key())
-            .field("recipe_type", &self.recipe.recipe_type().key)
-            .field("data", &self.recipe.data())
+            .field("key", &self.key())
+            .field("recipe_type", &self.recipe_type().key)
+            .field("data", &self.data())
             .finish()
     }
 }
 
-/// Recipe reference with its concrete data and input types restored.
+/// Recipe handle with its concrete data and input types restored.
+#[derive(Clone)]
 pub struct TypedRecipeRef<D: RecipeMatches<I> + DowncastType, I: RecipeInput> {
-    key: &'static Identifier,
-    data: &'static D,
+    recipe: UntypedRecipeRef,
     recipe_type: &'static RecipeType<D, I>,
-}
-
-impl<D: RecipeMatches<I> + DowncastType, I: RecipeInput> Copy for TypedRecipeRef<D, I> {}
-
-impl<D: RecipeMatches<I> + DowncastType, I: RecipeInput> Clone for TypedRecipeRef<D, I> {
-    fn clone(&self) -> Self {
-        *self
-    }
+    _marker: PhantomData<fn() -> (D, I)>,
 }
 
 impl<D: RecipeMatches<I> + DowncastType, I: RecipeInput> TypedRecipeRef<D, I> {
     #[must_use]
-    pub const fn key(self) -> &'static Identifier {
-        self.key
+    pub fn key(&self) -> &Identifier {
+        self.recipe.key()
     }
 
     #[must_use]
-    pub const fn data(self) -> &'static D {
-        self.data
+    pub fn data(&self) -> &D {
+        self.recipe
+            .downcast_data()
+            .expect("typed recipe handle validated its data type")
     }
 
     #[must_use]
-    pub const fn recipe_type(self) -> &'static RecipeType<D, I> {
+    pub const fn recipe_type(&self) -> &'static RecipeType<D, I> {
         self.recipe_type
     }
 }
@@ -98,9 +123,9 @@ impl<D: RecipeMatches<I> + DowncastType, I: RecipeInput> std::fmt::Debug for Typ
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("TypedRecipeRef")
-            .field("key", &self.key)
+            .field("key", &self.key())
             .field("recipe_type", &self.recipe_type.key())
-            .field("data", &self.data)
+            .field("data", &self.data())
             .finish()
     }
 }
@@ -133,13 +158,13 @@ impl<D: RecipeMatches<I> + DowncastType, I: RecipeInput> CachedRecipeCheck<D, I>
         if input.is_empty() {
             return None;
         }
-        if let Some(recipe) = self.last_recipe
-            && recipe.data.matches(input)
+        if let Some(recipe) = &self.last_recipe
+            && recipe.data().matches(input)
         {
-            return Some(recipe);
+            return Some(recipe.clone());
         }
         let recipe = registry.find_match(self.recipe_type, input)?;
-        self.last_recipe = Some(recipe);
+        self.last_recipe = Some(recipe.clone());
         Some(recipe)
     }
 }
@@ -157,7 +182,6 @@ impl<D: RecipeMatches<I> + DowncastType, I: RecipeInput> TypedRecipeSet<'_, D, I
             self.registry
                 .recipes
                 .get(*index)
-                .copied()
                 .and_then(|recipe| recipe.typed(self.recipe_type))
         })
     }
@@ -173,7 +197,33 @@ impl<D: RecipeMatches<I> + DowncastType, I: RecipeInput> TypedRecipeSet<'_, D, I
     }
 }
 
+/// Selects the recipe namespace captured by an operation or loot context.
+#[derive(Clone, Default)]
+pub enum RecipeLookup {
+    /// Compatibility view over the compiled vanilla registry.
+    #[default]
+    Baked,
+    /// One coherent server reload generation.
+    Snapshot(Arc<RecipeRegistry>),
+}
+
+impl RecipeLookup {
+    /// Finds a match without consulting a different reload generation.
+    #[must_use]
+    pub fn find_match<D: RecipeMatches<I> + DowncastType, I: RecipeInput>(
+        &self,
+        recipe_type: &'static RecipeType<D, I>,
+        input: &I,
+    ) -> Option<TypedRecipeRef<D, I>> {
+        match self {
+            Self::Baked => crate::REGISTRY.recipes.find_match(recipe_type, input),
+            Self::Snapshot(registry) => registry.find_match(recipe_type, input),
+        }
+    }
+}
+
 /// Central storage for recipes of every registered concrete type.
+#[derive(Clone)]
 pub struct RecipeRegistry {
     recipes: Vec<UntypedRecipeRef>,
     by_key: FxHashMap<Identifier, usize>,
@@ -207,7 +257,7 @@ impl RecipeRegistry {
             recipe.key()
         );
         let index = self.recipes.len();
-        let erased = UntypedRecipeRef { recipe };
+        let erased = UntypedRecipeRef::from_static(recipe);
         self.recipes.push(erased);
         self.by_key.insert(recipe.key().clone(), index);
         self.by_type
@@ -226,7 +276,7 @@ impl RecipeRegistry {
             "Cannot replace recipes after the registry has been frozen"
         );
         let index = self.by_key.get(recipe.key()).copied()?;
-        let replacement = UntypedRecipeRef { recipe };
+        let replacement = UntypedRecipeRef::from_static(recipe);
         let previous = std::mem::replace(&mut self.recipes[index], replacement);
         if let Some(indices) = self.by_type.get_mut(&previous.recipe_type().key) {
             indices.retain(|stored| *stored != index);
@@ -236,6 +286,47 @@ impl RecipeRegistry {
             .or_default()
             .push(index);
         Some(previous)
+    }
+
+    /// Inserts or replaces an owned recipe while preparing an unfrozen registry.
+    ///
+    /// Unlike [`Self::replace`], a new key is appended. The caller must still
+    /// [`Self::freeze`] the registry before publishing it, which validates the
+    /// canonical recipe type and restores deterministic identifier order.
+    pub fn register_or_replace_owned<D: RecipeMatches<I> + DowncastType, I: RecipeInput>(
+        &mut self,
+        recipe: Arc<Recipe<D, I>>,
+    ) -> Option<UntypedRecipeRef> {
+        assert!(
+            self.allows_registering,
+            "Cannot replace recipes after the registry has been frozen"
+        );
+        let replacement = UntypedRecipeRef::from_shared(recipe);
+        if let Some(index) = self.by_key.get(replacement.key()).copied() {
+            let previous = std::mem::replace(&mut self.recipes[index], replacement);
+            if let Some(indices) = self.by_type.get_mut(&previous.recipe_type().key) {
+                indices.retain(|stored| *stored != index);
+            }
+            let type_key = self.recipes[index].recipe_type().key.clone();
+            self.by_type.entry(type_key).or_default().push(index);
+            Some(previous)
+        } else {
+            let index = self.recipes.len();
+            let key = replacement.key().clone();
+            let type_key = replacement.recipe_type().key.clone();
+            self.recipes.push(replacement);
+            self.by_key.insert(key, index);
+            self.by_type.entry(type_key).or_default().push(index);
+            None
+        }
+    }
+
+    /// Starts a mutable reload generation from the immutable baked recipes.
+    #[must_use]
+    pub fn prepare_overlay(&self) -> Self {
+        let mut overlay = self.clone();
+        overlay.allows_registering = true;
+        overlay
     }
 
     /// Freezes and sorts recipe lookup order by full identifier, matching
@@ -268,7 +359,7 @@ impl RecipeRegistry {
             .sort_by(|left, right| left.key().cmp(right.key()));
         self.by_key.clear();
         self.by_type.clear();
-        for (index, recipe) in self.recipes.iter().copied().enumerate() {
+        for (index, recipe) in self.recipes.iter().cloned().enumerate() {
             self.by_key.insert(recipe.key().clone(), index);
             self.by_type
                 .entry(recipe.recipe_type().key.clone())
@@ -283,11 +374,11 @@ impl RecipeRegistry {
         self.by_key
             .get(key)
             .and_then(|index| self.recipes.get(*index))
-            .copied()
+            .cloned()
     }
 
     pub fn iter(&self) -> impl Iterator<Item = UntypedRecipeRef> + '_ {
-        self.recipes.iter().copied()
+        self.recipes.iter().cloned()
     }
 
     #[must_use]
@@ -316,7 +407,7 @@ impl RecipeRegistry {
             .get(recipe_type.key())
             .map_or(&[][..], Vec::as_slice);
         indices.iter().filter_map(move |index| {
-            let recipe = self.recipes.get(*index).copied()?.typed(recipe_type)?;
+            let recipe = self.recipes.get(*index)?.typed(recipe_type)?;
             (!input.is_empty() && recipe.data.matches(input)).then_some(recipe)
         })
     }
@@ -683,9 +774,9 @@ mod tests {
     #[test]
     fn shapeless_matching_backtracks_when_ingredients_overlap() {
         init_vanilla_registry();
-        let choice = Ingredient::Choice(Box::leak(
+        let choice = Ingredient::Choice(
             vec![&*vanilla_items::RED_DYE, &*vanilla_items::BLUE_DYE].into_boxed_slice(),
-        ));
+        );
         let exact_red = Ingredient::Item(&vanilla_items::RED_DYE);
         let input = CraftingInput::new(
             2,

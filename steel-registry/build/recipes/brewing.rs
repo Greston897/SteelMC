@@ -80,9 +80,7 @@ fn potions_predicate_tokens(value: &Value) -> TokenStream {
                 })
                 .collect();
             quote! {
-                PotionsPredicate::Choice(Box::leak(
-                    vec![#(#potions),*].into_boxed_slice(),
-                ))
+                PotionsPredicate::Choice(vec![#(#potions),*].into_boxed_slice())
             }
         }
         other => panic!("Unsupported potion holder set: {other}"),

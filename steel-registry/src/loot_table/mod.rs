@@ -9,12 +9,15 @@ use steel_utils::{BlockStateId, Identifier};
 
 mod conditions;
 mod context;
+mod datapack;
+mod datapack_json;
 mod entries;
 mod functions;
 mod registry;
 
 pub use conditions::*;
 pub use context::*;
+pub use datapack::load_data_pack_loot_tables;
 pub use entries::*;
 pub use functions::*;
 pub use registry::*;

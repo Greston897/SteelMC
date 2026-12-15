@@ -24,8 +24,8 @@ pub(super) fn generate_entry(entry: &LootEntryJson) -> TokenStream {
                     name: Identifier::vanilla_static(#name),
                     weight: #weight,
                     quality: #quality,
-                    conditions: &[#(#conditions),*],
-                    functions: &[#(#functions),*],
+                    conditions: std::borrow::Cow::Borrowed(&[#(#conditions),*]),
+                    functions: std::borrow::Cow::Borrowed(&[#(#functions),*]),
                 }
             }
         }
@@ -41,8 +41,8 @@ pub(super) fn generate_entry(entry: &LootEntryJson) -> TokenStream {
                         name: Identifier::vanilla_static(#name),
                         weight: #weight,
                         quality: #quality,
-                        conditions: &[#(#conditions),*],
-                        functions: &[#(#functions),*],
+                        conditions: std::borrow::Cow::Borrowed(&[#(#conditions),*]),
+                        functions: std::borrow::Cow::Borrowed(&[#(#functions),*]),
                     }
                 }
             } else if let Some(value) = &entry.value {
@@ -54,8 +54,8 @@ pub(super) fn generate_entry(entry: &LootEntryJson) -> TokenStream {
                                 name: Identifier::vanilla_static(#name),
                                 weight: #weight,
                                 quality: #quality,
-                                conditions: &[#(#conditions),*],
-                                functions: &[#(#functions),*],
+                                conditions: std::borrow::Cow::Borrowed(&[#(#conditions),*]),
+                                functions: std::borrow::Cow::Borrowed(&[#(#functions),*]),
                             }
                         }
                     }
@@ -65,11 +65,11 @@ pub(super) fn generate_entry(entry: &LootEntryJson) -> TokenStream {
 
                         quote! {
                             LootEntry::InlineLootTable {
-                                pools: &[#(#inline_pools),*],
+                                pools: std::borrow::Cow::Borrowed(&[#(#inline_pools),*]),
                                 weight: #weight,
                                 quality: #quality,
-                                conditions: &[#(#conditions),*],
-                                functions: &[#(#functions),*],
+                                conditions: std::borrow::Cow::Borrowed(&[#(#conditions),*]),
+                                functions: std::borrow::Cow::Borrowed(&[#(#functions),*]),
                             }
                         }
                     }
@@ -80,8 +80,8 @@ pub(super) fn generate_entry(entry: &LootEntryJson) -> TokenStream {
                         name: Identifier::vanilla_static("empty"),
                         weight: #weight,
                         quality: #quality,
-                        conditions: &[#(#conditions),*],
-                        functions: &[#(#functions),*],
+                        conditions: std::borrow::Cow::Borrowed(&[#(#conditions),*]),
+                        functions: std::borrow::Cow::Borrowed(&[#(#functions),*]),
                     }
                 }
             }
@@ -98,8 +98,8 @@ pub(super) fn generate_entry(entry: &LootEntryJson) -> TokenStream {
                     expand: #expand,
                     weight: #weight,
                     quality: #quality,
-                    conditions: &[#(#conditions),*],
-                    functions: &[#(#functions),*],
+                    conditions: std::borrow::Cow::Borrowed(&[#(#conditions),*]),
+                    functions: std::borrow::Cow::Borrowed(&[#(#functions),*]),
                 }
             }
         }
@@ -107,8 +107,8 @@ pub(super) fn generate_entry(entry: &LootEntryJson) -> TokenStream {
             let children: Vec<TokenStream> = entry.children.iter().map(generate_entry).collect();
             quote! {
                 LootEntry::Alternatives {
-                    children: &[#(#children),*],
-                    conditions: &[#(#conditions),*],
+                    children: std::borrow::Cow::Borrowed(&[#(#children),*]),
+                    conditions: std::borrow::Cow::Borrowed(&[#(#conditions),*]),
                 }
             }
         }
@@ -116,8 +116,8 @@ pub(super) fn generate_entry(entry: &LootEntryJson) -> TokenStream {
             let children: Vec<TokenStream> = entry.children.iter().map(generate_entry).collect();
             quote! {
                 LootEntry::Group {
-                    children: &[#(#children),*],
-                    conditions: &[#(#conditions),*],
+                    children: std::borrow::Cow::Borrowed(&[#(#children),*]),
+                    conditions: std::borrow::Cow::Borrowed(&[#(#conditions),*]),
                 }
             }
         }
@@ -125,8 +125,8 @@ pub(super) fn generate_entry(entry: &LootEntryJson) -> TokenStream {
             let children: Vec<TokenStream> = entry.children.iter().map(generate_entry).collect();
             quote! {
                 LootEntry::Sequence {
-                    children: &[#(#children),*],
-                    conditions: &[#(#conditions),*],
+                    children: std::borrow::Cow::Borrowed(&[#(#children),*]),
+                    conditions: std::borrow::Cow::Borrowed(&[#(#conditions),*]),
                 }
             }
         }
@@ -135,7 +135,7 @@ pub(super) fn generate_entry(entry: &LootEntryJson) -> TokenStream {
             quote! {
                 LootEntry::Empty {
                     weight: #weight,
-                    conditions: &[#(#conditions),*],
+                    conditions: std::borrow::Cow::Borrowed(&[#(#conditions),*]),
                 }
             }
         }
@@ -145,7 +145,7 @@ pub(super) fn generate_entry(entry: &LootEntryJson) -> TokenStream {
             quote! {
                 LootEntry::Dynamic {
                     name: Identifier::vanilla_static(#name),
-                    conditions: &[#(#conditions),*],
+                    conditions: std::borrow::Cow::Borrowed(&[#(#conditions),*]),
                 }
             }
         }
@@ -172,9 +172,9 @@ pub(super) fn generate_pool(pool: &LootPoolJson) -> TokenStream {
         LootPool {
             rolls: #rolls,
             bonus_rolls: #bonus_rolls,
-            entries: &[#(#entries),*],
-            conditions: &[#(#conditions),*],
-            functions: &[#(#functions),*],
+            entries: std::borrow::Cow::Borrowed(&[#(#entries),*]),
+            conditions: std::borrow::Cow::Borrowed(&[#(#conditions),*]),
+            functions: std::borrow::Cow::Borrowed(&[#(#functions),*]),
         }
     }
 }

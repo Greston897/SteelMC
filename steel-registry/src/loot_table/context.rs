@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use super::{BlockStateId, DyeColor, Identifier, ItemStack, REGISTRY, RegistryExt, RngExt};
 use crate::data_components::DataComponentMap;
 use crate::equipment::EquipmentSlot;
@@ -50,13 +51,13 @@ pub enum NumberProvider {
     /// Get value from entity scoreboard score.
     Score {
         target: ScoreboardTarget,
-        score: &'static str,
+        score: Cow<'static, str>,
         scale: f32,
     },
     /// Get value from command storage.
     Storage {
         storage: Identifier,
-        path: &'static str,
+        path: Cow<'static, str>,
     },
     /// Get enchantment level from context tool.
     EnchantmentLevel {
@@ -65,7 +66,7 @@ pub enum NumberProvider {
 }
 
 /// Target for scoreboard number provider.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum ScoreboardTarget {
     /// The entity being looted.
     This,
@@ -76,7 +77,7 @@ pub enum ScoreboardTarget {
     /// The player who dealt the last damage.
     KillerPlayer,
     /// A fixed entity name.
-    Fixed(&'static str),
+    Fixed(Cow<'static, str>),
 }
 
 impl NumberProvider {
@@ -278,6 +279,10 @@ pub struct LootContextRef<'a> {
     pub killer_holder: Option<&'a str>,
     /// Resolves command storage values for the `Storage` number provider.
     pub storage_resolver: Option<&'a dyn StorageResolver>,
+    /// Coherent table namespace used by nested `minecraft:loot_table` entries.
+    pub loot_tables: super::LootTableLookup,
+    /// Coherent recipe namespace used by `minecraft:furnace_smelt`.
+    pub recipes: crate::recipe::RecipeLookup,
 }
 
 /// Context for loot table evaluation, containing all relevant game state.
@@ -477,7 +482,23 @@ impl<'a, R: rand::Rng> LootContext<'a, R> {
             interacting_entity: None,
             score_resolver: None,
             storage_resolver: None,
+            loot_tables: super::LootTableLookup::Baked,
+            recipes: crate::recipe::RecipeLookup::Baked,
         }
+    }
+
+    /// Pins nested loot-table references to one prepared reload generation.
+    #[must_use]
+    pub fn with_loot_tables(mut self, tables: std::sync::Arc<super::LootTableRegistry>) -> Self {
+        self.loot_tables = super::LootTableLookup::Snapshot(tables);
+        self
+    }
+
+    /// Pins furnace-smelt lookup to the same generation as the loot table.
+    #[must_use]
+    pub fn with_recipes(mut self, recipes: std::sync::Arc<crate::recipe::RecipeRegistry>) -> Self {
+        self.recipes = crate::recipe::RecipeLookup::Snapshot(recipes);
+        self
     }
 
     /// Installs a scoreboard resolver for score-backed loot conditions.

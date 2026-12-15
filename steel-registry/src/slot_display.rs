@@ -97,7 +97,8 @@ impl SlotDisplay {
         match ingredient {
             crate::recipe::Ingredient::Empty => Self::Empty,
             crate::recipe::Ingredient::Item(item) => Self::Item(item),
-            crate::recipe::Ingredient::Tag(tag) => Self::Tag(tag.clone()),
+            crate::recipe::Ingredient::Tag(tag)
+            | crate::recipe::Ingredient::ResolvedTag { tag, .. } => Self::Tag(tag.clone()),
             crate::recipe::Ingredient::Choice(items) => {
                 Self::Composite(items.iter().map(|item| Self::Item(item)).collect())
             }

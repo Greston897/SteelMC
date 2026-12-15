@@ -1,6 +1,9 @@
+use std::{borrow::Cow, sync::Arc};
+use crate::items::ItemRef;
 use super::{
     ConditionalLootFunction, Identifier, ItemStack, LootCondition, LootContext, LootType,
-    NumberProvider, REGISTRY, RegistryExt, RngExt, TaggedRegistryExt,
+    LootTableLink, NumberProvider, REGISTRY, RegistryExt, RngExt, TaggedRegistryExt,
+
 };
 
 /// A loot table entry that can generate items.
@@ -11,24 +14,51 @@ pub enum LootEntry {
         name: Identifier,
         weight: i32,
         quality: i32,
-        conditions: &'static [LootCondition],
-        functions: &'static [ConditionalLootFunction],
+        conditions: Cow<'static, [LootCondition]>,
+        functions: Cow<'static, [ConditionalLootFunction]>,
+    },
+    /// A data-pack item with its registry reference resolved before publication.
+    ResolvedItem {
+        item: ItemRef,
+        weight: i32,
+        quality: i32,
+        conditions: Cow<'static, [LootCondition]>,
+        functions: Cow<'static, [ConditionalLootFunction]>,
+    },
+    /// A nested table link resolved against the candidate reload generation.
+    IndexedLootTableRef {
+        name: Identifier,
+        table: LootTableLink,
+        weight: i32,
+        quality: i32,
+        conditions: Cow<'static, [LootCondition]>,
+        functions: Cow<'static, [ConditionalLootFunction]>,
+    },
+    /// A data-pack tag with members captured from the same reload generation.
+    ResolvedTag {
+        name: Identifier,
+        items: Arc<[ItemRef]>,
+        expand: bool,
+        weight: i32,
+        quality: i32,
+        conditions: Cow<'static, [LootCondition]>,
+        functions: Cow<'static, [ConditionalLootFunction]>,
     },
     /// Reference another loot table by name.
     LootTableRef {
         name: Identifier,
         weight: i32,
         quality: i32,
-        conditions: &'static [LootCondition],
-        functions: &'static [ConditionalLootFunction],
+        conditions: Cow<'static, [LootCondition]>,
+        functions: Cow<'static, [ConditionalLootFunction]>,
     },
     /// Inline loot table (embedded pools directly in entry).
     InlineLootTable {
-        pools: &'static [LootPool],
+        pools: Cow<'static, [LootPool]>,
         weight: i32,
         quality: i32,
-        conditions: &'static [LootCondition],
-        functions: &'static [ConditionalLootFunction],
+        conditions: Cow<'static, [LootCondition]>,
+        functions: Cow<'static, [ConditionalLootFunction]>,
     },
     /// Drop items from a tag.
     Tag {
@@ -36,45 +66,45 @@ pub enum LootEntry {
         expand: bool,
         weight: i32,
         quality: i32,
-        conditions: &'static [LootCondition],
-        functions: &'static [ConditionalLootFunction],
+        conditions: Cow<'static, [LootCondition]>,
+        functions: Cow<'static, [ConditionalLootFunction]>,
     },
     /// Try children in order, use first that matches.
     Alternatives {
-        children: &'static [LootEntry],
-        conditions: &'static [LootCondition],
+        children: Cow<'static, [LootEntry]>,
+        conditions: Cow<'static, [LootCondition]>,
     },
     /// Use all children.
     Group {
-        children: &'static [LootEntry],
-        conditions: &'static [LootCondition],
+        children: Cow<'static, [LootEntry]>,
+        conditions: Cow<'static, [LootCondition]>,
     },
     /// Use children in sequence until one fails.
     Sequence {
-        children: &'static [LootEntry],
-        conditions: &'static [LootCondition],
+        children: Cow<'static, [LootEntry]>,
+        conditions: Cow<'static, [LootCondition]>,
     },
     /// Empty entry (no drop).
     Empty {
         weight: i32,
-        conditions: &'static [LootCondition],
+        conditions: Cow<'static, [LootCondition]>,
     },
     /// Dynamic content (e.g., block entity contents).
     Dynamic {
         name: Identifier,
-        conditions: &'static [LootCondition],
+        conditions: Cow<'static, [LootCondition]>,
     },
     /// Select items from specific block entity slots.
     Slots {
         /// Slots to select from (can be single slot or range).
         slots: SlotRange,
-        conditions: &'static [LootCondition],
-        functions: &'static [ConditionalLootFunction],
+        conditions: Cow<'static, [LootCondition]>,
+        functions: Cow<'static, [ConditionalLootFunction]>,
     },
 }
 
 /// A range of slots for the Slots entry type.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum SlotRange {
     /// A single specific slot index.
     Single(i32),
@@ -83,7 +113,7 @@ pub enum SlotRange {
     /// All contents slots.
     Contents,
     /// Specific named slots (for entities).
-    Named(&'static [&'static str]),
+    Named(Cow<'static, [Cow<'static, str>]>),
 }
 
 impl LootEntry {
@@ -91,7 +121,10 @@ impl LootEntry {
     #[must_use]
     pub const fn weight(&self) -> i32 {
         match self {
-            Self::Item { weight, .. } => *weight,
+            Self::Item { weight, .. }
+            | Self::ResolvedItem { weight, .. }
+            | Self::IndexedLootTableRef { weight, .. }
+            | Self::ResolvedTag { weight, .. } => *weight,
             Self::LootTableRef { weight, .. } => *weight,
             Self::InlineLootTable { weight, .. } => *weight,
             Self::Tag { weight, .. } => *weight,
@@ -109,7 +142,10 @@ impl LootEntry {
     #[must_use]
     pub const fn quality(&self) -> i32 {
         match self {
-            Self::Item { quality, .. } => *quality,
+            Self::Item { quality, .. }
+            | Self::ResolvedItem { quality, .. }
+            | Self::IndexedLootTableRef { quality, .. }
+            | Self::ResolvedTag { quality, .. } => *quality,
             Self::LootTableRef { quality, .. } => *quality,
             Self::InlineLootTable { quality, .. } => *quality,
             Self::Tag { quality, .. } => *quality,
@@ -133,9 +169,12 @@ impl LootEntry {
 
     /// Get the conditions for this entry.
     #[must_use]
-    pub const fn conditions(&self) -> &'static [LootCondition] {
+    pub fn conditions(&self) -> &[LootCondition] {
         match self {
-            Self::Item { conditions, .. } => conditions,
+            Self::Item { conditions, .. }
+            | Self::ResolvedItem { conditions, .. }
+            | Self::IndexedLootTableRef { conditions, .. }
+            | Self::ResolvedTag { conditions, .. } => conditions,
             Self::LootTableRef { conditions, .. } => conditions,
             Self::InlineLootTable { conditions, .. } => conditions,
             Self::Tag { conditions, .. } => conditions,
@@ -150,9 +189,12 @@ impl LootEntry {
 
     /// Get the functions for this entry.
     #[must_use]
-    pub const fn functions(&self) -> &'static [ConditionalLootFunction] {
+    pub fn functions(&self) -> &[ConditionalLootFunction] {
         match self {
-            Self::Item { functions, .. } => functions,
+            Self::Item { functions, .. }
+            | Self::ResolvedItem { functions, .. }
+            | Self::IndexedLootTableRef { functions, .. }
+            | Self::ResolvedTag { functions, .. } => functions,
             Self::LootTableRef { functions, .. } => functions,
             Self::InlineLootTable { functions, .. } => functions,
             Self::Tag { functions, .. } => functions,
@@ -171,9 +213,9 @@ impl LootEntry {
 pub struct LootPool {
     pub rolls: NumberProvider,
     pub bonus_rolls: f32,
-    pub entries: &'static [LootEntry],
-    pub conditions: &'static [LootCondition],
-    pub functions: &'static [ConditionalLootFunction],
+    pub entries: Cow<'static, [LootEntry]>,
+    pub conditions: Cow<'static, [LootCondition]>,
+    pub functions: Cow<'static, [ConditionalLootFunction]>,
 }
 
 /// A complete loot table definition.
@@ -181,8 +223,8 @@ pub struct LootPool {
 pub struct LootTable {
     pub key: Identifier,
     pub loot_type: LootType,
-    pub pools: &'static [LootPool],
-    pub functions: &'static [ConditionalLootFunction],
+    pub pools: Cow<'static, [LootPool]>,
+    pub functions: Cow<'static, [ConditionalLootFunction]>,
     pub random_sequence: Option<Identifier>,
 }
 
@@ -225,14 +267,14 @@ impl LootTable {
     /// 6. Apply table-level functions to all items from the table
     pub fn get_random_items<R: rand::Rng>(&self, ctx: &mut LootContext<'_, R>) -> Vec<ItemStack> {
         let mut result = Vec::new();
-        for pool in self.pools {
+        for pool in self.pools.iter() {
             pool.add_random_items(ctx, &mut result);
         }
 
         // Apply table-level functions to all items
         if !self.functions.is_empty() {
             for item in &mut result {
-                for cond_func in self.functions {
+                for cond_func in self.functions.iter() {
                     if cond_func.conditions.iter().all(|c| c.test(ctx)) {
                         cond_func.function.apply(item, ctx);
                     }
@@ -254,7 +296,7 @@ impl LootPool {
         result: &mut Vec<ItemStack>,
     ) {
         // Check pool conditions
-        for condition in self.conditions {
+        for condition in self.conditions.iter() {
             if !condition.test(ctx) {
                 return;
             }
@@ -273,7 +315,7 @@ impl LootPool {
         // Apply pool-level functions to all items generated by this pool
         if !self.functions.is_empty() {
             for item in result.iter_mut().skip(start_index) {
-                for cond_func in self.functions {
+                for cond_func in self.functions.iter() {
                     if cond_func.conditions.iter().all(|c| c.test(ctx)) {
                         cond_func.function.apply(item, ctx);
                     }
@@ -294,7 +336,7 @@ impl LootPool {
         let mut valid_entries: Vec<(&LootEntry, i32)> = Vec::new();
         let mut total_weight = 0;
 
-        for entry in self.entries {
+        for entry in self.entries.iter() {
             // Check entry conditions
             let passes_conditions = entry.conditions().iter().all(|c| c.test(ctx));
 
@@ -374,7 +416,7 @@ impl LootEntry {
                     let mut item = ItemStack::new(item_ref);
 
                     // Apply functions
-                    for cond_func in *functions {
+                    for cond_func in functions.iter() {
                         if cond_func.conditions.iter().all(|c| c.test(ctx)) {
                             cond_func.function.apply(&mut item, ctx);
                         }
@@ -386,15 +428,79 @@ impl LootEntry {
                 }
                 true
             }
+            LootEntry::ResolvedItem {
+                item, functions, ..
+            } => {
+                let mut item = ItemStack::new(item);
+                for cond_func in functions.iter() {
+                    if cond_func.conditions.iter().all(|condition| condition.test(ctx)) {
+                        cond_func.function.apply(&mut item, ctx);
+                    }
+                }
+                if item.count > 0 {
+                    result.push(item);
+                }
+                true
+            }
+            LootEntry::IndexedLootTableRef {
+                table, functions, ..
+            } => {
+                if let Some(table) = ctx.loot_tables.resolve(*table) {
+                    let mut items = table.get_random_items(ctx);
+                    for item in &mut items {
+                        for cond_func in functions.iter() {
+                            if cond_func.conditions.iter().all(|condition| condition.test(ctx)) {
+                                cond_func.function.apply(item, ctx);
+                            }
+                        }
+                    }
+                    result.extend(items.into_iter().filter(|item| item.count > 0));
+                }
+                true
+            }
+            LootEntry::ResolvedTag {
+                items,
+                expand,
+                functions,
+                ..
+            } => {
+                if *expand {
+                    if !items.is_empty() {
+                        let index = ctx.rng.random_range(0..items.len());
+                        let mut item = ItemStack::new(items[index]);
+                        for cond_func in functions.iter() {
+                            if cond_func.conditions.iter().all(|condition| condition.test(ctx)) {
+                                cond_func.function.apply(&mut item, ctx);
+                            }
+                        }
+                        if item.count > 0 {
+                            result.push(item);
+                        }
+                    }
+                } else {
+                    for item_ref in items.iter() {
+                        let mut item = ItemStack::new(item_ref);
+                        for cond_func in functions.iter() {
+                            if cond_func.conditions.iter().all(|condition| condition.test(ctx)) {
+                                cond_func.function.apply(&mut item, ctx);
+                            }
+                        }
+                        if item.count > 0 {
+                            result.push(item);
+                        }
+                    }
+                }
+                true
+            }
             LootEntry::LootTableRef {
                 name, functions, ..
             } => {
                 // Recursively get items from referenced loot table
-                if let Some(table) = REGISTRY.loot_tables.by_key(name) {
+                if let Some(table) = ctx.loot_tables.by_key(name) {
                     let mut items = table.get_random_items(ctx);
                     // Apply functions to all items from the referenced table
                     for item in &mut items {
-                        for cond_func in *functions {
+                        for cond_func in functions.iter() {
                             if cond_func.conditions.iter().all(|c| c.test(ctx)) {
                                 cond_func.function.apply(item, ctx);
                             }
@@ -409,12 +515,12 @@ impl LootEntry {
             } => {
                 // Process inline loot table pools directly
                 let mut items = Vec::new();
-                for pool in *pools {
+                for pool in pools.iter() {
                     pool.add_random_items(ctx, &mut items);
                 }
                 // Apply functions to all items from the inline table
                 for item in &mut items {
-                    for cond_func in *functions {
+                    for cond_func in functions.iter() {
                         if cond_func.conditions.iter().all(|c| c.test(ctx)) {
                             cond_func.function.apply(item, ctx);
                         }
@@ -436,7 +542,7 @@ impl LootEntry {
                         if !items.is_empty() {
                             let index = ctx.rng.random_range(0..items.len());
                             let mut item = ItemStack::new(items[index]);
-                            for cond_func in *functions {
+                            for cond_func in functions.iter() {
                                 if cond_func.conditions.iter().all(|c| c.test(ctx)) {
                                     cond_func.function.apply(&mut item, ctx);
                                 }
@@ -449,7 +555,7 @@ impl LootEntry {
                         // Drop all items from the tag
                         for item_ref in items {
                             let mut item = ItemStack::new(item_ref);
-                            for cond_func in *functions {
+                            for cond_func in functions.iter() {
                                 if cond_func.conditions.iter().all(|c| c.test(ctx)) {
                                     cond_func.function.apply(&mut item, ctx);
                                 }
@@ -466,7 +572,7 @@ impl LootEntry {
                 // A leaf succeeds once its conditions pass, even when it emits
                 // no stack. Nested composites propagate their own composed
                 // success value instead of being mistaken for leaves.
-                for child in *children {
+                for child in children.iter() {
                     if child.expand(ctx, result) {
                         return true;
                     }
@@ -479,13 +585,13 @@ impl LootEntry {
                 if let [child] = *children {
                     return child.expand(ctx, result);
                 }
-                for child in *children {
+                for child in children.iter() {
                     child.expand(ctx, result);
                 }
                 true
             }
             LootEntry::Sequence { children, .. } => {
-                for child in *children {
+                for child in children.iter() {
                     if !child.expand(ctx, result) {
                         return false;
                     }
@@ -543,7 +649,7 @@ impl LootEntry {
                         continue;
                     }
                     let mut stack = stack.clone();
-                    for cond_func in *functions {
+                    for cond_func in functions.iter() {
                         if cond_func.conditions.iter().all(|c| c.test(ctx)) {
                             cond_func.function.apply(&mut stack, ctx);
                         }

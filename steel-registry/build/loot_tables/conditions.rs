@@ -24,7 +24,7 @@ fn load_predicate(name: &str) -> LootConditionJson {
         .unwrap_or_else(|e| panic!("Failed to parse predicate {name}: {e}"))
 }
 
-fn generate_condition_object(condition: &LootConditionJson) -> TokenStream {
+pub(super) fn generate_condition_object(condition: &LootConditionJson) -> TokenStream {
     match condition.condition.as_str() {
         "minecraft:survives_explosion" => {
             quote! { LootCondition::SurvivesExplosion }
@@ -49,7 +49,7 @@ fn generate_condition_object(condition: &LootConditionJson) -> TokenStream {
                                     )
                                 }
                             };
-                            quote! { PropertyCheck { name: #name, value: #value_str } }
+                            quote! { PropertyCheck { name: std::borrow::Cow::Borrowed(#name), value: std::borrow::Cow::Borrowed(#value_str) } }
                         })
                         .collect()
                 });
@@ -57,7 +57,7 @@ fn generate_condition_object(condition: &LootConditionJson) -> TokenStream {
             quote! {
                 LootCondition::MatchBlock {
                     block: Identifier::vanilla_static(#block),
-                    properties: &[#(#properties),*],
+                    properties: std::borrow::Cow::Borrowed(&[#(#properties),*]),
                 }
             }
         }
@@ -82,14 +82,14 @@ fn generate_condition_object(condition: &LootConditionJson) -> TokenStream {
             quote! {
                 LootCondition::TableBonus {
                     enchantment: Identifier::vanilla_static(#enchantment),
-                    chances: &[#(#chances),*],
+                    chances: std::borrow::Cow::Borrowed(&[#(#chances),*]),
                 }
             }
         }
         "minecraft:inverted" => {
             if let Some(term) = &condition.term {
                 let inner = generate_condition(term);
-                quote! { LootCondition::Inverted(&{ #inner }) }
+                quote! { LootCondition::Inverted(std::borrow::Cow::Borrowed(&{ #inner })) }
             } else {
                 quote! { LootCondition::Inverted(&LootCondition::RandomChance(1.0)) }
             }
@@ -100,7 +100,7 @@ fn generate_condition_object(condition: &LootConditionJson) -> TokenStream {
                 .as_ref()
                 .map_or_default(|t| t.iter().map(generate_condition).collect());
 
-            quote! { LootCondition::AnyOf(&[#(#terms),*]) }
+            quote! { LootCondition::AnyOf(std::borrow::Cow::Borrowed(&[#(#terms),*])) }
         }
         "minecraft:all_of" => {
             let terms: Vec<TokenStream> = condition
@@ -108,7 +108,7 @@ fn generate_condition_object(condition: &LootConditionJson) -> TokenStream {
                 .as_ref()
                 .map_or_default(|t| t.iter().map(generate_condition).collect());
 
-            quote! { LootCondition::AllOf(&[#(#terms),*]) }
+            quote! { LootCondition::AllOf(std::borrow::Cow::Borrowed(&[#(#terms),*])) }
         }
         "minecraft:random_chance" => {
             let chance = condition.chance.unwrap_or(0.5);
@@ -204,7 +204,7 @@ fn generate_condition_object(condition: &LootConditionJson) -> TokenStream {
                 } else {
                     quote! {
                         DamageSourcePredicate {
-                            tags: &[],
+                            tags: std::borrow::Cow::Borrowed(&[]),
                             source_entity: None,
                             direct_entity: None,
                             is_direct: None,
@@ -214,7 +214,7 @@ fn generate_condition_object(condition: &LootConditionJson) -> TokenStream {
             } else {
                 quote! {
                     DamageSourcePredicate {
-                        tags: &[],
+                        tags: std::borrow::Cow::Borrowed(&[]),
                         source_entity: None,
                         direct_entity: None,
                         is_direct: None,

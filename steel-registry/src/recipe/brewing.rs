@@ -17,7 +17,7 @@ pub enum PotionsPredicate {
     /// Any potion in a registry tag, without the leading `#`.
     Tag(Identifier),
     /// Any potion in an inline holder set.
-    Choice(&'static [PotionRef]),
+    Choice(Box<[PotionRef]>),
 }
 
 impl PotionsPredicate {

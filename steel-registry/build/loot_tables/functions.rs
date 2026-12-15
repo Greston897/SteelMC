@@ -160,7 +160,7 @@ pub(super) fn generate_function(function: &LootFunctionJson) -> TokenStream {
             quote! {
                 LootFunction::CopyComponents {
                     source: #source,
-                    include: &[#(#include),*],
+                    include: std::borrow::Cow::Borrowed(&[#(#include),*]),
                 }
             }
         }
@@ -171,12 +171,12 @@ pub(super) fn generate_function(function: &LootFunctionJson) -> TokenStream {
             let properties: Vec<TokenStream> = function
                 .properties
                 .as_ref()
-                .map_or_default(|props| props.iter().map(|p| quote! { #p }).collect());
+                .map_or_default(|props| props.iter().map(|p| quote! { std::borrow::Cow::Borrowed(#p) }).collect());
 
             quote! {
                 LootFunction::CopyState {
                     block: Identifier::vanilla_static(#block),
-                    properties: &[#(#properties),*],
+                    properties: std::borrow::Cow::Borrowed(&[#(#properties),*]),
                 }
             }
         }
@@ -185,7 +185,7 @@ pub(super) fn generate_function(function: &LootFunctionJson) -> TokenStream {
                 .components
                 .as_ref()
                 .map_or_else(|| "{}".to_string(), std::string::ToString::to_string);
-            quote! { LootFunction::SetComponents { components: #components_str } }
+            quote! { LootFunction::SetComponents { components: std::borrow::Cow::Borrowed(#components_str) } }
         }
         "minecraft:furnace_smelt" => {
             let use_input_count = function.use_input_count.unwrap_or(true);
@@ -229,7 +229,7 @@ pub(super) fn generate_function(function: &LootFunctionJson) -> TokenStream {
 
             quote! {
                 LootFunction::SetName {
-                    name: #name_str,
+                    name: std::borrow::Cow::Borrowed(#name_str),
                     target: #target,
                 }
             }
@@ -266,7 +266,7 @@ pub(super) fn generate_function(function: &LootFunctionJson) -> TokenStream {
                     .collect()
             });
 
-            quote! { LootFunction::SetStewEffect { effects: &[#(#effects),*] } }
+            quote! { LootFunction::SetStewEffect { effects: std::borrow::Cow::Borrowed(&[#(#effects),*]) } }
         }
         "minecraft:set_instrument" => {
             let options = generate_instrument_options(&function.options);
@@ -286,7 +286,7 @@ pub(super) fn generate_function(function: &LootFunctionJson) -> TokenStream {
             let add = function.add;
             quote! {
                 LootFunction::SetEnchantments {
-                    enchantments: &[#(#enchantments),*],
+                    enchantments: std::borrow::Cow::Borrowed(&[#(#enchantments),*]),
                     add: #add,
                 }
             }
@@ -321,7 +321,7 @@ pub(super) fn generate_function(function: &LootFunctionJson) -> TokenStream {
     quote! {
         ConditionalLootFunction {
             function: #func_body,
-            conditions: &[#(#conditions),*],
+            conditions: std::borrow::Cow::Borrowed(&[#(#conditions),*]),
         }
     }
 }
@@ -368,7 +368,7 @@ fn generate_item_predicate(filter: &ItemFilterJson) -> TokenStream {
         ItemPredicate {
             count_min: #count_min,
             count_max: #count_max,
-            has_components: &[#(#has_components),*],
+            has_components: std::borrow::Cow::Borrowed(&[#(#has_components),*]),
         }
     }
 }
@@ -379,7 +379,7 @@ fn generate_optional_nested_function(function: Option<&LootFunctionJson>) -> Tok
         || quote! { None },
         |f| {
             let inner = generate_function(f);
-            quote! { Some(&#inner) }
+            quote! { Some(std::borrow::Cow::Borrowed(&#inner)) }
         },
     )
 }

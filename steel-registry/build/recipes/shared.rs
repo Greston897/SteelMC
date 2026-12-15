@@ -157,7 +157,7 @@ pub(super) fn ingredient_tokens(value: &Value) -> TokenStream {
                 })
                 .collect();
             quote! {
-                Ingredient::Choice(Box::leak(vec![#(#items),*].into_boxed_slice()))
+                Ingredient::Choice(vec![#(#items),*].into_boxed_slice())
             }
         }
         other => panic!("Unsupported extracted ingredient {other}"),

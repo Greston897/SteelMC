@@ -492,8 +492,7 @@ fn ingredient_of_display(display: &SlotDisplay) -> Option<Ingredient> {
                 })
                 .collect();
             if items.len() == displays.len() && !items.is_empty() {
-                // Rebuild the choice from the leaked slice the registry keeps.
-                Some(Ingredient::Choice(leak_items(items)))
+                Some(Ingredient::Choice(items.into_boxed_slice()))
             } else {
                 None
             }
@@ -504,14 +503,6 @@ fn ingredient_of_display(display: &SlotDisplay) -> Option<Ingredient> {
         | SlotDisplay::Dyed { .. }
         | SlotDisplay::WithRemainder { .. } => None,
     }
-}
-
-/// Leaks a small item slice so it can back [`Ingredient::Choice`].
-///
-/// The original ingredient already lives for the lifetime of the process, but the
-/// display only kept the items, so the choice has to be rebuilt once here.
-fn leak_items(items: Vec<ItemRef>) -> &'static [ItemRef] {
-    Box::leak(items.into_boxed_slice())
 }
 
 #[cfg(test)]

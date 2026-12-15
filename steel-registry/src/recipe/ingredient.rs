@@ -1,5 +1,7 @@
 //! Ingredient matching for recipes.
 
+use std::sync::Arc;
+
 use steel_utils::Identifier;
 
 use crate::{REGISTRY, TaggedRegistryExt, item_stack::ItemStack, items::ItemRef};
@@ -12,10 +14,17 @@ pub enum Ingredient {
     Empty,
     /// Matches a single specific item.
     Item(ItemRef),
-    /// Matches any item in a tag.
+    /// Matches any item in a tag through the process-wide baked/tag-overlay view.
     Tag(Identifier),
+    /// A data-pack tag resolved while preparing one coherent resource snapshot.
+    ResolvedTag {
+        /// Protocol identity retained for `HolderSet` encoding.
+        tag: Identifier,
+        /// Immutable members from the same reload generation as the recipe.
+        items: Arc<[ItemRef]>,
+    },
     /// Matches any of the listed items (OR).
-    Choice(&'static [ItemRef]),
+    Choice(Box<[ItemRef]>),
 }
 
 impl Ingredient {
@@ -30,6 +39,9 @@ impl Ingredient {
                     return false;
                 }
                 REGISTRY.items.is_in_tag(stack.item, tag)
+            }
+            Self::ResolvedTag { items, .. } => {
+                !stack.is_empty() && items.contains(&stack.item)
             }
             Self::Choice(items) => {
                 if stack.is_empty() {
@@ -53,6 +65,7 @@ impl Ingredient {
             Self::Empty => Vec::new(),
             Self::Item(item) => vec![*item],
             Self::Tag(tag) => REGISTRY.items.get_tag(tag).unwrap_or_default(),
+            Self::ResolvedTag { items, .. } => items.to_vec(),
             Self::Choice(items) => items.to_vec(),
         }
     }
@@ -71,6 +84,7 @@ impl Ingredient {
                 .items
                 .get_tag(tag)
                 .is_some_and(|items| items.contains(&item)),
+            Self::ResolvedTag { items, .. } => items.contains(&item),
             Self::Choice(items) => items.contains(&item),
         }
     }
@@ -82,6 +96,10 @@ impl Ingredient {
             (Self::Empty, Self::Empty) => true,
             (Self::Item(a), Self::Item(b)) => a == b,
             (Self::Tag(a), Self::Tag(b)) => a == b,
+            (
+                Self::ResolvedTag { tag: a, items: ai },
+                Self::ResolvedTag { tag: b, items: bi },
+            ) => a == b && (Arc::ptr_eq(ai, bi) || ai == bi),
             (Self::Choice(a), Self::Choice(b)) => {
                 a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x == y)
             }
@@ -109,7 +127,7 @@ impl steel_utils::serial::WriteTo for Ingredient {
         use steel_utils::codec::VarInt;
         match self {
             Self::Empty => VarInt(1).write(writer),
-            Self::Tag(tag) => {
+            Self::Tag(tag) | Self::ResolvedTag { tag, .. } => {
                 VarInt(0).write(writer)?;
                 tag.write(writer)
             }
@@ -125,7 +143,7 @@ impl steel_utils::serial::WriteTo for Ingredient {
                         .ok_or_else(|| std::io::Error::other("ingredient is too large"))?,
                 )
                 .write(writer)?;
-                for item in *items {
+                for item in &**items {
                     VarInt(item_id(item)?).write(writer)?;
                 }
                 Ok(())

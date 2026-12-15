@@ -981,6 +981,11 @@ impl ItemStack {
         self.patch.apply(&added);
     }
 
+    /// Applies a component patch decoded during resource preparation.
+    pub fn apply_component_patch(&mut self, added: &DataComponentPatch) {
+        self.patch.apply(added);
+    }
+
     /// Merges custom NBT data into this item's `custom_data` component.
     pub fn set_custom_data(&mut self, value: &CustomData) {
         let merged = self
@@ -1040,6 +1045,39 @@ impl ItemStack {
             crate::loot_table::NameTarget::CustomName => self.set(CUSTOM_NAME, text),
             crate::loot_table::NameTarget::ItemName => self.set(ITEM_NAME, text),
         }
+    }
+
+    /// Applies an already decoded custom name or item name.
+    pub fn set_name_component(
+        &mut self,
+        text: TextComponent,
+        target: crate::loot_table::NameTarget,
+    ) {
+        match target {
+            crate::loot_table::NameTarget::CustomName => self.set(CUSTOM_NAME, text),
+            crate::loot_table::NameTarget::ItemName => self.set(ITEM_NAME, text),
+        }
+    }
+
+    /// Smelts against a recipe namespace pinned to the active resource snapshot.
+    pub fn apply_furnace_smelt_with(
+        &mut self,
+        recipes: &crate::recipe::RecipeLookup,
+        use_input_count: bool,
+    ) {
+        let input = crate::recipe::SingleItemRecipeInput::new(self.copy_with_count(self.count()));
+        let Some(recipe) = recipes.find_match(&crate::recipe::vanilla_recipe_types::SMELTING, &input)
+        else {
+            return;
+        };
+        let count = if use_input_count { self.count() } else { 1 };
+        let mut result = recipe.data().result.create();
+        result.set_count(
+            count
+                .saturating_mul(result.count())
+                .min(result.max_stack_size()),
+        );
+        *self = result;
     }
 
     /// Sets the ominous bottle amplifier component.

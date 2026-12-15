@@ -38,6 +38,7 @@ pub mod cow_variant;
 pub mod damage_type;
 pub mod data_component_predicate;
 pub mod data_components;
+pub mod datapack;
 pub mod decorated_pot_pattern;
 pub mod dialog;
 pub mod dimension_type;
