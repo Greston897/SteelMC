@@ -52,7 +52,7 @@ impl Deref for AdvancementHandle {
 
 impl Debug for AdvancementHandle {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.key().fmt(formatter)
+        std::fmt::Debug::fmt(self.key(), formatter)
     }
 }
 impl PartialEq for AdvancementHandle {
@@ -106,7 +106,7 @@ impl AdvancementNode {
 
     #[inline]
     #[must_use]
-    pub const fn has_display(&self) -> bool {
+    pub fn has_display(&self) -> bool {
         self.value.display.is_some()
     }
 
@@ -195,7 +195,7 @@ impl AdvancementRegistry {
         let id = advancement.key.clone();
         let node_idx = self.adv_nodes.len();
         self.adv_nodes
-            .push(AdvancementNode::new(advancement, parent_idx));
+            .push(AdvancementNode::new(advancement.clone(), parent_idx));
         self.advancements.push(advancement);
         self.by_key.insert(id, node_idx);
         if let Some(parent) = parent_idx {
@@ -307,7 +307,7 @@ impl AdvancementRegistry {
                 AdvancementHandle::shared(advancement),
             );
         }
-        for (key, advancement) in &effective {
+        for key in effective.keys() {
             let mut cursor = Some(key);
             let mut visited = FxHashSet::default();
             while let Some(current) = cursor {
@@ -413,11 +413,15 @@ impl AdvancementRegistry {
 
     #[must_use]
     pub fn root(&self, advancement_node: &AdvancementNode) -> &AdvancementNode {
-        let mut advancement_node = advancement_node;
-        while let Some(parent) = &advancement_node.parent {
-            advancement_node = &self.adv_nodes[*parent];
+        let mut index = self
+            .adv_nodes
+            .iter()
+            .position(|node| std::ptr::eq(node, advancement_node))
+            .expect("advancement node must belong to this tree");
+        while let Some(parent) = self.adv_nodes[index].parent {
+            index = parent;
         }
-        advancement_node
+        &self.adv_nodes[index]
     }
 
     /// Returns the root key for an advancement already present in this tree.

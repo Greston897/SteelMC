@@ -1,18 +1,11 @@
 //! `knowledge_book` item behavior.
 //!
-//! Vanilla `KnowledgeBookItem.use` turns the `minecraft:recipes` component into
-//! real items and hands them to the player, then consumes one book. Recipes the
-//! player cannot resolve are skipped silently, which is why a book with an empty
-//! or bogus recipe list simply disappears.
+//! Vanilla `KnowledgeBookItem.use` awards the recipes in its `minecraft:recipes`
+//! component and consumes one book. Unknown recipes are skipped silently.
 
 use steel_macros::item_behavior;
 use steel_registry::data_components::vanilla_components::RECIPES;
-use steel_registry::item_stack_template::ItemStackTemplate;
-use steel_registry::recipe::{
-    CookingRecipe, CraftingRecipe, SmithingRecipe, StonecuttingRecipe, UntypedRecipeRef,
-};
 use steel_registry::stat::vanilla_stat_types;
-use steel_registry::{REGISTRY, item_stack::ItemStack};
 
 use crate::behavior::context::{InteractionResult, UseItemContext};
 use crate::behavior::item::ItemBehavior;
@@ -33,24 +26,19 @@ impl ItemBehavior for KnowledgeBookItem {
             return InteractionResult::Pass;
         };
 
-        // Vanilla resolves every key against the recipe manager and jumps to the
-        // next one when it is unknown; whatever resolves is granted in full.
-        let resources = context.player.data_resources();
-        let items: Vec<ItemStack> = keys
+        let known: Vec<_> = keys
             .iter()
-            .filter_map(|key| resources.recipes.by_key(key))
-            .filter_map(recipe_result)
-            .collect();
-
-        for stack in items {
-            let leftover = context.player.inventory.lock().add_or_return(stack);
-            if !leftover.is_empty() {
-                // Vanilla drops anything the inventory could not take.
-                let _ = context
+            .filter(|key| {
+                context
                     .player
-                    .drop_item(leftover, false, Prediction::Predicted);
-            }
-        }
+                    .data_resources()
+                    .recipes
+                    .by_key(key)
+                    .is_some()
+            })
+            .cloned()
+            .collect();
+        let _ = context.player.award_recipes(&known);
 
         let has_infinite_materials = context.player.has_infinite_materials();
         context.inv.with_item(|item| {
@@ -63,29 +51,6 @@ impl ItemBehavior for KnowledgeBookItem {
     }
 }
 
-/// Extracts the crafted result of one recipe.
-///
-/// Recipes without a result (the repair and map-extending families) contribute
-/// nothing, exactly like vanilla.
-fn recipe_result(recipe: UntypedRecipeRef) -> Option<ItemStack> {
-    if let Some(data) = recipe.downcast_data::<CraftingRecipe>() {
-        return data.result().map(ItemStackTemplate::create);
-    }
-    if let Some(data) = recipe.downcast_data::<SmithingRecipe>() {
-        return match data {
-            SmithingRecipe::Transform(transform) => Some(transform.result.create()),
-            SmithingRecipe::Trim(_) => None,
-        };
-    }
-    if let Some(data) = recipe.downcast_data::<StonecuttingRecipe>() {
-        return Some(data.result.create());
-    }
-    if let Some(data) = recipe.downcast_data::<CookingRecipe>() {
-        return Some(data.result.create());
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use steel_registry::data_components::Recipes;
@@ -95,16 +60,6 @@ mod tests {
     use steel_utils::Identifier;
 
     use super::*;
-
-    #[test]
-    fn knowledge_book_resolves_recipe_results() {
-        init_vanilla_registry();
-        let key = Identifier::vanilla_static("stick");
-        let recipe = REGISTRY.recipes.by_key(&key).expect("stick recipe exists");
-        let stack = recipe_result(recipe).expect("stick has a result");
-        assert_eq!(stack.item, &*vanilla_items::STICK);
-        assert_eq!(stack.count, 4, "vanilla crafts four sticks at once");
-    }
 
     #[test]
     fn knowledge_book_component_keeps_its_keys() {

@@ -65,34 +65,17 @@ fn apply(
 }
 
 fn give_recipes(target: &Arc<Player>, key: Option<&Identifier>) -> i32 {
-    let resources = target.data_resources();
-    let (newly_unlocked, packet) = {
-        let mut book = target.recipe_book.lock();
-        let newly_unlocked: Vec<Identifier> = if let Some(key) = key {
-            if book.add_in(&resources.recipes, key).is_some() {
-                vec![key.clone()]
-            } else {
-                Vec::new()
-            }
-        } else {
-            let before: rustc_hash::FxHashSet<Identifier> = book.keys().cloned().collect();
-            book.add_all_registered_in(&resources.recipes);
-            book.keys()
-                .filter(|key| !before.contains(key))
-                .cloned()
-                .collect()
-        };
-        let packet = book.added_packet_in(&resources.recipes, &newly_unlocked);
-        (newly_unlocked, packet)
+    let keys: Vec<Identifier> = if let Some(key) = key {
+        vec![key.clone()]
+    } else {
+        target
+            .data_resources()
+            .recipes
+            .iter()
+            .map(|recipe| recipe.key().clone())
+            .collect()
     };
-    if let Some(packet) = packet {
-        target.send_packet(packet);
-    }
-    // Vanilla `ServerPlayer.awardRecipes` fires `recipe_unlocked` per new recipe.
-    for key in &newly_unlocked {
-        target.trigger_recipe_unlocked(key);
-    }
-    i32::try_from(newly_unlocked.len()).unwrap_or(i32::MAX)
+    i32::try_from(target.award_recipes(&keys)).unwrap_or(i32::MAX)
 }
 
 fn take_recipes(target: &Arc<Player>, key: Option<&Identifier>) -> i32 {

@@ -512,4 +512,3 @@ pub(crate) struct BonusParametersJson {
     #[serde(default)]
     pub(crate) probability: Option<f32>,
 }
-

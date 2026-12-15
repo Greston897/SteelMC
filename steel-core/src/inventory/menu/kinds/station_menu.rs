@@ -142,10 +142,7 @@ impl ResultHandler for StonecutterResultHandler {
             && let Some((_, recipe_key)) =
                 Self::result_for_in(&self.world.recipe_lookup(), input_c.get_item(0), selected)
         {
-            let _ = player
-                .recipe_book
-                .lock()
-                .add_in(&player.data_resources().recipes, &recipe_key);
+            let _ = player.award_recipes(&[recipe_key]);
         }
 
         if let Some(input_c) = guard.get_mut(ContainerId::from_arc(&self.input)) {
@@ -412,10 +409,7 @@ impl ResultHandler for SmithingResultHandler {
     ) -> Option<ItemStack> {
         let last_recipe = self.last_recipe.lock().take();
         if let Some(key) = last_recipe {
-            let _ = player
-                .recipe_book
-                .lock()
-                .add_in(&player.data_resources().recipes, &key);
+            let _ = player.award_recipes(&[key]);
         }
         if let Some(input_c) = guard.get_mut(ContainerId::from_arc(&self.input)) {
             let _ = input_c.remove_item(0, 1);

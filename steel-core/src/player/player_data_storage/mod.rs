@@ -34,6 +34,7 @@ use crate::player::KnownPlayers;
 use crate::player::Player;
 use crate::player::player_data_storage::file_storage::FilePlayerDataStorage;
 use crate::player::player_data_storage::memory_storage::MemoryPlayerDataStorage;
+use crate::player::recipe_book::PersistentRecipeBook;
 use steel_registry::item_stack::ItemStack;
 use steel_utils::{BlockPos, Identifier};
 
@@ -809,6 +810,7 @@ impl PlayerDataFile {
             },
             stats: Vec::new(),
             advancements: Vec::new(),
+            recipe_book: PersistentRecipeBook::default(),
             warden_spawn_tracker: super::player_data::PersistentWardenSpawnTracker {
                 ticks_since_last_warning: self.warden_spawn_tracker.ticks_since_last_warning,
                 warning_level: self.warden_spawn_tracker.warning_level,

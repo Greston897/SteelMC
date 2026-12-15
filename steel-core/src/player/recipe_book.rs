@@ -11,21 +11,23 @@
 use std::collections::BTreeSet;
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use serde::{Deserialize, Serialize};
 use steel_protocol::packets::game::{
     CRecipeBookAdd, CRecipeBookRemove, CRecipeBookSettings, CUpdateRecipes, RecipeBookAddEntry,
     RecipeBookTypeSettings, StonecutterEntry,
 };
 use steel_registry::items::ItemRef;
 use steel_registry::recipe::{
-    BrewingRecipe, CookingRecipe, Ingredient, RecipeRegistry, SmithingRecipe, StonecuttingRecipe,
-    UntypedRecipeRef, display_for_recipe,
+    BrewingRecipe, CookingBookCategory, CookingRecipe, CraftingBookCategory, Ingredient,
+    RecipeBookCategoryKind, RecipeRegistry, SmithingRecipe, StonecuttingRecipe, UntypedRecipeRef,
+    display_for_recipe, vanilla_recipe_book_categories, vanilla_recipe_types,
 };
 use steel_registry::slot_display::{RecipeDisplay, SlotDisplay};
 use steel_registry::{REGISTRY, RegistryEntry as _};
 use steel_utils::Identifier;
 
 /// The four recipe book tabs, in packet order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum RecipeBookType {
     /// Crafting table.
     Crafting,
@@ -52,7 +54,7 @@ impl RecipeBookType {
 }
 
 /// Open and filter state of one tab.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BookTypeSettings {
     /// Whether the book is open in this tab.
     pub open: bool,
@@ -80,8 +82,22 @@ pub struct RecipeBookEntry {
     pub category: i32,
     /// Ingredients needed for ghost placement, if any.
     pub requirements: Option<Vec<Ingredient>>,
+    /// Whether a fresh unlock shows the vanilla toast.
+    pub show_notification: bool,
     /// Position in the client's display list.
     pub display_index: i32,
+}
+
+/// Stable on-disk representation of one player's recipe book.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PersistentRecipeBook {
+    /// Unlocks in display order, so reconnect preserves client display ids.
+    pub recipes: Vec<Identifier>,
+    /// Unlocks whose new-recipe badge has not been dismissed.
+    pub highlighted: Vec<Identifier>,
+    /// Open/filter state for all four recipe-book tabs.
+    pub settings: Vec<(RecipeBookType, BookTypeSettings)>,
 }
 
 /// A player's recipe book.
@@ -191,6 +207,35 @@ impl ServerRecipeBook {
         self.add_in(&REGISTRY.recipes, key)
     }
 
+    fn make_entry(
+        &mut self,
+        recipe: UntypedRecipeRef,
+        display: RecipeDisplay,
+        display_index: i32,
+    ) -> RecipeBookEntry {
+        let book = recipe.data().properties().and_then(|properties| {
+            properties
+                .recipe_book
+                .map(|book| (book, recipe.recipe_type()))
+        });
+        let group = book.as_ref().and_then(|(book, _)| book.group.clone());
+        if let Some(group) = &group {
+            let next = i32::try_from(self.group_ids.len()).unwrap_or(i32::MAX);
+            self.group_ids.entry(group.clone()).or_insert(next);
+        }
+        let category = book.as_ref().map_or(0, |(book, recipe_type)| {
+            recipe_book_category_id(book.category, &recipe_type.key)
+        });
+        RecipeBookEntry {
+            key: recipe.key().clone(),
+            group,
+            category,
+            requirements: requirements_of(&display),
+            show_notification: book.as_ref().is_none_or(|(book, _)| book.show_notification),
+            display_index,
+        }
+    }
+
     /// Unlocks a recipe from one specific server resource generation.
     pub fn add_in(&mut self, recipes: &RecipeRegistry, key: &Identifier) -> Option<i32> {
         if self.entries.contains_key(key) {
@@ -200,13 +245,7 @@ impl ServerRecipeBook {
         let display = display_for_recipe(recipe)?;
 
         let index = i32::try_from(self.displays.len()).ok()?;
-        let entry = RecipeBookEntry {
-            key: key.clone(),
-            group: None,
-            category: 0,
-            requirements: requirements_of(&display),
-            display_index: index,
-        };
+        let entry = self.make_entry(recipe, display, index);
         self.displays.push(key.clone());
         self.entries.insert(key.clone(), entry);
         // Vanilla `ServerPlayer.awardRecipes` highlights every freshly unlocked
@@ -270,7 +309,8 @@ impl ServerRecipeBook {
                 .and_then(|group| self.group_ids.get(group).copied()),
             category: entry.category,
             requirements: entry.requirements.clone(),
-            flags: u8::from(self.highlighted.contains(key)) << 1,
+            flags: u8::from(entry.show_notification)
+                | (u8::from(self.highlighted.contains(key)) << 1),
         })
     }
 
@@ -292,16 +332,8 @@ impl ServerRecipeBook {
                 continue;
             };
             let display_index = i32::try_from(self.displays.len()).unwrap_or(i32::MAX);
-            self.entries.insert(
-                key.clone(),
-                RecipeBookEntry {
-                    key: key.clone(),
-                    group: None,
-                    category: 0,
-                    requirements: requirements_of(&display),
-                    display_index,
-                },
-            );
+            let entry = self.make_entry(recipe, display, display_index);
+            self.entries.insert(key.clone(), entry);
             self.displays.push(key);
         }
         self.highlighted
@@ -365,6 +397,53 @@ impl ServerRecipeBook {
         };
         if let Some(key) = self.displays.get(index) {
             self.highlighted.remove(key);
+        }
+    }
+
+    /// Captures unlocks, highlights, and tab state in a deterministic save shape.
+    #[must_use]
+    pub fn persistent(&self) -> PersistentRecipeBook {
+        let mut settings: Vec<_> = self
+            .settings
+            .iter()
+            .map(|(book_type, settings)| (*book_type, *settings))
+            .collect();
+        settings.sort_by_key(|(book_type, _)| match book_type {
+            RecipeBookType::Crafting => 0,
+            RecipeBookType::Furnace => 1,
+            RecipeBookType::BlastFurnace => 2,
+            RecipeBookType::Smoker => 3,
+        });
+        let mut highlighted: Vec<_> = self.highlighted.iter().cloned().collect();
+        highlighted.sort();
+        PersistentRecipeBook {
+            recipes: self.displays.clone(),
+            highlighted,
+            settings,
+        }
+    }
+
+    /// Restores saved state against the active recipe generation.
+    ///
+    /// Deleted or displayless recipes are ignored without revoking them on disk;
+    /// a subsequent save naturally forgets only entries rejected by this load.
+    pub fn apply_persistent_in(
+        &mut self,
+        recipes: &RecipeRegistry,
+        persistent: &PersistentRecipeBook,
+    ) {
+        self.clear();
+        for key in &persistent.recipes {
+            let _ = self.add_in(recipes, key);
+        }
+        self.highlighted = persistent
+            .highlighted
+            .iter()
+            .filter(|key| self.entries.contains_key(*key))
+            .cloned()
+            .collect();
+        for (book_type, settings) in &persistent.settings {
+            self.settings.insert(*book_type, *settings);
         }
     }
 
@@ -543,6 +622,45 @@ fn insert_ingredient_items(target: &mut BTreeSet<i32>, ingredient: &Ingredient) 
 ///
 /// Only crafting displays carry them: a ghost recipe places items in a grid, and
 /// the grid shape is exactly what `requirements` describes.
+fn recipe_book_category_id(kind: RecipeBookCategoryKind, recipe_type: &Identifier) -> i32 {
+    use RecipeBookCategoryKind::{Cooking, Crafting, Smithing, Stonecutter};
+    use steel_registry::recipe::vanilla_recipe_book_categories as categories;
+    let category = match kind {
+        Crafting(CraftingBookCategory::Building) => &categories::CRAFTING_BUILDING_BLOCKS,
+        Crafting(CraftingBookCategory::Redstone) => &categories::CRAFTING_REDSTONE,
+        Crafting(CraftingBookCategory::Equipment) => &categories::CRAFTING_EQUIPMENT,
+        Crafting(CraftingBookCategory::Misc) => &categories::CRAFTING_MISC,
+        Cooking(_category) if recipe_type == vanilla_recipe_types::CAMPFIRE_COOKING.key() => {
+            &categories::CAMPFIRE
+        }
+        Cooking(category) if recipe_type == vanilla_recipe_types::BLASTING.key() => {
+            match category {
+                CookingBookCategory::Food | CookingBookCategory::Misc => {
+                    &categories::BLAST_FURNACE_MISC
+                }
+                CookingBookCategory::Blocks => &categories::BLAST_FURNACE_BLOCKS,
+            }
+        }
+        Cooking(CookingBookCategory::Food)
+            if recipe_type == vanilla_recipe_types::SMOKING.key() =>
+        {
+            &categories::SMOKER_FOOD
+        }
+        Cooking(CookingBookCategory::Food) => &categories::FURNACE_FOOD,
+        Cooking(CookingBookCategory::Blocks) => &categories::FURNACE_BLOCKS,
+        Cooking(CookingBookCategory::Misc) => &categories::FURNACE_MISC,
+        Stonecutter => &categories::STONECUTTER,
+        Smithing => &categories::SMITHING,
+    };
+    i32::try_from(
+        REGISTRY
+            .recipe_book_categories
+            .id_from_key(&category.key)
+            .unwrap_or(0),
+    )
+    .unwrap_or(0)
+}
+
 fn requirements_of(display: &RecipeDisplay) -> Option<Vec<Ingredient>> {
     match display {
         RecipeDisplay::CraftingShaped { ingredients, .. }

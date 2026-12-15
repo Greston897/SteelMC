@@ -311,6 +311,13 @@ impl Menu {
         kind.slots_changed(behavior, guard, player);
     }
 
+    /// Recomputes recipe-driven result slots after a datapack generation swap.
+    pub(crate) fn refresh_recipe_results(&mut self, player: &Player) {
+        let mut guard = self.behavior().lock_all_containers();
+        let Self { behavior, kind, .. } = self;
+        kind.slots_changed(behavior, &mut guard, player);
+    }
+
     /// Runs the kind's `on_open` hook, after contents are built but before they
     /// are sent to the client.
     pub fn on_open(&mut self, player: &Player) {

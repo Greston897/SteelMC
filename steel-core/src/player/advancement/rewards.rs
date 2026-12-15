@@ -47,10 +47,5 @@ pub fn grant_reward(player: &Player, reward: &AdvancementRewards, advancement: &
         .iter()
         .map(|recipe| recipe.key().clone())
         .collect();
-    if !recipes.is_empty() {
-        let mut book = player.recipe_book.lock();
-        for key in recipes {
-            book.add_in(&resources.recipes, &key);
-        }
-    }
+    let _ = player.award_recipes_silent(&recipes);
 }

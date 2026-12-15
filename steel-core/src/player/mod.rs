@@ -525,6 +525,35 @@ impl Player {
     ///
     /// Vanilla carries the crafted stack in the predicate; Steel only knows the
     /// recipe key, so every `recipe_crafted` criterion of that recipe progresses.
+    /// Unlocks recipes, sends the client delta, and fires `recipe_unlocked` per new key.
+    pub fn award_recipes(&self, keys: &[Identifier]) -> usize {
+        let unlocked = self.award_recipes_silent(keys);
+        let count = unlocked.len();
+        for key in unlocked {
+            self.trigger_recipe_unlocked(&key);
+        }
+        count
+    }
+
+    /// Unlocks recipes and sends their delta without re-entering advancement dispatch.
+    pub(crate) fn award_recipes_silent(&self, keys: &[Identifier]) -> Vec<Identifier> {
+        let resources = self.data_resources();
+        let (unlocked, packet) = {
+            let mut book = self.recipe_book.lock();
+            let unlocked: Vec<_> = keys
+                .iter()
+                .filter(|key| book.add_in(&resources.recipes, key).is_some())
+                .cloned()
+                .collect();
+            let packet = book.added_packet_in(&resources.recipes, &unlocked);
+            (unlocked, packet)
+        };
+        if let Some(packet) = packet {
+            self.send_packet(packet);
+        }
+        unlocked
+    }
+
     /// Fires `recipe_unlocked`, mirroring vanilla `ServerPlayer.awardRecipes`.
     pub fn trigger_recipe_unlocked(&self, recipe: &Identifier) -> usize {
         self.trigger_advancement_with_context(&RECIPE_UNLOCKED, &TriggerContext::recipe(recipe))
@@ -2109,6 +2138,16 @@ impl Player {
             .lock()
             .install_recipe_generation(recipes);
         self.open_menu.lock().install_recipe_generation(recipes);
+    }
+
+    /// Recomputes every recipe-driven menu owned by this player.
+    pub(crate) fn refresh_recipe_results(&self) {
+        self.inventory_menu.lock().refresh_recipe_results(self);
+        if let Ok(menu) = self.take_open_menu_for_callback(None) {
+            let mut menu = menu;
+            menu.refresh_recipe_results(self);
+            self.finish_open_menu_callback(menu);
+        }
     }
 
     /// Returns the active coherent data-pack registry generation.

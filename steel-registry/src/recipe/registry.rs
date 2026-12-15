@@ -376,7 +376,7 @@ impl RecipeRegistry {
             overlay.by_key.insert(recipe.key().clone(), index);
             overlay
                 .by_type
-                .entry(recipe.recipe_type().key().clone())
+                .entry(recipe.recipe_type().key.clone())
                 .or_default()
                 .push(index);
             overlay.recipes.push(recipe);
@@ -417,7 +417,7 @@ impl RecipeRegistry {
         for (index, recipe) in self.recipes.iter().cloned().enumerate() {
             self.by_key.insert(recipe.key().clone(), index);
             self.by_type
-                .entry(recipe.recipe_type().key().clone())
+                .entry(recipe.recipe_type().key.clone())
                 .or_default()
                 .push(index);
         }

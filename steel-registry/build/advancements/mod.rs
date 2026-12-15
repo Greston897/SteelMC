@@ -43,7 +43,7 @@ impl ToTokens for AdvancementRewardsJson {
         let recipes = generate_vec(&self.recipes, |recipe| {
             let name = Ident::new(&recipe.path.to_shouty_snake_case(), Span::call_site());
             quote! {
-                UntypedRecipeRef { recipe: &*vanilla_recipes::#name }
+                UntypedRecipeRef::from_static(&*vanilla_recipes::#name)
             }
         });
         let loots = generate_vec(&self.loots, |loot| {

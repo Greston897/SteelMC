@@ -24,7 +24,6 @@ use std::vec;
 use arc_swap::ArcSwap;
 use rustc_hash::{FxHashMap, FxHashSet};
 use steel_utils::Identifier;
-use steel_utils::locks::SyncMutex;
 
 /// The baked tag set of one registry plus its reloadable overlay.
 ///
@@ -378,7 +377,7 @@ mod tests {
     fn clearing_the_overlay_restores_baked_members() {
         let tags = registry_with_baked_tag();
         let mut overlay = RegistryTagOverlay::new();
-        overlay.insert(key("baked"), Vec::new());
+        overlay.insert(key("baked"), Vec::<Identifier>::new());
         tags.install_overlay(overlay);
         assert!(!tags.contains(&key("baked"), &key("a")));
 

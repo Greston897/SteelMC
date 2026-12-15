@@ -10,6 +10,7 @@ use steel_utils::types::GameType;
 
 use super::advancement::PlayerAdvancement;
 use super::advancement::progress::AdvancementProgress;
+use super::recipe_book::PersistentRecipeBook;
 use super::{
     Player, PlayerRespawnConfig, abilities::Abilities, experience::Experience, food_data::FoodData,
     player_inventory::PlayerInventory,
@@ -139,6 +140,9 @@ pub struct PersistentPlayerData {
 
     /// Persisted advancement progress keyed by advancement identifier.
     pub advancements: Vec<(Identifier, AdvancementProgress)>,
+
+    /// Unlocked recipes, highlight badges, and recipe-book tab settings.
+    pub recipe_book: PersistentRecipeBook,
 
     /// Vanilla `warden_spawn_tracker` (warning level, cooldown, quiet ticks).
     pub warden_spawn_tracker: PersistentWardenSpawnTracker,
@@ -276,6 +280,7 @@ impl PersistentPlayerData {
         let ender_pearls = Self::ender_pearls_from_player(player);
         let stats = Self::stats_from_player(player);
         let advancements = player.advancements.lock().persisted_progress();
+        let recipe_book = player.recipe_book.lock().persistent();
         let post_effects = player.post_effects();
 
         Self {
@@ -324,6 +329,7 @@ impl PersistentPlayerData {
             ender_items,
             stats,
             advancements,
+            recipe_book,
             warden_spawn_tracker: {
                 let tracker = player.warden_spawn_tracker();
                 PersistentWardenSpawnTracker {
@@ -603,9 +609,14 @@ impl PersistentPlayerData {
             self.warden_spawn_tracker.cooldown_ticks,
         ));
 
-        player.advancements.lock().apply_persisted_progress(
-            &player.data_resources().advancements,
-            self.advancements.iter().cloned(),
-        );
+        let resources = player.data_resources();
+        player
+            .advancements
+            .lock()
+            .apply_persisted_progress(&resources.advancements, self.advancements.iter().cloned());
+        player
+            .recipe_book
+            .lock()
+            .apply_persistent_in(&resources.recipes, &self.recipe_book);
     }
 }

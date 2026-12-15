@@ -40,9 +40,7 @@ impl Ingredient {
                 }
                 REGISTRY.items.is_in_tag(stack.item, tag)
             }
-            Self::ResolvedTag { items, .. } => {
-                !stack.is_empty() && items.contains(&stack.item)
-            }
+            Self::ResolvedTag { items, .. } => !stack.is_empty() && items.contains(&stack.item),
             Self::Choice(items) => {
                 if stack.is_empty() {
                     return false;
@@ -96,10 +94,9 @@ impl Ingredient {
             (Self::Empty, Self::Empty) => true,
             (Self::Item(a), Self::Item(b)) => a == b,
             (Self::Tag(a), Self::Tag(b)) => a == b,
-            (
-                Self::ResolvedTag { tag: a, items: ai },
-                Self::ResolvedTag { tag: b, items: bi },
-            ) => a == b && (Arc::ptr_eq(ai, bi) || ai == bi),
+            (Self::ResolvedTag { tag: a, items: ai }, Self::ResolvedTag { tag: b, items: bi }) => {
+                a == b && (Arc::ptr_eq(ai, bi) || ai == bi)
+            }
             (Self::Choice(a), Self::Choice(b)) => {
                 a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x == y)
             }

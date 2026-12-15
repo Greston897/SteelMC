@@ -121,16 +121,16 @@ pub(crate) fn build() -> TokenStream {
 
     // Imports
     stream.extend(quote! {
-        use steel_utils::Identifier;
-        use crate::loot_table::{
-            BlockPredicate, BonusFormula, ConditionalLootFunction, CopySource, DamageSourcePredicate,
-            DamageTagPredicate, DyeColor, EnchantedChance, EnchantmentOptions, EntityEquipment,
-            EntityFlags, EntityPredicate, EquipmentSlotGroup, InstrumentOptions, ItemPredicate,
-            LocationPredicate, LootCondition, LootContextEntity, LootEntry, LootFunction, LootPool,
-            LootTable, LootTableRef, LootTableRegistry, LootType, NameTarget, NumberProvider,
-            PropertyCheck, StewEffect, ToolPredicate,
-        };
-            });
+    use steel_utils::Identifier;
+    use crate::loot_table::{
+        BlockPredicate, BonusFormula, ConditionalLootFunction, CopySource, DamageSourcePredicate,
+        DamageTagPredicate, DyeColor, EnchantedChance, EnchantmentOptions, EntityEquipment,
+        EntityFlags, EntityPredicate, EquipmentSlotGroup, InstrumentOptions, ItemPredicate,
+        LocationPredicate, LootCondition, LootContextEntity, LootEntry, LootFunction, LootPool,
+        LootTable, LootTableRef, LootTableRegistry, LootType, NameTarget, NumberProvider,
+        PropertyCheck, StewEffect, ToolPredicate,
+    };
+        });
 
     // Generate static constants for each loot table
     for table in &tables {
@@ -306,27 +306,44 @@ pub(crate) fn build() -> TokenStream {
     // loot tables. Non-loot predicate schemas (for example block transformer
     // holder sets) belong to their own registries and are intentionally skipped.
     fn loot_predicates(dir: &Path, root: &Path, out: &mut Vec<(String, TokenStream)>) {
-        let Ok(entries) = fs::read_dir(dir) else { return; };
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
         for entry in entries.flatten() {
             let path = entry.path();
             if path.is_dir() {
                 loot_predicates(&path, root, out);
             } else if path.extension().and_then(|extension| extension.to_str()) == Some("json") {
-                let Ok(source) = fs::read_to_string(&path) else { continue; };
-                let Ok(json) = serde_json::from_str::<LootConditionJson>(&source) else { continue; };
-                let name = path.strip_prefix(root).unwrap_or(&path).with_extension("")
-                    .to_string_lossy().replace('\\', "/");
+                let Ok(source) = fs::read_to_string(&path) else {
+                    continue;
+                };
+                let Ok(json) = serde_json::from_str::<LootConditionJson>(&source) else {
+                    continue;
+                };
+                let name = path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .with_extension("")
+                    .to_string_lossy()
+                    .replace('\\', "/");
                 out.push((name, conditions::generate_condition_object(&json)));
             }
         }
     }
     let mut predicates = Vec::new();
-    let predicate_dir = Path::new("../steel-utils/build_assets/builtin_datapacks/minecraft/predicate");
+    let predicate_dir =
+        Path::new("../steel-utils/build_assets/builtin_datapacks/minecraft/predicate");
     loot_predicates(predicate_dir, predicate_dir, &mut predicates);
     predicates.sort_by(|left, right| left.0.cmp(&right.0));
-    let predicate_statics: Vec<Ident> = predicates.iter().map(|(name, _)| {
-        Ident::new(&format!("PREDICATE_{}", name.to_shouty_snake_case()), Span::call_site())
-    }).collect();
+    let predicate_statics: Vec<Ident> = predicates
+        .iter()
+        .map(|(name, _)| {
+            Ident::new(
+                &format!("PREDICATE_{}", name.to_shouty_snake_case()),
+                Span::call_site(),
+            )
+        })
+        .collect();
     for ((name, condition), ident) in predicates.iter().zip(&predicate_statics) {
         stream.extend(quote! {
             static #ident: std::sync::LazyLock<LootCondition> =
@@ -334,9 +351,12 @@ pub(crate) fn build() -> TokenStream {
         });
         let _ = name;
     }
-    let predicate_arms = predicates.iter().zip(&predicate_statics).map(|((name, _), ident)| {
-        quote! { #name => Some(&*#ident), }
-    });
+    let predicate_arms = predicates
+        .iter()
+        .zip(&predicate_statics)
+        .map(|((name, _), ident)| {
+            quote! { #name => Some(&*#ident), }
+        });
     stream.extend(quote! {
         /// Resolves a compiled vanilla loot predicate for runtime table decoding.
         pub fn predicate_by_key(key: &Identifier) -> Option<&'static LootCondition> {

@@ -27,7 +27,8 @@ pub use properties::{
     RecipeBookProperties, RecipeProperties, vanilla_recipe_book_categories,
 };
 pub use registry::{
-    CachedRecipeCheck, RecipeLookup, RecipeRegistry, TypedRecipeRef, TypedRecipeSet, UntypedRecipeRef,
+    CachedRecipeCheck, RecipeLookup, RecipeRegistry, TypedRecipeRef, TypedRecipeSet,
+    UntypedRecipeRef,
 };
 pub use single_item::{CookingRecipe, SingleItemRecipeInput, StonecuttingRecipe};
 pub use smithing::{

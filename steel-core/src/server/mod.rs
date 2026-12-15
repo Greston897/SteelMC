@@ -734,7 +734,7 @@ impl Server {
     /// invalid. Each function-resource snapshot is published atomically, but
     /// permission groups and per-world rules are separate reload participants;
     /// this is not yet vanilla's transactional reload of all data registries.
-    pub async fn reload_data_driven_state(&self) -> Result<String, String> {
+    pub async fn reload_data_driven_state(self: &Arc<Self>) -> Result<String, String> {
         let _reload = self.data_reload_lock.lock().await;
         let mut reloaded = Vec::new();
         let prepared_functions = self.function_packs.prepare_reload().await?;
@@ -803,11 +803,13 @@ impl Server {
             player.connection.send_encoded((*tags_packet).clone());
             player.advancements.lock().reconcile(&advancements);
             player.install_recipe_generation(&resources.recipes);
+            player.refresh_recipe_results();
             let recipe_packets = player.recipe_book.lock().reconcile_in(&resources.recipes);
             let (add, update, settings) = recipe_packets.in_order();
             player.send_packet(add.clone());
             player.send_packet(update.clone());
             player.send_packet(settings.clone());
+            self.resend_player_permission_context(player);
             true
         });
         // Vanilla writes the selected pack ids back into the primary level data
