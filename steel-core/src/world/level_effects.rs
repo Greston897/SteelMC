@@ -24,6 +24,7 @@ use steel_protocol::packets::game::DebugSubscriptionUpdate;
 
 use steel_registry::sound_event::SoundEventHolder;
 use steel_registry::vanilla_particle_types::{BUBBLE, SPLASH};
+use steel_utils::Identifier;
 
 pub(super) fn sound_is_within_range(
     sound: &SoundEventHolder,

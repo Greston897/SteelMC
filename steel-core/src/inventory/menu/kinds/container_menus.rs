@@ -15,6 +15,8 @@
 //! player who opened it and the book itself is the block entity's only item, so
 //! the menu has no player inventory at all.
 
+use std::sync::Arc;
+
 use steel_registry::data_components::vanilla_components::BREWING_FUEL;
 use steel_registry::recipe::PotionIngredient;
 use steel_registry::{REGISTRY, vanilla_items, vanilla_menu_types};
@@ -24,6 +26,7 @@ use crate::inventory::menu::kinds::BasicKind;
 use crate::inventory::prelude::*;
 use crate::inventory::slots::BrewingPotionSlot;
 use crate::player::player_inventory::{PlayerInventory, Prediction};
+use crate::world::World;
 use steel_utils::Downcast as _;
 
 /// Builds the dispenser/dropper grid menu.
@@ -427,6 +430,8 @@ mod tests {
 
     #[test]
     fn taking_a_brewed_bottle_fires_brewed_potion_but_a_glass_bottle_does_not() {
+        use std::sync::Arc;
+
         use steel_registry::data_components::PotionContents;
         use steel_registry::vanilla_potions;
         use steel_utils::Identifier;

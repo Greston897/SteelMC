@@ -9,7 +9,6 @@ use steel_registry::stat::vanilla_stat_types;
 
 use crate::behavior::context::{InteractionResult, UseItemContext};
 use crate::behavior::item::ItemBehavior;
-use crate::player::player_inventory::Prediction;
 
 /// Behavior for the `knowledge_book` item (`KnowledgeBookItem`).
 #[item_behavior(class = "KnowledgeBookItem")]
@@ -58,8 +57,6 @@ mod tests {
     use steel_registry::item_stack::ItemStack;
     use steel_registry::{init_vanilla_registry, vanilla_items};
     use steel_utils::Identifier;
-
-    use super::*;
 
     #[test]
     fn knowledge_book_component_keeps_its_keys() {

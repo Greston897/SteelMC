@@ -50,6 +50,12 @@ impl Deref for AdvancementHandle {
     }
 }
 
+impl AsRef<Advancement> for AdvancementHandle {
+    fn as_ref(&self) -> &Advancement {
+        self
+    }
+}
+
 impl Debug for AdvancementHandle {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         std::fmt::Debug::fmt(self.key(), formatter)
@@ -126,6 +132,11 @@ impl AdvancementNode {
     #[inline]
     pub fn value(&self) -> AdvancementHandle {
         self.value.clone()
+    }
+
+    #[must_use]
+    pub fn value_ref(&self) -> &Advancement {
+        &self.value
     }
 
     #[must_use]
@@ -358,11 +369,11 @@ impl AdvancementRegistry {
 
     #[must_use]
     #[inline]
-    pub fn value_by_key(&self, key: &Identifier) -> Option<AdvancementHandle> {
+    pub fn value_by_key(&self, key: &Identifier) -> Option<&Advancement> {
         self.by_key
             .get(key)
             .and_then(|idx| self.adv_nodes.get(*idx))
-            .map(AdvancementNode::value)
+            .map(AdvancementNode::value_ref)
     }
 
     #[must_use]

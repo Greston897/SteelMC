@@ -14,7 +14,7 @@
 use rand::{Rng, RngExt as _};
 use simdnbt::borrow::NbtCompound as BorrowedNbtCompound;
 use simdnbt::owned::NbtCompound;
-use std::mem::take;
+use std::{mem::take, sync::Arc};
 use steel_registry::REGISTRY;
 use steel_registry::item_stack::ItemStack;
 use steel_registry::loot_table::LootContext;
@@ -90,28 +90,27 @@ impl RandomizableContainer {
     /// which draws the roll and the slot shuffle from the same source.
     ///
     /// Returns whether a pending table was rolled.
-    pub fn unpack_loot_table(&mut self, items: &mut [ItemStack], world_seed: i64) -> bool {
+    pub fn unpack_loot_table(&mut self, items: &mut [ItemStack], world: &World) -> bool {
         let Some(key) = self.loot_table.take() else {
             return false;
         };
         let seed = take(&mut self.loot_table_seed);
-
-        let registry: &LootTableRegistry = &REGISTRY.loot_tables;
+        let resources = world.data_resources();
+        let registry = resources
+            .as_ref()
+            .map_or(&REGISTRY.loot_tables, |resources| &resources.loot_tables);
         let Some(table) = registry.by_key(&key) else {
-            // Vanilla logs the missing table and leaves the container empty.
             log::warn!("Container references unknown loot table {key}");
             return false;
         };
-
-        match table.loot_rng_seed(seed, world_seed as u64) {
-            Some(rng_seed) => roll_into(items, table, &mut LootRngSeed::rng(rng_seed)),
-            None => {
-                // Vanilla falls back to the level's random source. Steel has no
-                // level-wide source reachable from a block entity, so the roll
-                // uses the thread RNG, the same fallback `BrushableBlockEntity`
-                // documents.
-                roll_into(items, table, &mut rand::rng());
-            }
+        match table.loot_rng_seed(seed, world.seed() as u64) {
+            Some(rng_seed) => roll_into(
+                items,
+                table,
+                &mut LootRngSeed::rng(rng_seed),
+                resources.as_ref(),
+            ),
+            None => roll_into(items, table, &mut rand::rng(), resources.as_ref()),
         }
         true
     }

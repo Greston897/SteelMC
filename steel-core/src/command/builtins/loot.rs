@@ -15,7 +15,7 @@ use std::sync::Arc;
 use glam::DVec3;
 use steel_registry::item_stack::ItemStack;
 use steel_registry::loot_table::LootTableHandle;
-use steel_registry::{REGISTRY, vanilla_entities};
+use steel_registry::vanilla_entities;
 use steel_utils::{BlockPos, Identifier};
 use text_components::TextComponent;
 
@@ -243,6 +243,7 @@ mod tests {
     use super::*;
     use crate::bootstrap::init_globals;
     use crate::command::brigadier::{CommandDispatcher, CommandNode, NodeId};
+    use steel_registry::REGISTRY;
 
     type Dispatcher = CommandDispatcher<CommandSource, SteelCommandRuntime>;
 

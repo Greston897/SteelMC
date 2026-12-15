@@ -95,6 +95,7 @@ pub struct FurnaceContainer {
     cooking_total_time: i32,
     recipes_used: FxHashMap<Identifier, i32>,
     quick_check: CachedRecipeCheck<CookingRecipe, SingleItemRecipeInput>,
+    level: Weak<World>,
 }
 
 struct FurnaceTickResult {
@@ -109,7 +110,7 @@ unsafe impl DowncastType for FurnaceContainer {
 }
 
 impl FurnaceContainer {
-    fn new(kind: FurnaceKind) -> Self {
+    fn new(kind: FurnaceKind, level: Weak<World>) -> Self {
         Self {
             kind,
             items: from_fn(|_| ItemStack::empty()),
@@ -119,6 +120,7 @@ impl FurnaceContainer {
             cooking_total_time: 0,
             recipes_used: FxHashMap::default(),
             quick_check: CachedRecipeCheck::new(kind.recipe_type()),
+            level,
         }
     }
 
@@ -275,6 +277,13 @@ impl Container for FurnaceContainer {
         }
         self.items[slot] = stack;
         if slot == SLOT_INPUT && !same_input {
+            let resources = self
+                .level
+                .upgrade()
+                .and_then(|world| world.data_resources());
+            let recipes = resources
+                .as_ref()
+                .map_or(&REGISTRY.recipes, |resources| &resources.recipes);
             self.reset_cooking_for_input(recipes);
         }
     }
@@ -334,7 +343,7 @@ impl AbstractFurnaceBlockEntity {
         state: BlockStateId,
     ) -> Self {
         let base = Arc::new(BlockEntityBase::new(block_entity_type, level, pos, state));
-        let container = FurnaceContainer::new(kind).into_shared();
+        let container = FurnaceContainer::new(kind, level).into_shared();
         let shared: SharedContainer = Arc::<SyncMutex<FurnaceContainer>>::clone(&container);
         Self {
             container_ref: ContainerRef::owned_by_block_entity(shared, Arc::clone(&base)),
@@ -351,10 +360,11 @@ impl AbstractFurnaceBlockEntity {
     fn server_tick(&self, world: &Arc<World>) {
         let resources = world.data_resources();
         let mut container = self.container.lock();
-        let result = resources.as_ref().map_or_else(
-            || container.tick(&REGISTRY.recipes),
-            |resources| container.tick(&resources.recipes),
-        );
+        let result = if let Some(resources) = resources.as_ref() {
+            container.tick(&resources.recipes)
+        } else {
+            container.tick(&REGISTRY.recipes)
+        };
         drop(container);
 
         if result.lit_changed {
@@ -548,7 +558,7 @@ mod tests {
 
     fn cook_iron(kind: FurnaceKind, expected_ticks: usize, expected_fuel_time: i32) {
         init_vanilla_registry();
-        let mut furnace = FurnaceContainer::new(kind);
+        let mut furnace = FurnaceContainer::new(kind, Weak::new());
         furnace.set_item(SLOT_INPUT, ItemStack::new(&vanilla_items::IRON_ORE));
         furnace.set_item(SLOT_FUEL, ItemStack::new(&vanilla_items::COAL));
 
@@ -577,7 +587,7 @@ mod tests {
     #[test]
     fn furnace_sided_inventory_matches_vanilla_faces_and_bucket_rule() {
         init_vanilla_registry();
-        let furnace = FurnaceContainer::new(FurnaceKind::Furnace);
+        let furnace = FurnaceContainer::new(FurnaceKind::Furnace, Weak::new());
 
         assert_eq!(
             furnace.slots_for_face(Direction::Up),

@@ -21,8 +21,8 @@ use steel_registry::advancement::registry::{
     AdvancementHandle, AdvancementNode, AdvancementRegistry,
 };
 use steel_registry::advancement::{AdvancementProgressData, Criteria};
+use steel_registry::vanilla_criteria_triggers;
 use steel_registry::vanilla_game_rules::SHOW_ADVANCEMENT_MESSAGES;
-use steel_registry::{REGISTRY, vanilla_criteria_triggers};
 use steel_utils::Identifier;
 
 /// Identifier-keyed advancement state that survives registry generation swaps.
@@ -430,6 +430,7 @@ impl PlayerAdvancement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use steel_registry::REGISTRY;
     use steel_registry::init_vanilla_registry;
 
     #[test]

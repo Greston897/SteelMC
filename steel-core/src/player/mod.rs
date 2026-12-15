@@ -1748,7 +1748,7 @@ impl Player {
             return None;
         }
 
-        let display = display_for_recipe(recipe)?;
+        let display = display_for_recipe(recipe.clone())?;
         let recipe_size = match &display {
             CraftingShaped { width, height, .. } => (
                 usize::try_from(*width).unwrap_or(0),
@@ -2175,16 +2175,6 @@ impl Player {
             .lock()
             .install_recipe_generation(recipes);
         self.open_menu.lock().install_recipe_generation(recipes);
-    }
-
-    /// Recomputes every recipe-driven menu owned by this player.
-    pub(crate) fn refresh_recipe_results(&self) {
-        self.inventory_menu.lock().refresh_recipe_results(self);
-        if let Ok(menu) = self.take_open_menu_for_callback(None) {
-            let mut menu = menu;
-            menu.refresh_recipe_results(self);
-            self.finish_open_menu_callback(menu);
-        }
     }
 
     /// Returns the active coherent data-pack registry generation.

@@ -11,8 +11,8 @@ use crate::player::Player;
 use crate::player::advancement::PlayerAdvancement;
 use std::sync::Arc;
 use steel_registry::REGISTRY;
-use steel_registry::advancement::Advancement;
 use steel_registry::advancement::registry::{AdvancementNode, AdvancementRef};
+use steel_registry::advancement::{Advancement, registry::AdvancementHandle};
 use steel_utils::{Identifier, translations};
 use text_components::TextComponent;
 
@@ -98,7 +98,12 @@ fn command() -> CommandNodeBuilder<CommandSource, SteelCommandRuntime> {
                         c.source(),
                         &c.players("targets")?,
                         $action,
-                        REGISTRY.advancements.advancements(),
+                        &REGISTRY
+                            .advancements
+                            .advancements()
+                            .iter()
+                            .map(AdvancementHandle::as_ref)
+                            .collect::<Vec<_>>(),
                         false,
                     )
                 })))
@@ -227,7 +232,7 @@ fn get_advancements(target: AdvancementRef, mode: Mode) -> Vec<AdvancementRef> {
                     let current_node = tree
                         .get_by_idx(parent_id)
                         .expect("unable to get the parent node");
-                    advancements.push(current_node.value());
+                    advancements.push(current_node.value_ref());
                     parent = current_node.parent();
                 }
             }
@@ -246,7 +251,7 @@ fn add_children(parent: &AdvancementNode, output: &mut Vec<&Advancement>) {
             .advancements
             .get_by_idx(child)
             .expect("invalid child index in the parent node");
-        output.push(node.value());
+        output.push(node.value_ref());
         add_children(node, output);
     }
 }

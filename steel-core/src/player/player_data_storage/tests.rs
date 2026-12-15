@@ -1079,7 +1079,6 @@ async fn disk_player_data_advancements_round_trip() {
         .advancements
         .advancements()
         .iter()
-        .copied()
         .find(|advancement| !advancement.requirements().names().is_empty())
         .expect("vanilla registry should contain an advancement with criteria");
     let criterion = advancement

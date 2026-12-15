@@ -18,7 +18,7 @@ use super::super::{
     },
     registration::CommandRegistration,
 };
-use crate::player::Player;
+use crate::player::{Player, recipe_book::ServerRecipeBook};
 
 type Builder = CommandNodeBuilder<CommandSource, SteelCommandRuntime>;
 

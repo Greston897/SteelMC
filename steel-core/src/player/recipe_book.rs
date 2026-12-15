@@ -20,10 +20,10 @@ use steel_registry::items::ItemRef;
 use steel_registry::recipe::{
     BrewingRecipe, CookingBookCategory, CookingRecipe, CraftingBookCategory, Ingredient,
     RecipeBookCategoryKind, RecipeRegistry, SmithingRecipe, StonecuttingRecipe, UntypedRecipeRef,
-    display_for_recipe, vanilla_recipe_book_categories, vanilla_recipe_types,
+    display_for_recipe, vanilla_recipe_types,
 };
 use steel_registry::slot_display::{RecipeDisplay, SlotDisplay};
-use steel_registry::{REGISTRY, RegistryEntry as _};
+use steel_registry::{REGISTRY, RegistryEntry as _, RegistryExt as _};
 use steel_utils::Identifier;
 
 /// The four recipe book tabs, in packet order.
@@ -216,6 +216,7 @@ impl ServerRecipeBook {
         let book = recipe.data().properties().and_then(|properties| {
             properties
                 .recipe_book
+                .as_ref()
                 .map(|book| (book, recipe.recipe_type()))
         });
         let group = book.as_ref().and_then(|(book, _)| book.group.clone());
@@ -242,7 +243,7 @@ impl ServerRecipeBook {
             return None;
         }
         let recipe = recipes.by_key(key)?;
-        let display = display_for_recipe(recipe)?;
+        let display = display_for_recipe(recipe.clone())?;
 
         let index = i32::try_from(self.displays.len()).ok()?;
         let entry = self.make_entry(recipe, display, index);
@@ -299,7 +300,7 @@ impl ServerRecipeBook {
     ) -> Option<RecipeBookAddEntry> {
         let entry = self.entries.get(key)?;
         let recipe = recipes.by_key(key)?;
-        let display = display_for_recipe(recipe)?;
+        let display = display_for_recipe(recipe.clone())?;
         Some(RecipeBookAddEntry {
             id: entry.display_index,
             display,
@@ -327,7 +328,7 @@ impl ServerRecipeBook {
                 self.highlighted.remove(&key);
                 continue;
             };
-            let Some(display) = display_for_recipe(recipe) else {
+            let Some(display) = display_for_recipe(recipe.clone()) else {
                 self.highlighted.remove(&key);
                 continue;
             };
@@ -783,7 +784,7 @@ mod tests {
         let expected = REGISTRY
             .recipes
             .iter()
-            .filter(|recipe| display_for_recipe(*recipe).is_some())
+            .filter(|recipe| display_for_recipe((*recipe).clone()).is_some())
             .count();
         assert_eq!(added, expected);
         assert_eq!(book.len(), expected);

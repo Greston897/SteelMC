@@ -277,7 +277,7 @@ impl DecodeContext<'_> {
         if let Some(index) = self.runtime_ids.get(key) {
             return Ok(LootTableLink::Runtime(*index));
         }
-        match self.base.by_key(key) {
+        match self.base.handle_by_key(key) {
             Some(LootTableHandle::Static(table)) => Ok(LootTableLink::Baked(table)),
             Some(LootTableHandle::Shared(_)) => {
                 Err("a reload base must not contain an earlier runtime overlay".to_owned())
@@ -1196,7 +1196,7 @@ mod tests {
             |tag| REGISTRY.items.get_tag(tag),
         )
         .expect("valid loot table");
-        let handle = registry.by_key(&key).expect("table inserted");
+        let handle = registry.handle_by_key(&key).expect("table inserted");
         let LootTableHandle::Shared(table) = &handle else {
             panic!("runtime table must be shared");
         };

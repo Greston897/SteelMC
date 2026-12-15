@@ -353,7 +353,7 @@ impl CrafterBlockEntity {
             world.level_event(1050, self.get_block_pos(), 0, None);
             return false;
         };
-        let mut result = recipe_manager::assemble_recipe(recipe, &input);
+        let mut result = recipe_manager::assemble_recipe(recipe.clone(), &input);
         if result.is_empty() {
             world.level_event(1050, self.get_block_pos(), 0, None);
             return false;

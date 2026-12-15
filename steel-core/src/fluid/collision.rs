@@ -213,14 +213,14 @@ mod tests {
         assert!(!is_fluid_excluded_block(&vanilla_blocks::OAK_SIGN));
 
         let mut doors = RegistryTagOverlay::new();
-        doors.insert(BlockTag::SIGNS, Vec::new());
+        doors.insert(BlockTag::SIGNS, Vec::<&steel_utils::Identifier>::new());
         doors.insert(BlockTag::DOORS, vec![&block.key]);
         REGISTRY.blocks.install_tag_overlay(doors);
         assert!(is_fluid_excluded_block(block));
 
         let mut empty = RegistryTagOverlay::new();
-        empty.insert(BlockTag::SIGNS, Vec::new());
-        empty.insert(BlockTag::DOORS, Vec::new());
+        empty.insert(BlockTag::SIGNS, Vec::<&steel_utils::Identifier>::new());
+        empty.insert(BlockTag::DOORS, Vec::<&steel_utils::Identifier>::new());
         REGISTRY.blocks.install_tag_overlay(empty);
         assert!(!is_fluid_excluded_block(block));
         REGISTRY.blocks.clear_tag_overlay();

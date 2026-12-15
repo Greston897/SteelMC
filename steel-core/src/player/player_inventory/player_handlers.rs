@@ -1051,6 +1051,16 @@ impl Player {
     ///
     /// Scoped to the opened menu; the base inventory menu is not ticked. Called
     /// once per player tick, before syncing inventory changes to the client.
+    /// Recomputes every recipe-driven menu owned by this player.
+    pub(crate) fn refresh_recipe_results(&self) {
+        self.inventory_menu.lock().refresh_recipe_results(self);
+        if let Ok(menu) = self.take_open_menu_for_callback(None) {
+            let mut menu = menu;
+            menu.refresh_recipe_results(self);
+            self.finish_open_menu_callback(menu);
+        }
+    }
+
     pub fn tick_open_menu(&self) {
         let Ok(mut menu) = self.take_open_menu_for_callback(None) else {
             return;

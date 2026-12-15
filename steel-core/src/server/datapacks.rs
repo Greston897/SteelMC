@@ -53,6 +53,7 @@ use steel_registry::{
     loot_table::{LootTableRegistry, load_data_pack_loot_tables},
     recipe::{RecipeRegistry, load_data_pack_recipe},
 };
+use steel_utils::Identifier;
 use steel_utils::locks::SyncMutex;
 use steel_utils::version;
 use text_components::{Modifier, TextComponent};
@@ -1083,7 +1084,7 @@ impl FunctionPackState {
         for entry in values {
             let (id, required) = match entry {
                 TagEntry::Name(id) => (id, true),
-                TagEntry::Object { id, required } => (id, *required),
+                TagEntry::Object { id, required } => (id, required),
             };
             let (is_tag, raw_id) = id
                 .strip_prefix('#')
@@ -1870,10 +1871,10 @@ impl DataResourceSnapshot {
     ) -> Result<Self, String> {
         use steel_registry::{REGISTRY, RegistryExt as _};
 
-        let mut recipes = BTreeMap::new();
-        let mut loot_tables = BTreeMap::new();
-        let mut predicates = BTreeMap::new();
-        let mut advancements = BTreeMap::new();
+        let mut recipes: BTreeMap<Identifier, String> = BTreeMap::new();
+        let mut loot_tables: BTreeMap<Identifier, String> = BTreeMap::new();
+        let mut predicates: BTreeMap<Identifier, String> = BTreeMap::new();
+        let mut advancements: BTreeMap<Identifier, String> = BTreeMap::new();
         for id in selected {
             let Some(pack) = index.get(id) else {
                 continue;
@@ -1908,12 +1909,7 @@ impl DataResourceSnapshot {
                 Some((tag, items))
             })
             .collect();
-        let resolve_item_tag = |tag: &Identifier| {
-            resolved_item_tags
-                .get(tag)
-                .cloned()
-                .or_else(|| baked_item_tag(tag))
-        };
+        let resolve_item_tag = |tag: &Identifier| resolved_item_tags.get(tag).cloned();
 
         let mut recipe_registry = REGISTRY.recipes.prepare_overlay();
         for (key, text) in &recipes {
@@ -2017,7 +2013,7 @@ fn expand(
                 RawEntry::TagRef { id, required } => {
                     if raw.contains_key(id) {
                         expand(id, raw, visiting, out, depth + 1);
-                    } else if *required {
+                    } else if required {
                         log::warn!("#{key}: missing required tag reference #{id}");
                     }
                 }
@@ -2769,7 +2765,7 @@ mod tests {
             packs.commands(&key).as_deref(),
             Some(&["return 1".to_owned()][..])
         );
-        assert_eq!(packs.publish(prepared), 1);
+        assert_eq!(packs.publish_prepared(prepared), 1);
         assert_eq!(
             old.functions.get(&key).map(AsRef::as_ref),
             Some(&["return 1".to_owned()][..])

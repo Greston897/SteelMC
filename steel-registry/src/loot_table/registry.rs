@@ -61,8 +61,8 @@ impl LootTableLookup {
     #[must_use]
     pub fn by_key(&self, key: &Identifier) -> Option<LootTableHandle> {
         match self {
-            Self::Baked => crate::REGISTRY.loot_tables.by_key(key),
-            Self::Snapshot(registry) => registry.by_key(key),
+            Self::Baked => crate::REGISTRY.loot_tables.handle_by_key(key),
+            Self::Snapshot(registry) => registry.handle_by_key(key),
         }
     }
 
@@ -168,15 +168,23 @@ impl LootTableRegistry {
 
     /// Looks up the effective table in this generation.
     #[must_use]
-    pub fn by_key(&self, key: &Identifier) -> Option<LootTableHandle> {
+    pub fn by_key(&self, key: &Identifier) -> Option<&LootTable> {
         if let Some(table) = self.overlay.get(key) {
-            return Some(table.clone());
+            return Some(table);
         }
         self.tables_by_key
             .get(key)
             .and_then(|id| self.tables_by_id.get(*id))
             .copied()
-            .map(LootTableHandle::Static)
+    }
+
+    /// Clones a handle when a caller must retain a table beyond the registry borrow.
+    #[must_use]
+    pub fn handle_by_key(&self, key: &Identifier) -> Option<LootTableHandle> {
+        if let Some(table) = self.overlay.get(key) {
+            return Some(table.clone());
+        }
+        self.by_key(key).map(LootTableHandle::Static)
     }
 
     /// Iterates effective tables in deterministic identifier order.
