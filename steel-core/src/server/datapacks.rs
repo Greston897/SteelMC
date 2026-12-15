@@ -212,10 +212,20 @@ impl Error for PackSelectionError {}
 /// A refused `/datapack create`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PackCreationError {
+    /// A directory or archive already occupies the requested repository path.
     AlreadyExists(String),
+    /// The name contains characters outside Vanilla's `[-._a-z0-9]+` alphabet.
     InvalidName(String),
+    /// The name is not portable (`FileUtil.isValidFileName`), such as `CON`.
     InvalidFullName(String),
-    MetadataEncode { id: String, error: String },
+    /// The resolved component or format metadata could not be encoded as JSON.
+    MetadataEncode {
+        /// Requested pack name.
+        id: String,
+        /// Codec diagnostic included in Vanilla's failure message.
+        error: String,
+    },
+    /// Creating the `data` directory or writing `pack.mcmeta` failed.
     IoFailure(String),
 }
 

@@ -43,8 +43,8 @@ jobs:
       CARGO_TERM_COLOR: never
       CARGO_BUILD_JOBS: 2
       PYTHONDONTWRITEBYTECODE: '1'
-      SMOKE_SUBSET: ${{ inputs.smoke_subset || '2' }}
-      ONLY_PHASE: ${{ inputs.only_phase || '' }}
+      SMOKE_SUBSET: ${{ github.event_name == 'push' && '0' || (inputs.smoke_subset || '0') }}
+      ONLY_PHASE: ${{ github.event_name == 'push' && 'brewing recipes' || inputs.only_phase }}
     steps:
       - uses: actions/checkout@v4
       - name: Unit, malformed-input and false-pass mutation tests
@@ -155,7 +155,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: exhaustive-headless-parity${{ env.SMOKE_SUBSET == '0' && '' || format('-smoke-{0}', env.SMOKE_SUBSET) }}
+          name: ${{ env.ONLY_PHASE == 'brewing recipes' && 'headless-brewing-279' || (env.SMOKE_SUBSET == '0' && 'exhaustive-headless-parity' || format('exhaustive-headless-parity-smoke-{0}', env.SMOKE_SUBSET)) }}
           retention-days: 30
           if-no-files-found: warn
           path: |
