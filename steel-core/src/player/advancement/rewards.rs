@@ -47,5 +47,6 @@ pub fn grant_reward(player: &Player, reward: &AdvancementRewards, advancement: &
         .iter()
         .map(|recipe| recipe.key().clone())
         .collect();
-    let _ = player.award_recipes_silent(&recipes);
+    let unlocked = player.award_recipes_silent(&recipes);
+    player.queue_recipe_unlocks(unlocked);
 }

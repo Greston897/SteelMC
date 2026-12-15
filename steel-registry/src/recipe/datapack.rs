@@ -460,9 +460,8 @@ fn decode_ingredient(
                 if raw.starts_with('#') {
                     return Err("an inline ingredient choice cannot contain a tag".to_owned());
                 }
-                let item = match decode_ingredient(choice, resolve_tag)? {
-                    Ingredient::Item(item) => item,
-                    _ => unreachable!("non-tag string decoded as an item"),
+                let Ingredient::Item(item) = decode_ingredient(choice, resolve_tag)? else {
+                    unreachable!("non-tag string decoded as an item");
                 };
                 if !items.contains(&item) {
                     items.push(item);

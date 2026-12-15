@@ -6,10 +6,10 @@
 //! evaluates the subset of the predicate language that the vanilla advancement
 //! data actually uses.
 //!
-//! Everything is *opt-in by absence*: an empty condition object (`{}`) matches
-//! any event, which is why `minecraft:impossible`-style criteria still behave.
-//! Unknown keys are ignored rather than treated as "no match", matching
-//! vanilla's lenient deserialization of predicates.
+//! An empty condition object (`{}`) matches an event that actually fired.
+//! Unknown or malformed predicate fields fail closed: silently ignoring an
+//! unsupported constraint could irreversibly grant an advancement the player
+//! did not earn.
 
 use std::{borrow::Cow, cmp::Ordering};
 
@@ -663,7 +663,7 @@ pub fn matches(instance: impl CriterionInstance, context: &TriggerContext) -> bo
     // typed instances but generated data may already be the inner object.
     let conditions = value.get("conditions").unwrap_or(&value);
     let Value::Object(conditions) = conditions else {
-        return true;
+        return false;
     };
 
     for (key, expected) in conditions {
@@ -714,20 +714,18 @@ fn matches_key(key: &str, expected: &Value, context: &TriggerContext) -> bool {
         // `construct_beacon` reports the pyramid level that was built.
         "level" => context
             .dimension_level
-            .is_none_or(|level| matches_number_range(expected, f64::from(level))),
+            .is_some_and(|level| matches_number_range(expected, f64::from(level))),
         // `recipe_unlocked` names the recipe the player just learned.
         "recipe" => context
             .recipe
             .as_ref()
-            .is_none_or(|recipe| contains_id(expected, recipe)),
+            .is_some_and(|recipe| contains_id(expected, recipe)),
         // `levitation` also carries how long the effect has been running.
         "duration" => context
             .duration
-            .is_none_or(|duration| matches_number_range(expected, f64::from(duration))),
-        // Nested conditions (e.g. `effects_changed`), evaluated recursively, and
-        // unknown predicates are ignored: vanilla deserialization is lenient and
-        // an unrecognised key would be a data-pack field Steel does not model.
-        _ => true,
+            .is_some_and(|duration| matches_number_range(expected, f64::from(duration))),
+        // A trigger constraint Steel cannot evaluate must never grant progress.
+        _ => false,
     }
 }
 
@@ -906,28 +904,28 @@ fn matches_inventory_slots(expected: &Value, inventory: Option<&[ItemStack]>) ->
 /// Vanilla block predicate: `{"blocks": "minecraft:stone"}` or a plain string.
 fn matches_id_predicate(expected: &Value, id: Option<&Identifier>) -> bool {
     let Some(id) = id else {
-        return is_unconstrained(expected);
+        return false;
     };
     match expected {
         Value::Object(map) => map
             .get("blocks")
             .is_none_or(|blocks| contains_holder_set(blocks, id, || &REGISTRY.blocks)),
         Value::String(value) => id_matches(value, id),
-        _ => true,
+        _ => false,
     }
 }
 
 /// Vanilla entity predicate: `{"type": "minecraft:pig"}`.
 fn matches_entity_predicate(expected: &Value, context: &TriggerContext) -> bool {
     let Some(entity) = context.entity_type.as_ref() else {
-        return is_unconstrained(expected);
+        return false;
     };
     match expected {
         Value::Object(map) => map
             .get("type")
             .is_none_or(|value| contains_holder_set(value, entity, || &REGISTRY.entity_types)),
         Value::String(value) => id_matches(value, entity),
-        _ => true,
+        _ => false,
     }
 }
 
@@ -936,17 +934,26 @@ fn matches_entity_predicate(expected: &Value, context: &TriggerContext) -> bool 
 /// Only `position` is modelled; anything else is ignored.
 fn matches_location(expected: &Value, position: Option<(f64, f64, f64)>) -> bool {
     let Value::Object(map) = expected else {
-        return true;
+        return false;
     };
+    if map.keys().any(|key| key != "position") {
+        return false;
+    }
     let Some(position_value) = map.get("position") else {
         return true;
     };
     let Some((x, y, z)) = position else {
-        return true;
+        return false;
     };
     let Some(bounds) = position_value.as_object() else {
-        return true;
+        return false;
     };
+    if bounds
+        .keys()
+        .any(|axis| !matches!(axis.as_str(), "x" | "y" | "z"))
+    {
+        return false;
+    }
     for (axis, value) in [("x", x), ("y", y), ("z", z)] {
         if let Some(range) = bounds.get(axis)
             && !matches_number_range(range, value)
@@ -1090,21 +1097,29 @@ fn matches_number_range(expected: &Value, value: f64) -> bool {
 /// Vanilla `PlayerPredicate`: only the `flags` array is honoured.
 fn matches_player(expected: &Value, sneaking: Option<bool>) -> bool {
     let Value::Object(map) = expected else {
-        return true;
+        return false;
     };
+    if map.keys().any(|key| key != "flags") {
+        return false;
+    }
     let Some(Value::Array(flags)) = map.get("flags") else {
-        return true;
-    };
-    let Some(sneaking) = sneaking else {
-        return true;
+        return map.is_empty();
     };
     for flag in flags {
         let Value::Object(flag) = flag else {
-            continue;
+            return false;
         };
-        if let Some(Value::Bool(required)) = flag.get("is_sneaking")
-            && *required != sneaking
-        {
+        if flag.keys().any(|key| key != "is_sneaking") {
+            return false;
+        }
+        if let Some(Value::Bool(required)) = flag.get("is_sneaking") {
+            let Some(sneaking) = sneaking else {
+                return false;
+            };
+            if *required != sneaking {
+                return false;
+            }
+        } else if !flag.is_empty() {
             return false;
         }
     }

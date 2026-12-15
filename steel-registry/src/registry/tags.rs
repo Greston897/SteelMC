@@ -351,7 +351,7 @@ mod tests {
         assert_eq!(
             tags.iter_keys(&key("baked"))
                 .expect("overlaid tag exists")
-                .map(|key| key.into_owned())
+                .map(std::borrow::Cow::into_owned)
                 .collect::<Vec<_>>(),
             vec![key("c")]
         );

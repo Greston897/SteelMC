@@ -407,6 +407,9 @@ pub struct Player {
 
     /// Manage the advancements of the player
     pub advancements: SyncMutex<PlayerAdvancement>,
+    /// Recipe unlock triggers emitted while the advancement mutex is held.
+    queued_recipe_unlocks: SyncMutex<Vec<Identifier>>,
+    flushing_recipe_unlocks: AtomicBool,
 
     /// Remaining ticks of an active riptide spin attack, plus the enchantment
     /// level that scales its knockback. Vanilla `LivingEntity.autoSpinAttackTicks`.
@@ -554,6 +557,36 @@ impl Player {
         unlocked
     }
 
+    /// Defers unlock triggers produced by advancement rewards until the advancement lock is released.
+    pub(crate) fn queue_recipe_unlocks(&self, keys: Vec<Identifier>) {
+        self.queued_recipe_unlocks.lock().extend(keys);
+    }
+
+    /// Drains chained recipe-unlock advancements without recursively locking `advancements`.
+    pub(crate) fn flush_queued_recipe_unlocks(&self) {
+        if self
+            .flushing_recipe_unlocks
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            return;
+        }
+        loop {
+            let keys = std::mem::take(&mut *self.queued_recipe_unlocks.lock());
+            if keys.is_empty() {
+                break;
+            }
+            for key in keys {
+                let _ = self.advancements.lock().trigger_with_context(
+                    self,
+                    &RECIPE_UNLOCKED,
+                    &TriggerContext::recipe(&key),
+                );
+            }
+        }
+        self.flushing_recipe_unlocks.store(false, Ordering::Release);
+    }
+
     /// Fires `recipe_unlocked`, mirroring vanilla `ServerPlayer.awardRecipes`.
     pub fn trigger_recipe_unlocked(&self, recipe: &Identifier) -> usize {
         self.trigger_advancement_with_context(&RECIPE_UNLOCKED, &TriggerContext::recipe(recipe))
@@ -561,8 +594,7 @@ impl Player {
 
     /// Fires the `recipe_crafted` advancement criterion for `recipe`.
     pub fn trigger_recipe_crafted(&self, recipe: &Identifier) -> usize {
-        let _ = recipe;
-        self.trigger_advancement(&RECIPE_CRAFTED)
+        self.trigger_advancement_with_context(&RECIPE_CRAFTED, &TriggerContext::recipe(recipe))
     }
 
     /// Returns the entity this player's camera is attached to.
@@ -597,9 +629,12 @@ impl Player {
         trigger: &Identifier,
         context: &TriggerContext,
     ) -> usize {
-        self.advancements
+        let granted = self
+            .advancements
             .lock()
-            .trigger_with_context(self, trigger, context)
+            .trigger_with_context(self, trigger, context);
+        self.flush_queued_recipe_unlocks();
+        granted
     }
 
     const USING_ITEM_FLAG: i8 = 1;
@@ -1063,6 +1098,8 @@ impl Player {
             warden_spawn_tracker: SyncMutex::new(WardenSpawnTracker::new()),
             last_action_time: SyncMutex::new(Instant::now()),
             advancements: SyncMutex::new(PlayerAdvancement::default()),
+            queued_recipe_unlocks: SyncMutex::new(Vec::new()),
+            flushing_recipe_unlocks: AtomicBool::new(false),
             riptide: SyncMutex::new(None),
         }
     }
@@ -3529,6 +3566,8 @@ impl LivingEntity for Player {
                 }
                 advancements.flush_dirty(self, true);
             }
+            self.flush_queued_recipe_unlocks();
+            self.advancements.lock().flush_dirty(self, true);
             // Vanilla `ServerPlayer.tick`: the post-effect push follows the
             // advancement flush and only runs for a live player.
             self.flush_post_effects();

@@ -184,7 +184,7 @@ impl LootTableRegistry {
         let mut tables: BTreeMap<&Identifier, LootTableHandle> = self
             .tables_by_id
             .iter()
-            .map(|table| (&table.key, LootTableHandle::Static(*table)))
+            .map(|table| (&table.key, LootTableHandle::Static(table)))
             .collect();
         for (key, table) in &self.overlay {
             tables.insert(key, table.clone());

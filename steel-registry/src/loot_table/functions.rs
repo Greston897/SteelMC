@@ -129,7 +129,7 @@ pub enum LootFunction {
     },
     /// Predecoded data-pack text component name.
     SetResolvedName {
-        name: TextComponent,
+        name: Box<TextComponent>,
         target: NameTarget,
     },
     /// Set the ominous bottle amplifier.

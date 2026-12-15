@@ -265,20 +265,6 @@ pub const VANILLA_26_3: &[&str] = &[
     "voluntary_exile",
 ];
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn vanilla_trigger_list_matches_the_game() {
-        let mut registered: Vec<&str> = ALL.iter().map(|id| id.path.as_ref()).collect();
-        registered.sort_unstable();
-        let mut expected = VANILLA_26_3.to_vec();
-        expected.sort_unstable();
-        assert_eq!(registered, expected);
-    }
-}
-
 /// Returns whether `key` names a registered vanilla criterion trigger.
 #[must_use]
 pub fn is_known(key: &Identifier) -> bool {
@@ -345,4 +331,18 @@ pub fn is_known(key: &Identifier) -> bool {
                 | "villager_trade"
                 | "voluntary_exile"
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vanilla_trigger_list_matches_the_game() {
+        let mut registered: Vec<&str> = ALL.iter().map(|id| id.path.as_ref()).collect();
+        registered.sort_unstable();
+        let mut expected = VANILLA_26_3.to_vec();
+        expected.sort_unstable();
+        assert_eq!(registered, expected);
+    }
 }

@@ -9,7 +9,22 @@ use std::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use steel_utils::Identifier;
 
-use super::{datapack_json::*, *};
+use super::datapack_json::{
+    ConditionRefJson, DamageSourcePredicateJson, EnchantedChanceJson, EnchantmentOptionsJson,
+    EntityPredicateJson, EquipmentSlotJson, InlineLootTableJson, ItemFilterJson, LimitJson,
+    LocationPredicateJson, LootConditionJson, LootEntryJson, LootFunctionJson, LootPoolJson,
+    LootTableJson, LootTableValueJson, ModifierJson, NumberProviderJson, PredicateJson,
+    PropertyValueJson, ToolPredicatesJson,
+};
+use super::{
+    BlockPredicate, BonusFormula, ConditionNode, ConditionalLootFunction, CopySource,
+    DamageSourcePredicate, DamageTagPredicate, DyeColor, EnchantedChance, EnchantmentOptions,
+    EntityEquipment, EntityFlags, EntityPredicate, EquipmentSlotGroup, FunctionNode,
+    InstrumentOptions, ItemPredicate, LocationPredicate, LootCondition, LootContextEntity,
+    LootEntry, LootFunction, LootPool, LootTable, LootTableHandle, LootTableLink,
+    LootTableRegistry, LootType, NameTarget, NumberProvider, PropertyCheck, RegistryExt,
+    StewEffect, TaggedRegistryExt, ToolPredicate,
+};
 use crate::{
     REGISTRY,
     datapack::{decode_component_patch, decode_serde, decode_text_component, identifier},
@@ -178,7 +193,7 @@ impl DecodeContext<'_> {
                         functions: Cow::Owned(functions()?),
                     });
                 }
-                let raw_name = json.name.as_deref().or_else(|| match &json.value {
+                let raw_name = json.name.as_deref().or(match &json.value {
                     Some(LootTableValueJson::Reference(name)) => Some(name.as_str()),
                     _ => None,
                 });
@@ -351,7 +366,9 @@ impl DecodeContext<'_> {
                     properties: Cow::Owned(properties),
                 })
             }
-            "match_tool" => Ok(LootCondition::MatchTool(tool_predicate(&json.predicate)?)),
+            "match_tool" => Ok(LootCondition::MatchTool(tool_predicate(
+                json.predicate.as_ref(),
+            )?)),
             "table_bonus" => Ok(LootCondition::TableBonus {
                 enchantment: registry_identifier(
                     json.enchantment.as_deref().unwrap_or("minecraft:fortune"),
@@ -387,6 +404,13 @@ impl DecodeContext<'_> {
             "random_chance_with_enchanted_bonus" => {
                 let enchanted_chance = match &json.enchanted_chance {
                     Some(EnchantedChanceJson::Constant(value)) => {
+                        EnchantedChance::Constant(probability(*value)?)
+                    }
+                    Some(EnchantedChanceJson::Formula {
+                        formula_type,
+                        value: Some(value),
+                        ..
+                    }) if formula_type == "minecraft:constant" => {
                         EnchantedChance::Constant(probability(*value)?)
                     }
                     Some(EnchantedChanceJson::Formula {
@@ -534,7 +558,7 @@ impl DecodeContext<'_> {
                 )?,
                 limit: match &json.limit {
                     Some(LimitJson::Integer(value)) => *value,
-                    Some(LimitJson::Object { max, .. }) => max.map_or(0, |value| math_round(value)),
+                    Some(LimitJson::Object { max, .. }) => max.map_or(0, math_round),
                     None => 0,
                 },
             },
@@ -550,14 +574,14 @@ impl DecodeContext<'_> {
                 add: json.add,
             },
             "enchant_randomly" => LootFunction::EnchantRandomly {
-                options: enchantment_options(&json.options)?,
+                options: enchantment_options(json.options.as_ref())?,
             },
             "enchant_with_levels" => LootFunction::EnchantWithLevels {
                 levels: json
                     .levels
                     .as_ref()
                     .map_or_else(|| Ok(NumberProvider::Constant(30.0)), number_provider)?,
-                options: enchantment_options(&json.options)?,
+                options: enchantment_options(json.options.as_ref())?,
             },
             "copy_components" => LootFunction::CopyComponents {
                 source: copy_source(json.source.as_deref())?,
@@ -649,7 +673,7 @@ impl DecodeContext<'_> {
                 ),
             },
             "set_instrument" => LootFunction::SetInstrument {
-                options: instrument_options(&json.options)?,
+                options: instrument_options(json.options.as_ref())?,
             },
             "set_enchantments" => LootFunction::SetEnchantments {
                 enchantments: Cow::Owned(
@@ -779,7 +803,7 @@ fn copy_source(raw: Option<&str>) -> Result<CopySource, String> {
     }
 }
 
-fn tool_predicate(predicate: &Option<PredicateJson>) -> Result<ToolPredicate, String> {
+fn tool_predicate(predicate: Option<&PredicateJson>) -> Result<ToolPredicate, String> {
     let Some(PredicateJson::Tool(predicate)) = predicate else {
         return if predicate.is_none() {
             Ok(ToolPredicate::Any)
@@ -826,7 +850,7 @@ fn slot_tool_predicate(
 }
 
 fn enchantment_options(
-    options: &Option<EnchantmentOptionsJson>,
+    options: Option<&EnchantmentOptionsJson>,
 ) -> Result<EnchantmentOptions, String> {
     match options {
         Some(EnchantmentOptionsJson::Tag(raw)) if raw.starts_with('#') => Ok(
@@ -847,7 +871,7 @@ fn enchantment_options(
 }
 
 fn instrument_options(
-    options: &Option<EnchantmentOptionsJson>,
+    options: Option<&EnchantmentOptionsJson>,
 ) -> Result<InstrumentOptions, String> {
     match options {
         Some(EnchantmentOptionsJson::Tag(raw)) if raw.starts_with('#') => Ok(
@@ -876,10 +900,7 @@ fn instrument_options(
 fn limit_bounds(limit: Option<&LimitJson>) -> Result<(Option<i32>, Option<i32>), String> {
     let bounds = match limit {
         Some(LimitJson::Integer(value)) => (Some(*value), Some(*value)),
-        Some(LimitJson::Object { min, max }) => (
-            min.map(|value| math_round(value)),
-            max.map(|value| math_round(value)),
-        ),
+        Some(LimitJson::Object { min, max }) => (min.map(math_round), max.map(math_round)),
         None => (None, None),
     };
     if let (Some(min), Some(max)) = bounds
@@ -910,7 +931,7 @@ fn item_filter(json: &ItemFilterJson) -> Result<ItemPredicate, String> {
     })
 }
 
-fn empty_entity_predicate() -> EntityPredicate {
+const fn empty_entity_predicate() -> EntityPredicate {
     EntityPredicate {
         entity_type: None,
         flags: None,
@@ -1088,7 +1109,7 @@ fn validate_acyclic(registry: &LootTableRegistry) -> Result<(), String> {
     fn visit_entry(entry: &LootEntry, edges: &mut Vec<Identifier>) {
         match entry {
             LootEntry::LootTableRef { name, .. } | LootEntry::IndexedLootTableRef { name, .. } => {
-                edges.push(name.clone())
+                edges.push(name.clone());
             }
             LootEntry::InlineLootTable { pools, .. } => {
                 for pool in pools.iter() {
